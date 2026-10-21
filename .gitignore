@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+dist/
+.pytest_cache/
+.coverage
+*.db
+*.sqlite3
+*.egg-info/
+*.tsbuildinfo
