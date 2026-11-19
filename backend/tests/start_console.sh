@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run in Linux. Docker, the service manager and package installers use an isolated fixture.
+set -euo pipefail
+project=$(cd "$(dirname "$0")/../.." && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+cd "$fixture"
+mkdir -p scripts bin
+cp "$project/start.sh" .
+cp "$project/scripts/"{prepare_console.sh,setup_console.py} scripts/
+export REAL_PYTHON=$(command -v python3)
+export PATH="$PWD/bin:$PATH"
+cat > bin/driver <<'SH'
+#!/usr/bin/env bash
+set -eu
+case "$(basename "$0")" in
+  sudo) exec "$@" ;;
+  node|npm) exit 0 ;;
+  install) cp .qq-console/qq-console.service installed.service ;;
+  systemctl)
+    case "$1" in
+      stop) rm -f service.active ;;
+      restart) touch service.active ;;
+      is-active) test -f service.active ;;
+    esac ;;
+  docker)
+    case "$*" in
+      'image inspect '*--format*) sed -n 's/^expected=//p' scripts/prepare_console.sh ;;
+      *'config --services'|*'--status running --services')
+        "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
+      *'up -d') test -e migration.applied; touch qq.started ;;
+    esac ;;
+  curl) test -e service.active && test -e qq.started ;;
+  python3)
+    if [[ "$1 ${2:-}" == '-m venv' ]]; then
+      mkdir -p .venv/bin
+      ln -sf "$PWD/bin/driver" .venv/bin/python
+    else
+      exec "$REAL_PYTHON" "$@"
+    fi ;;
+  python)
+    if [[ "$*" == *'upgrade head' ]]; then
+      [[ ! -e migration.fail ]] || exit 23
+      touch migration.applied
+    fi ;;
+esac
+SH
+chmod +x bin/driver
+for name in sudo node npm install systemctl docker curl python3; do ln -s driver "bin/$name"; done
+bash start.sh
+test -e installed.service
+test -e service.active
+cp .qq-console/settings.json original.json
+cp .qq-console/admin-password.txt original-password
+bash start.sh
+cmp original.json .qq-console/settings.json
+cmp original-password .qq-console/admin-password.txt
+rm migration.applied qq.started
+touch migration.fail
+if bash start.sh; then echo 'Expected migration failure' >&2; exit 1; fi
+test ! -e service.active
+test ! -e qq.started
+rm migration.fail
+bash start.sh
+test -e service.active
+echo 'PASS: first start, repeated deployment, migration failure and recovery'

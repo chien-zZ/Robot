@@ -31,5 +31,8 @@ def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
         setup.prepare(removing=slot["id"])
         setup.prepare(forget=slot["id"])
     assert list(json.loads((setup.STATE / "compose.json").read_text(encoding="utf-8"))["services"]) == ["database"]
+    # Starting the server again must preserve an intentionally empty account list.
+    setup.prepare()
+    assert settings()["slots"] == []
     setup.prepare(1)
     assert settings()["slots"][0]["id"] == "qq-05"

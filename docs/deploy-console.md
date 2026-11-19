@@ -21,70 +21,48 @@ cd robot
 chmod 700 .
 ```
 
-用同一个 Linux 用户执行安装、创建实例和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo。准备 Git、curl、Python 3.10+（含 venv 和 pip）、Node.js 24.15 或更高的 24.x 版本、npm 以及 Docker Compose V2。安装依赖时服务器需要能访问 npm、Python 软件源和 PostgreSQL 镜像仓库。先运行以下检查。
+用同一个 Linux 用户执行安装和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo 或 root。宿主机需有 Git、curl、flock、Python 3.10+（含 venv 和 pip）、Docker Engine 与 Compose V2 插件。脚本可自行准备 Node 和 npm。
 
 ```bash
 uname -m
-node -v && npm -v && python3 --version
-docker info --format '{{.ServerVersion}}' && docker compose version
+python3 --version && docker compose version
 ```
 
-## 2. 校验镜像并安装管理台
+## 2. 用一个命令启动或更新
 
-已部署过单账号版的机器可复用 NapCat 镜像。检查本机是否有 `mlikiowa/napcat-docker:v4.18.42`；准备脚本也会核对镜像 ID。缺少镜像时在项目目录执行下列命令，或先用 scp 上传同名归档，再执行校验和导入。
+在服务器项目根目录使用原部署用户运行：
 
 ```bash
-mkdir -p -m 700 .qq-runtime
-pkg=.qq-runtime/napcat-v4.18.42-amd64.tar
-url=https://github.com/XingYunStar/NapCatQQ/releases/download/v4.18.42/napcat-docker-v4.18.42-amd64.tar
-curl --fail --location --retry 3 --output "$pkg" "$url" &&
-  echo "85e3fd02b58fd836a0177734b6ff77a896000bcfcf209b3b200d7e8b8452df7c  $pkg" | sha256sum -c - &&
-  docker load -i "$pkg"
+bash start.sh
 ```
 
-在项目根目录运行下面的脚本。它安装依赖、构建网页、创建专用 PostgreSQL 库 `qq_console` 并执行 Alembic 迁移，首次默认建两个待扫码实例。重复运行沿用现有实例和管理员口令，包括已经删到零个实例的情况。每台主机部署一套管理台；默认回环端口为网页 16880、数据库 25433、实例 23101–23116。
+**如果服务器刚拉过上一版**，在项目目录用 `git pull --ff-only origin main && bash start.sh` 即可拉取带入口的版本并启动。脚本会按以下顺序工作：
+
+| 顺序 | 服务或任务 | 完成条件 |
+| --- | --- | --- |
+| 1 | Docker 和运行环境 | 启用 Docker 自启，检查 Python 和 Compose；优先使用服务器已有的 Node 24.15+（24.x），缺少时从 Node 官方 Docker 镜像准备项目专用运行时。 |
+| 2 | NapCat 镜像和程序依赖 | 优先复用指定的 NapCat 镜像，缺少时导入本地归档或下载、校验并导入；安装依赖并构建网页。 |
+| 3 | PostgreSQL | 启动专用数据库容器，等待 TCP 就绪。 |
+| 4 | 一次性数据库迁移 | 对 `qq_console` 执行 Alembic `upgrade head`，打印当前版本。迁移成功后继续启动。 |
+| 5 | NapCat 账号实例 | 首次创建两个待扫码实例；已有环境按保存的实例清单启动，保留已删除状态、登录卷、名单和授权。 |
+| 6 | 管理网页和自动回复 | 安装或更新 `qq-console.service`，设置开机自启并启动，检查网页可访问和所有配置的容器均在运行。 |
+
+迁移、构建与依赖安装只在运行部署命令时执行。服务器重启后 Docker 和 systemd 会恢复常驻服务。再次部署会短暂停止原管理进程，浏览器需要重新登录。脚本会显示失败阶段并以非零状态退出；修复原因后重新运行同一条命令。
+
+**服务器无法访问镜像归档时**，可先把已校验的 `napcat-v4.18.42-amd64.tar` 上传到项目的 `.qq-runtime/` 目录，然后重新启动。校验值、归档来源和传输方式见[单账号手册的镜像章节](deploy-qq.md#2-取得固定版本镜像)。安装时还需要可用的 npm、Python 软件源和 Docker 镜像仓库。若 Node 需自动准备，服务器需要能获取 `node:24-bookworm-slim`。
+
+## 3. 检查运行状态
+
+脚本以「数据库迁移完成」结束表示容器与管理网页已就绪。也可以在服务器随时查看：
 
 ```bash
-bash scripts/prepare_console.sh
+systemctl is-active qq-console.service
 docker compose -f .qq-console/compose.json ps
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini current
+journalctl -u qq-console.service -n 40 --no-pager
 ```
 
-首次安装迁移版本应显示 `0001_console (head)`。如旧版已设置 `.qq-runtime/compose.env` 中的 `QQ_ACCOUNT` 和 `bot.local.json`，新后台首次启动时导入该账号名单与回复配置。授权初始为暂停。其他账号单独授权、单独配置名单。
-
-## 3. 安装后台服务，随服务器启动
-
-继续在项目根目录执行。系统服务使用当前部署用户、当前项目路径和实际 Node 可执行文件。Docker 负责重启数据库及各 QQ 容器，systemd 负责在开机或管理台退出后启动网页和自动回复进程。
-
-```bash
-node_bin="$(command -v node)"
-sudo tee /etc/systemd/system/qq-console.service >/dev/null <<UNIT
-[Unit]
-Description=QQ multi-account console
-Requires=docker.service
-After=docker.service network-online.target
-StartLimitIntervalSec=0
-
-[Service]
-Type=simple
-User=$(id -un)
-WorkingDirectory=$PWD
-ExecStart="$node_bin" "$PWD/backend/console.mjs"
-Environment="PATH=$(dirname "$node_bin"):/usr/local/bin:/usr/bin:/bin"
-Restart=always
-RestartSec=5
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-sudo systemctl daemon-reload
-sudo systemctl enable --now docker.service qq-console.service
-systemctl is-active qq-console.service
-curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:16880/
-```
-
-如输出 `failed` 或网页访问失败，在服务器查看 `journalctl -u qq-console.service -n 40 --no-pager`，并检查 Compose 容器状态。使用 nvm 更换 Node 安装路径时，要重新生成上面的服务文件、执行 daemon-reload 并重启服务。
+数据库、账号实例和管理网页分别使用本机回环端口 25433、23101–23116 和 16880。若旧版已设置 `.qq-runtime/compose.env` 中的 `QQ_ACCOUNT` 和 `bot.local.json`，管理台首次启动时会导入其名单和回复配置，并将授权设为暂停。
 
 ## 4. 打开网页，切换和授权 QQ
 
@@ -100,16 +78,12 @@ curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127
 
 ## 6. 更新、备份与退回单账号
 
-- **更新管理台**。先记录 `git rev-parse HEAD`，安排短暂停机窗口，执行下列命令。停机期间自动回复会暂停。准备脚本成功后再启动服务，并按第 4 节核验。
+- **更新管理台**。记录当前可用提交，在维护窗口执行文末命令，再按第 4 节核验实际账号收发。
 - **备份**。更新前保留数据库、整个私有目录 `.qq-console/` 和在用的 QQ 登录卷。数据库含名单、授权、加密后的模型设置，私有目录含解密所需的密钥、管理员口令和去重记录。维护窗口中可用 `(umask 077; docker compose -f .qq-console/compose.json exec -T database pg_dump -U postgres -d qq_console -Fc > "$HOME/qq-console-$(date +%Y%m%d-%H%M%S).dump")` 导出数据库。登录卷和私有目录可在停止写入后做磁盘快照；备份应放在受限位置。
 - **切回原单账号服务**。先执行 `sudo systemctl disable --now qq-console.service`，再执行 `docker compose -f .qq-console/compose.json stop`。在原单账号部署目录执行 `docker compose --env-file .qq-runtime/compose.env -f compose.qq.yaml up -d`；原服务使用模型时沿用之前的环境文件参数。按需重新扫码，并依照[单账号验收步骤](deploy-qq.md#5-确认已上线)核对收发。该切换保留多账号数据。
 
 ```bash
 cd "$HOME/robot"
 git rev-parse HEAD
-git pull --ff-only origin main &&
-  sudo systemctl stop qq-console.service &&
-  bash scripts/prepare_console.sh &&
-  sudo systemctl start qq-console.service
-systemctl is-active qq-console.service
+git pull --ff-only origin main && bash start.sh
 ```

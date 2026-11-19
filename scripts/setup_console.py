@@ -35,6 +35,8 @@ def prepare(slots=None, removing=None, forget=None):
         "key": secrets.token_hex(32), "slots": [], "port": 16880, "databasePort": 25433,
     }
     instances = settings["slots"]
+    if slots is None:
+        slots = len(instances) if settings_path.exists() else 2
     maximum = max((int(item["id"][3:]) for item in instances), default=0)
     settings["lastNumber"] = max(settings.get("lastNumber", 0), maximum)
     if removing or forget:
@@ -109,4 +111,4 @@ if __name__ == "__main__":
     operation.add_argument("--mark-removing")
     operation.add_argument("--forget")
     args = parser.parse_args()
-    prepare(args.slots or 2, args.mark_removing, args.forget)
+    prepare(args.slots, args.mark_removing, args.forget)
