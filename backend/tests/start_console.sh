@@ -15,6 +15,12 @@ cat > bin/driver <<'SH'
 set -eu
 case "$(basename "$0")" in
   sudo) exec "$@" ;;
+  apt-get)
+    if [[ "$1" == install ]]; then
+      expected=$("$REAL_PYTHON" -c 'import sys; print(f"python{sys.version_info.major}.{sys.version_info.minor}-venv")')
+      [[ "$*" == "install -y $expected" ]]
+      rm missing.ensurepip
+    fi ;;
   node|npm) exit 0 ;;
   install) cp .qq-console/qq-console.service installed.service ;;
   systemctl)
@@ -32,6 +38,7 @@ case "$(basename "$0")" in
     esac ;;
   curl) test -e service.active && test -e qq.started ;;
   python3)
+    if [[ "$1 ${2:-}" == '-c import venv, ensurepip' && -f missing.ensurepip ]]; then exit 1; fi
     if [[ "$1 ${2:-}" == '-m venv' ]]; then
       mkdir -p .venv/bin
       ln -sf "$PWD/bin/driver" .venv/bin/python
@@ -46,8 +53,10 @@ case "$(basename "$0")" in
 esac
 SH
 chmod +x bin/driver
-for name in sudo node npm install systemctl docker curl python3; do ln -s driver "bin/$name"; done
+for name in sudo apt-get node npm install systemctl docker curl python3; do ln -s driver "bin/$name"; done
+touch missing.ensurepip
 bash start.sh
+test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
 cp .qq-console/settings.json original.json

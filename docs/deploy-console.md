@@ -21,7 +21,7 @@ cd robot
 chmod 700 .
 ```
 
-用同一个 Linux 用户执行安装和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo 或 root。宿主机需有 Git、curl、flock、Python 3.10+（含 venv 和 pip）、Docker Engine 与 Compose V2 插件。脚本可自行准备 Node 和 npm。
+用同一个 Linux 用户执行安装和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo 或 root。宿主机需有 Git、curl、flock、Python 3.10+、Docker Engine 与 Compose V2 插件。脚本可自行准备 Node 和 npm。Ubuntu 或 Debian 缺少 Python 虚拟环境组件时，脚本会使用 APT 安装与当前 Python 版本匹配的 `venv` 包。
 
 ```bash
 uname -m

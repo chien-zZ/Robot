@@ -11,8 +11,7 @@ die() { echo "$*" >&2; exit 1; }
 for tool in docker systemctl curl python3 flock sha256sum; do
   command -v "$tool" >/dev/null || die "缺少 $tool，请先安装服务器运行环境。"
 done
-python3 -c 'import sys, ensurepip; sys.exit(sys.version_info < (3, 10))' ||
-  die '需要 Python 3.10+ 和 venv（Debian/Ubuntu 可安装 python3-venv）。'
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die '需要 Python 3.10+。'
 if [[ -e .qq-console/settings.json && "$(stat -c %u .qq-console/settings.json)" != "$(id -u)" ]]; then
   die '请使用原安装用户执行，以保留配置文件的所有权。'
 fi
@@ -25,6 +24,16 @@ manage() { "${admin[@]}" systemctl "$@"; }
 existing_dir=$(systemctl show "$unit" -p WorkingDirectory --value 2>/dev/null || true)
 if [[ -n "$existing_dir" && "$existing_dir" != "$(pwd -P)" && "$existing_dir" != "$PWD" ]]; then
   die "此主机的 $unit 属于 $existing_dir，请在原部署目录执行。"
+fi
+if ! python3 -c 'import venv, ensurepip' 2>/dev/null; then
+  stage=安装Python虚拟环境组件
+  python_version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+  command -v apt-get >/dev/null || die "请为 Python $python_version 安装 venv 和 ensurepip 后重试。"
+  "${admin[@]}" apt-get update
+  "${admin[@]}" apt-get install -y "python${python_version}-venv"
+  python3 -c 'import venv, ensurepip' 2>/dev/null ||
+    die "当前 python3 仍缺少 ensurepip，请确认 PATH 使用已安装 venv 的系统 Python。"
+  stage=环境检查
 fi
 manage enable --now docker.service
 docker info >/dev/null
