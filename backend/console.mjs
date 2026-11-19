@@ -7,6 +7,7 @@ import { ConsoleStore } from './console-store.mjs';
 import { provisioner } from './console-provision.mjs';
 import { makeFleet } from './console-fleet.mjs';
 import { consoleServer } from './console-api.mjs';
+import { consoleHub, wechatConsole } from './console-wechat.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const directory = resolve(root, '.qq-console');
@@ -25,7 +26,8 @@ if (existsSync(priorEnv) && existsSync(priorFile)) {
 }
 const store = new ConsoleStore(pool, Buffer.from(settings.key, 'hex'), legacy);
 await store.initialize(settings.slots.find(slot => slot.id === 'qq-01' && !slot.removing)?.id);
-const fleet = makeFleet(settings.slots, directory, store);
+const wechat = wechatConsole(await consoleHub(resolve(root, '.wechat-runtime')), resolve(directory, 'messages.sqlite3'));
+const fleet = makeFleet(settings.slots, directory, store, undefined, wechat);
 const password = readFileSync(resolve(directory, 'admin-password.txt'), 'utf8').trim();
 if (password.length < 16) throw Error('管理员口令至少需要 16 位');
 const provision = provisioner(root, directory, fleet, store);

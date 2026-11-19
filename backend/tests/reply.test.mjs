@@ -3,7 +3,6 @@ import test from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { types } from 'wechaty-puppet';
 import { qqEvent, startQQ } from '../qq.mjs';
 import { wechatEvent } from '../wechat.mjs';
 import { createHandler, responder, validate } from '../reply.mjs';
@@ -14,20 +13,26 @@ const qq = { post_type: 'message', message_type: 'private', sub_type: 'friend', 
 const segment = text => ({ type: 'text', data: { text } });
 const mention = qq => ({ type: 'at', data: { qq } });
 const group = { ...qq, message_type: 'group', group_id: 22 };
-const wx = { type: types.Message.Text, listenerId: '99', talkerId: '11', id: '1', text: '你好' };
-const wxEvent = changes => wechatEvent({ ...wx, ...changes }, '99');
+const wx = { type: 1, threadId: '11', senderId: '11', id: '1', body: '你好', direction: 'incoming', accountId: 'robot' };
+const mentioned = { state: 'known', self: true, all: false };
+const wxEvent = (changes, kind = 'direct') => {
+  const message = { ...wx, ...changes };
+  return wechatEvent(message, { id: message.threadId, accountId: 'robot', kind }, '99');
+};
 const qqMsg = (packet, ...message) => qqEvent({ ...packet, message });
 
 for (const [name, event, expected] of [
   ['微信指定私聊', wxEvent({}), true],
-  ['微信其他好友', wxEvent({ talkerId: '33' }), false],
-  ['微信私聊收件人不符', wxEvent({ listenerId: '44' }), false],
-  ['微信自己发言', wxEvent({ roomId: '22', talkerId: '99', mentionIdList: ['99'] }), false],
-  ['微信指定群点名', wxEvent({ roomId: '22', mentionIdList: ['99'] }), true],
-  ['微信非指定群点名', wxEvent({ roomId: '33', mentionIdList: ['99'] }), false],
-  ['微信纯文本冒充提及', wxEvent({ roomId: '22', text: '@我' }), false],
-  ['微信其他人和全体', wxEvent({ roomId: '22', mentionIdList: ['991', 'notify@all'] }), false],
-  ['微信非文字', wxEvent({ type: types.Message.Image }), false],
+  ['微信其他好友', wxEvent({ threadId: '33', senderId: '33' }), false],
+  ['微信私聊会话不符', wxEvent({ senderId: '44' }), false],
+  ['微信自己发言', wxEvent({ direction: 'outgoing' }), false],
+  ['微信指定群点名', wxEvent({ threadId: '22', mentions: mentioned }, 'group'), true],
+  ['微信非指定群点名', wxEvent({ threadId: '33', mentions: mentioned }, 'group'), false],
+  ['微信纯文本冒充提及', wxEvent({ threadId: '22', body: '@我' }, 'group'), false],
+  ['微信提及未知', wxEvent({ threadId: '22', mentions: { ...mentioned, state: 'unknown' } }, 'group'), false],
+  ['微信其他成员', wxEvent({ threadId: '22', mentions: { ...mentioned, self: false } }, 'group'), false],
+  ['微信全体', wxEvent({ threadId: '22', mentions: { ...mentioned, all: true } }, 'group'), false],
+  ['微信非文字', wxEvent({ type: 3 }), false],
   ['QQ指定私聊', qqMsg(qq, segment('hi')), true],
   ['QQ非指定好友', qqMsg({ ...qq, user_id: 44 }, segment('hi')), false],
   ['QQ临时会话', qqMsg({ ...qq, sub_type: 'group' }, segment('hi')), false],

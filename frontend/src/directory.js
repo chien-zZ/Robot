@@ -6,7 +6,7 @@ export async function directory(ui, filter) {
   const select = el('select');
   select.setAttribute('aria-label', '选择机器人');
   for (const b of bots) {
-    const opt = el('option', b.slot.toUpperCase() + ' · ' + (b.nickname || '待扫码'));
+    const opt = el('option', (b.platform === 'wechat' ? '个人微信' : b.slot.toUpperCase()) + ' · ' + (b.nickname || b.account || '待扫码'));
     opt.value = b.slot;
     select.append(opt);
   }
@@ -33,7 +33,7 @@ export async function directory(ui, filter) {
   }
   const base = 'bots/' + selected.slot;
   const query = new URLSearchParams({ account: selected.account, kind: filter.kind });
-  list.textContent = '正在读取 QQ 通讯录…';
+  list.textContent = '正在读取通讯录…';
   let rows;
   try {
     rows = await api(base + '/directory?' + query);

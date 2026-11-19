@@ -1,42 +1,73 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import net from 'node:net';
-import os from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { types } from 'wechaty-puppet';
-import { PuppetMock } from 'wechaty-puppet-mock';
-import { PuppetServer } from 'wechaty-puppet-service';
-import { startWechat } from '../wechat.mjs';
 import { createHandler } from '../reply.mjs';
+import { startWechat } from '../wechat.mjs';
 
-test('微信本机 gRPC 接收真实格式的提及列表并向原群发送文字', { timeout: 15000 }, async t => {
-  const probe = net.createServer().listen(0, '127.0.0.1');
-  await once(probe, 'listening');
-  const endpoint = '127.0.0.1:' + probe.address().port;
-  await new Promise(resolve => probe.close(resolve));
-  t.mock.method(os, 'homedir', () => os.tmpdir());
-  const token = 'insecure_local-test-' + process.pid;
-  const puppet = new PuppetMock();
-  const sent = Promise.withResolvers();
-  const now = Math.floor(Date.now() / 1000);
-  puppet.messagePayload = async id => ({
-    id, talkerId: 'friend', roomId: 'group', type: types.Message.Text, text: '在吗', mentionIdList: ['me'], timestamp: now,
+test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'robot-wx-'));
+  const database = join(dir, 'test.sqlite3');
+  const config = { wechat: { groups: ['room'], friends: ['alice'] } };
+  const handle = createHandler(config, ':memory:', async () => '收到');
+  const events = [], messages = new Map(), sent = [];
+  let drained = '0', failOnce = true;
+  function add(chat, mentions, extra = {}, origin = 'live') {
+    const id = String(events.length + 1);
+    messages.set(id, { id, accountId: 'robot', threadId: chat, senderId: 'alice', type: 1, body: '@我', direction: 'incoming', mentions, ...extra });
+    events.push({ cursor: id, kind: 'message.committed', data: { origin, messageId: id, threadId: chat }, createdAt: new Date().toISOString() });
+  }
+  const server = createServer(async (req, res) => {
+    assert.equal(req.headers.authorization, 'Bearer test');
+    const url = new URL(req.url, 'http://localhost');
+    const suffix = url.pathname.replace('/v1/accounts/robot', '');
+    let value;
+    if (url.pathname === '/v1/status') value = { serverId: 'hub' };
+    else if (!suffix) value = { id: 'robot', authenticated: true, ownUsername: 'me', connection: 'online' };
+    else if (suffix === '/events') {
+      const after = url.searchParams.get('after');
+      const items = events.slice(Number(after));
+      if (!items.length) drained = after;
+      value = { items, nextCursor: items.at(-1)?.cursor ?? after };
+    } else if (suffix.startsWith('/messages/')) {
+      if (failOnce) { failOnce = false; res.writeHead(503).end(); return; }
+      value = messages.get(suffix.split('/').at(-1));
+    } else if (suffix.startsWith('/threads/')) {
+      const id = suffix.split('/').at(-1);
+      value = { id, accountId: 'robot', kind: id === 'room' ? 'group' : 'direct' };
+    } else if (suffix === '/sends' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      sent.push({ ...JSON.parse(body), key: req.headers['idempotency-key'] });
+      value = { state: 'queued', accountId: 'robot', destination: sent.at(-1).threadId };
+    } else { res.writeHead(404).end(); return; }
+    res.end(JSON.stringify(value));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let stop;
+  t.after(async () => {
+    await stop?.();
+    server.close();
+    await rm(dir, { recursive: true, force: true });
   });
-  puppet.messageSendText = async (id, text) => { sent.resolve([id, text]); };
-  const server = new PuppetServer({ puppet, endpoint, token, tls: { disable: true } });
-  await server.start();
-  let stop, timer;
-  t.after(async () => { clearInterval(timer); try { await stop?.(); } finally { await server.stop(); } });
-  process.env.WECHATY_PUPPET_SERVICE_TOKEN = token;
-  process.env.WECHATY_PUPPET_SERVICE_ENDPOINT = endpoint;
-  process.env.WECHATY_PUPPET_SERVICE_NO_TLS_INSECURE_CLIENT = 'true';
-  const handle = createHandler({ wechat: { groups: ['group'] } }, ':memory:', async () => '收到');
-  const processed = Promise.withResolvers();
-  stop = await startWechat(async (...args) => { await handle(...args); processed.resolve(); });
-  timer = setInterval(() => {
-    puppet.emit('login', { contactId: 'me' });
-    puppet.emit('message', { messageId: 'sample' });
-  }, 200);
-  assert.deepEqual(await sent.promise, ['group', '收到']);
-  await processed.promise;
+  const options = { database, token: 'test', base: 'http://127.0.0.1:' + server.address().port + '/v1', interval: 20 };
+  const self = { state: 'known', self: true, all: false };
+  stop = await startWechat(handle, options);
+  add('alice');
+  add('room', self);
+  add('room', { ...self, all: true });
+  add('room', { state: 'unknown' });
+  add('alice', null, { direction: 'outgoing' });
+  add('alice', null, {}, 'backfill');
+  await t.waitFor(() => assert.equal(drained, '6'), { timeout: 4000 });
+  await stop();
+  add('alice');
+  stop = await startWechat(handle, options);
+  await t.waitFor(() => assert.equal(drained, '7'), { timeout: 4000 });
+  assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', '收到'], ['room', '收到'], ['alice', '收到']]);
+  assert.equal(new Set(sent.map(x => x.key)).size, 3);
+  assert.ok(sent.every(x => x.kind === 'text' && /^[0-9a-f]{64}$/.test(x.key)));
 });

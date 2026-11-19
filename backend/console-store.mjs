@@ -123,10 +123,10 @@ export class ConsoleStore {
     return { ...settings, hasKey: Boolean(secret) };
   }
 
-  answer(settings, text) {
+  answer(settings, text, history, instructions) {
     return responder({ reply: settings }, {
       LLM_BASE_URL: settings.base, LLM_MODEL: settings.model, LLM_API_KEY: unseal(this.key, settings.secret),
-    })(text);
+    })(text, history, instructions);
   }
 
   async configure(input, save) {

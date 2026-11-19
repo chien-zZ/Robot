@@ -1,0 +1,4 @@
+{
+  "_note": "存量最差只减不增（AGENTS.md §3.3 / P10）。由 scripts/check_agents.py 读取；MUST NOT 手改。",
+  "max_file_lines": {}
+}

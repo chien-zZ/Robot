@@ -18,25 +18,79 @@ function accountCards(ui) {
     const card = button('', () => select(bot.slot), 'robot-card');
     card.setAttribute('aria-pressed', String(bot.slot === selected.slot));
     const label = el('div', null, 'card-heading');
-    label.append(el('b', 'QQ', 'avatar'), el('span', status(bot), bot.enabled ? 'tag active' : 'tag'));
-    card.append(label, el('strong', bot.nickname || bot.slot.toUpperCase()),
-      el('small', bot.account || (bot.awaitingScan ? '等待手机 QQ 登录' : '等待连接恢复')));
+    const wx = bot.platform === 'wechat';
+    label.append(el('b', wx ? '微信' : 'QQ', 'avatar'), el('span', status(bot), bot.enabled ? 'tag active' : 'tag'));
+    card.append(label, el('strong', bot.nickname || (wx ? '个人微信' : bot.slot.toUpperCase())));
+    if (!wx || bot.account) card.append(el('small', bot.account || (bot.awaitingScan ? '等待手机 QQ 登录' : '等待连接恢复')));
     cards.append(card);
   }
 }
 
+function scanPanel(ui, panel, path, wx) {
+  const { bots, selected, fresh } = ui;
+  const holder = el('div', '正在获取登录二维码…', 'qr');
+  const help = el('div');
+  const message = el('p', selected.login?.message || '请选择要绑定此实例的账号，扫码后在手机上确认登录。');
+  message.setAttribute('role', 'status');
+  help.append(el('h3', wx ? '使用手机微信扫码' : '使用手机 QQ 扫码'), message);
+  const block = el('div', null, 'scan');
+  if (!wx || selected.awaitingScan) block.append(holder);
+  block.append(help);
+  panel.append(block);
+  async function refreshQr() {
+    try {
+      const res = await fetch('/api/' + path + '/qr', { cache: 'no-store' });
+      if (!res.ok) {
+        const data = await res.json();
+        throw Object.assign(Error(data.message), { status: res.status });
+      }
+      const blob = await res.blob();
+      if (!fresh()) return;
+      const url = URL.createObjectURL(blob);
+      const img = el('img');
+      img.onload = img.onerror = () => URL.revokeObjectURL(url);
+      img.alt = (wx ? '个人微信' : selected.slot) + ' 登录二维码';
+      img.src = url;
+      holder.replaceChildren(img);
+    } catch (error) {
+      if (fresh()) holder.textContent = error.message;
+      if (error.status === 401) ui.fail(error);
+    }
+  }
+  if (!wx || selected.awaitingScan) {
+    help.append(button('刷新二维码', refreshQr));
+    refreshQr();
+  } else if (selected.login?.canRetry || selected.login?.state === 'idle') {
+    const retry = button(selected.login.canRetry ? '重试获取二维码' : '获取微信二维码', async () => {
+      retry.disabled = true;
+      message.textContent = '正在请求微信登录…';
+      try { await api(path + '/login', {}); if (fresh()) await ui.reload(); }
+      catch (error) { if (fresh()) message.textContent = error.message; if (error.status === 401) ui.fail(error); }
+      finally { retry.disabled = false; }
+    });
+    help.append(retry);
+  }
+  ui.poll(wx ? 2500 : 8000, async () => {
+    const updated = await api('bots');
+    if (JSON.stringify(updated) !== JSON.stringify(bots)) await ui.reload();
+    else if (!wx || selected.awaitingScan) await refreshQr();
+  });
+}
+
 export function robots(ui) {
-  const { bots, selected, run, view, fresh } = ui;
+  const { bots, selected, run, view } = ui;
   accountCards(ui);
   if (!selected) {
     view.append(el('p', '暂无 QQ 实例。添加实例后即可扫码登录。'));
     return;
   }
   const panel = el('section', null, 'panel');
-  panel.append(el('span', selected.slot.toUpperCase(), 'mono'), el('h2', selected.removing ? '删除实例' : selected.nickname || '扫码登录'));
+  const title = selected.removing ? '删除实例' : selected.nickname || (selected.online ? '账号设置' : '扫码登录');
+  panel.append(el('span', selected.slot.toUpperCase(), 'mono'), el('h2', title));
   view.append(panel);
   const path = 'bots/' + selected.slot;
-  panel.append(removeControl(ui));
+  const wx = selected.platform === 'wechat';
+  if (!wx) panel.append(removeControl(ui));
   if (selected.removing) {
     panel.append(el('p', '此实例已停止连接。请继续删除以清理剩余数据。'));
     ui.poll(8000, async () => {
@@ -45,41 +99,9 @@ export function robots(ui) {
     return;
   }
   if (!selected.online) {
-    const holder = el('div', '正在获取登录二维码…', 'qr');
-    const help = el('div');
-    help.append(el('h3', '使用手机 QQ 扫码'), el('p', '请选择要绑定此实例的账号，扫码后在手机上确认登录。'));
-    const block = el('div', null, 'scan');
-    block.append(holder, help);
-    panel.append(block);
-    async function refreshQr() {
-      try {
-        const res = await fetch('/api/' + path + '/qr', { cache: 'no-store' });
-        if (!res.ok) {
-          const data = await res.json();
-          throw Object.assign(Error(data.message), { status: res.status });
-        }
-        const blob = await res.blob();
-        if (!fresh()) return;
-        const url = URL.createObjectURL(blob);
-        const img = el('img');
-        img.onload = img.onerror = () => URL.revokeObjectURL(url);
-        img.alt = selected.slot + ' 的 QQ 登录二维码';
-        img.src = url;
-        holder.replaceChildren(img);
-      } catch (error) {
-        if (fresh()) holder.textContent = error.message;
-        if (error.status === 401) ui.fail(error);
-      }
-    }
-    help.append(button('刷新二维码', refreshQr));
-    refreshQr();
-    ui.poll(8000, async () => {
-      const updated = await api('bots');
-      if (JSON.stringify(updated) !== JSON.stringify(bots)) await ui.reload();
-      else await refreshQr();
-    });
+    scanPanel(ui, panel, path, wx);
   } else {
-    panel.append(el('p', 'QQ ' + selected.account + ' · 已登录'));
+    panel.append(el('p', (wx ? '微信 ' : 'QQ ') + selected.account + ' · 已登录'));
     const operations = el('div', null, 'actions');
     const action = selected.enabled ? 'pause' : 'authorize';
     operations.append(button(selected.enabled ? '暂停自动回复' : '授权此账号回复', () => run(async () => {

@@ -13,6 +13,7 @@ import { ConsoleStore } from '../console-store.mjs';
 import { makeFleet } from '../console-fleet.mjs';
 import { consoleServer } from '../console-api.mjs';
 import { provisioner } from '../console-provision.mjs';
+import { wechatConsole } from '../console-wechat.mjs';
 
 const settingsFile = new URL('../../.qq-console/settings.json', import.meta.url);
 async function localStore(t) {
@@ -53,10 +54,10 @@ async function peer(t, account) {
     });
   });
   t.after(() => { wss.clients.forEach(socket => socket.terminate()); wss.close(); });
-  state.event = (message_id, group = false, mention = false) => state.socket.send(JSON.stringify({
+  state.event = (message_id, group = false, mention = false, text = '测试') => state.socket.send(JSON.stringify({
     post_type: 'message', message_type: group ? 'group' : 'private', sub_type: 'friend',
     self_id: state.account, user_id: '301', group_id: '401', message_id,
-    message: [{ type: 'text', data: { text: '测试' } }, ...(mention ? [{ type: 'at', data: { qq: state.account } }] : [])],
+    message: [{ type: 'text', data: { text } }, ...(mention ? [{ type: 'at', data: { qq: state.account } }] : [])],
   }));
   return state;
 }
@@ -65,6 +66,125 @@ async function until(predicate) {
   for (let i = 0; i < 150; i++) { if (await predicate()) return; await delay(20); }
   assert.fail('等待业务结果超时');
 }
+
+function wxPeer() {
+  const events = [], replies = [];
+  let account = '', state = 'failed', attempts = 0, processed = '0';
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const request = async (path, options) => {
+    const url = new URL(path, 'http://localhost');
+    const route = url.pathname.replace('/accounts/robot', '');
+    if (!route) return { id: 'robot', ownUsername: account, authenticated: !!account, connection: 'online' };
+    if (route === '/status') return { serverId: 'test-hub' };
+    if (route === '/auth/login') return { id: String(++attempts), accountId: 'robot', kind: 'login' };
+    if (route.endsWith('/qr')) return png;
+    if (route.startsWith('/operations/')) return { id: String(attempts), state, result: { code: state === 'failed' ? 'login_failed' : null } };
+    if (route === '/contacts') return { items: [{ id: 'alice', relation: 'friend' }, { id: 'x', relation: 'unknown' }] };
+    if (route === '/groups') return { items: [{ id: 'group', displayName: '测试群' }] };
+    if (route === '/events') {
+      processed = url.searchParams.get('after');
+      return { items: events.slice(Number(processed)) };
+    }
+    const id = route.split('/').at(-1);
+    if (route.startsWith('/messages/')) return { ...events[Number(id) - 1].data, id, accountId: 'robot',
+      senderId: 'alice', direction: 'incoming', type: 1 };
+    if (route.startsWith('/threads/')) return { id, accountId: 'robot', kind: id === 'group' ? 'group' : 'direct' };
+    if (route === '/sends') {
+      const { threadId, text } = JSON.parse(options.body);
+      replies.push([threadId, text]);
+      return { accountId: 'robot', state: 'accepted', destination: threadId };
+    }
+    throw Error('unexpected route ' + route);
+  };
+  function add(threadId, self, body = 'hi') {
+    const cursor = String(events.length + 1);
+    const data = { origin: 'live', messageId: cursor, threadId, body, mentions: { state: 'known', self, all: false } };
+    events.push({ kind: 'message.committed', data, cursor, createdAt: new Date().toISOString() });
+  }
+  return { request, add, png, replies, scan() { state = 'awaiting_scan'; }, online(id) { account = id; },
+    get attempts() { return attempts; }, get processed() { return processed; } };
+}
+
+test('管理台微信：失败重试、扫码确认、即时授权与名单、共享回复设置', { skip: !existsSync(settingsFile), timeout: 18000 }, async t => {
+  const store = await localStore(t);
+  const dir = mkdtempSync(join(tmpdir(), 'wx-console-'));
+  const wx = wxPeer();
+  const fleet = makeFleet([], dir, store, undefined, wechatConsole(wx.request, ':memory:'));
+  t.after(() => fleet.close());
+  const server = consoleServer({ fleet, store, assets: dir, password: 'test-password' }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  let cookie = '';
+  const call = (path, body) => fetch(origin + '/api/' + path, {
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' }, ...(body && { method: 'POST', body: JSON.stringify(body) }),
+  });
+  const bot = (action, body) => call('bots/wechat-01/' + action, body);
+  assert.equal((await bot('login', {})).status, 401);
+  cookie = (await call('login', { password: 'test-password' })).headers.get('set-cookie').split(';')[0];
+  assert.equal((await bot('login', {})).status, 200);
+  assert.match((await (await call('bots')).json())[0].login.message, /login_failed/);
+  await bot('login', {});
+  wx.scan();
+  assert.deepEqual(Buffer.from(await (await bot('qr')).arrayBuffer()), wx.png);
+  assert.equal(wx.attempts, 2);
+  const account = '101';
+  wx.online(account);
+  assert.equal((await bot('authorize', { account })).status, 200);
+  assert.equal((await (await bot('directory?account=101&kind=friends')).json()).length, 1);
+  for (const [kind, target] of [['friends', 'alice'], ['groups', 'group']]) {
+    assert.equal((await bot('toggle', { account, kind, target, enabled: true })).status, 200);
+    assert.equal((await store.grants('101', kind)).has(target), false);
+  }
+  assert.equal((await call('model/save', { revision: 0, mode: 'fixed', text: '后台回复' })).status, 200);
+  wx.add('alice', false); wx.add('group', false); wx.add('group', true);
+  await t.waitFor(() => assert.equal(wx.processed, '3'), { timeout: 5500 });
+  assert.deepEqual(wx.replies, [['alice', '后台回复'], ['group', '后台回复']]);
+  await bot('pause', { account });
+  wx.add('alice', false);
+  await t.waitFor(() => assert.equal(wx.processed, '4'), { timeout: 5500 });
+  assert.equal(wx.replies.length, 2);
+});
+
+test('后台微信与 QQ 的模型请求带上各自窗口的问答', { timeout: 12000 }, async t => {
+  const model = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { messages } = JSON.parse(body);
+    const content = messages[0].content.includes('JSON 对象')
+      ? JSON.stringify({ op: 'set', topic: '饮品', value: JSON.parse(messages.at(-1).content).当前原话.endsWith('茶') ? '茶' : '咖啡' })
+      : messages.slice(1).map(m => m.role + '=' + m.content).join('|');
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(model, 'listening');
+  t.after(() => model.close());
+  const store = {
+    allowed: async () => true,
+    model: async () => ({ mode: 'model', base: 'http://127.0.0.1:' + model.address().port, model: 'test' }),
+    answer: ConsoleStore.prototype.answer,
+  };
+  const qq = await peer(t, '101');
+  const wx = wxPeer();
+  wx.online('101');
+  const dir = mkdtempSync(join(tmpdir(), 'console-memory-'));
+  const fleet = makeFleet([{ id: 'slot0', port: qq.port, token: 'test' }], dir, store, undefined, wechatConsole(wx.request, ':memory:'));
+  t.after(() => fleet.close());
+  await qq.connections;
+  qq.event(1);
+  qq.event(2);
+  wx.add('alice', false);
+  wx.add('alice', false);
+  await until(() => qq.replies.length === 2 && wx.replies.length === 2);
+  assert.deepEqual(qq.replies.map(row => row.message[0].data.text), ['user=测试', 'user=测试|assistant=user=测试|user=测试']);
+  assert.deepEqual(wx.replies, [['alice', 'user=hi'], ['alice', 'user=hi|assistant=user=hi|user=hi']]);
+  qq.event(3, false, false, '以后喝茶');
+  wx.add('alice', false, '以后喝咖啡');
+  qq.event(4, false, false, '查看我的偏好');
+  wx.add('alice', false, '查看我的偏好');
+  await until(() => qq.replies.length === 4 && wx.replies.length === 4);
+  assert.equal(qq.replies[3].message[0].data.text, '饮品：茶');
+  assert.deepEqual(wx.replies[3], ['alice', '饮品：咖啡']);
+});
 
 test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时名单和账号变化',
   { skip: !existsSync(settingsFile), timeout: 15000 }, async t => {

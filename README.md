@@ -6,6 +6,8 @@
 
 继续使用原单账号服务，见 [QQ 单账号服务器部署手册](docs/deploy-qq.md)。
 
+部署单个个人微信账号见[微信部署与扫码验收](docs/deploy-wechat.md)，使用 Agent WeChat 手机扫码登录，含好友私聊和群 @ 的实机验收步骤。
+
 本地多账号开发使用[机器人管理台](docs/local-console.md)，可在同一后台扫码登录多个 QQ，独立授权好友与群回复并管理模型连接。
 
 ## 连接账号
@@ -13,19 +15,35 @@
 在 PowerShell 7 中打开 `D:\Robot\backend`。需要 Node.js 24.10 或更新版本。新环境先运行 `npm ci` 安装锁定的依赖。
 
 - **QQ**　在本机 NapCat 登录个人 QQ，在网络配置中启用 **WebSocket 服务器（正向）**，地址填 `127.0.0.1`，端口填 `3001`，消息格式选 `Array`，自行设置 OneBot Token。在当前终端运行 `$env:QQ_TOKEN = Read-Host 'OneBot Token' -MaskInput`。自定义端口用 `QQ_WS_PORT` 指定。[NapCat 连接指南](https://napneko.github.io/NapCatQQ-Desktop/docs/connections/)
-- **微信**　需要支持个人微信和逐条消息提及成员列表的 Wechaty Puppet Service。连接服务能处理账号消息，选用你信任的提供方。向提供方取得兼容该服务的令牌，在当前终端运行 `$env:WECHATY_PUPPET_SERVICE_TOKEN = Read-Host '微信连接令牌' -MaskInput`。自建网关可按服务说明设置 `WECHATY_PUPPET_SERVICE_ENDPOINT`（主机:端口）。按终端提示扫码登录。服务可能收费；仅有桌面微信登录状态不足以建立这条连接。[Wechaty 个人号服务说明](https://wechaty.js.org/docs/puppet-services/tokens/)
+- **微信**　按[微信部署与扫码验收](docs/deploy-wechat.md)启动本地服务并扫码，再在容器里采集会话和启用回复。机器人访问密钥由本机服务签发。
 
 ## 填写好友和群
 
-1. 在 `D:\Robot\backend` 运行 `npm start -- qq --ids` 或 `npm start -- wechat --ids`。让目标好友发一条文字，在目标群也发一条文字。终端会给出平台、会话类型和 ID，此模式只识别会话。用 Ctrl+C 结束。
+1. 在 `D:\Robot\backend` 运行 `npm start -- qq --ids` （微信容器使用部署手册中的采集命令）。让目标好友发一条文字，在目标群也发一条文字。终端会给出平台、会话类型和 ID，此模式只识别会话。用 Ctrl+C 结束。
 2. 编辑根目录的 `bot.local.json`。新安装时先复制一份 `bot.example.json` 并命名为 `bot.local.json`。将好友 ID 放进对应平台的 `friends`，群 ID 放进 `groups`。所有 ID 均加双引号，例如 `"qq": { "friends": ["123456"], "groups": ["654321"] }`。本地名单已加入 Git 忽略。
-3. 默认回复“收到你的消息了。”，可修改 `reply.text`。需要 AI 回复时将 `reply.mode` 改成 `model`。程序读取根目录已有的 `LLM_BASE_URL`、`LLM_MODEL` 和可选的 `LLM_API_KEY`。模型模式将触发回复的本条文字发送给配置的模型服务。
-4. 运行 `npm start -- --check` 查看名单数量和模式。运行 `npm start -- both` 同时接入两个账号，也可用 `npm start -- qq` 或 `npm start -- wechat` 单独启动。修改名单后重新启动。
+3. 默认回复“收到你的消息了。”，可修改 `reply.text`。需要 AI 回复时将 `reply.mode` 改成 `model`。程序读取根目录已有的 `LLM_BASE_URL`、`LLM_MODEL` 和可选的 `LLM_API_KEY`。模型会收到本条文字、本窗口的近期问答、较早记录的摘要及相关原文摘录。
+4. 运行 `npm start -- --check` 查看名单数量和模式。运行 `npm start -- qq` 启动单个 QQ。微信在专属 Compose 项目中独立启动，使用自己的私有名单。修改名单后重新启动。
 
 ## 验收与运行记录
 
 分别从名单内外好友发消息，在名单内群里发送普通文字、手打“@昵称”、@其他人、@全体、真正点选 @当前账号。预期仅名单内好友私聊和最后一种群消息收到一条回复。
 
-本地去重库位于 `.bot-state/messages.sqlite3`，记录账号、会话和消息标识。已处理的重复事件跨重启跳过。发送结果不明时保留记录，可能少发一条。默认固定回复可先用于确认收发。
+单账号运行时使用 `.bot-state/messages.sqlite3`，管理后台使用 `.qq-console/messages.sqlite3`。保留运行目录或对应的数据卷即可在重启后续聊。两个入口各自保存记录。
+
+模型问答按平台、机器人账号、私聊或群聊、会话 ID 隔离。每个窗口保留最近 256 轮受理成功的原始问答。群内只记点名机器人的问答，保留成员代号。固定回复模式不记录正文。升级后可读取旧版留下的问答。
+
+每次回复从当前窗口读取历史。近期部分最多 8 轮、4800 个字符；更早的问答按时间分段，优先摘取决定、更正和待办。同时按提问中的中文词语检索最多 5 条原文，并按先后排列。摘要在本机从原文重建，期间无需额外调用模型。
+
+中文记忆评测可从项目根目录运行 `node backend/eval/compare-memory.mjs`。加入 `--model` 并使用 `node --env-file=.env` 可向配置的模型回放两组共 70 道合成问题，输出逐题回答、证据召回和窗口隔离统计。
+
+### 用户档案
+
+模型模式下，每个人在每个窗口有独立的长期偏好。说“以后城际出行优先坐高铁”可以建档；“这次只想坐飞机”只影响当次。“以后都这样”可引用本人最近的选择。次序或对象不清楚时，机器人会请你说明。
+
+用“查看我的偏好”看当前条目。“记住我的出行方式：飞机”可设置或替换同名条目。“忘记我的出行方式”删除单项，“忘掉我的全部偏好”清空本人在本窗口的档案。这些明确指令在本地处理。自然语言表达可调用当前配置的模型判断意图。
+
+改口或遗忘会同步移除机器人本地记忆中使用过该条目的关联问答。平台聊天记录由各自客户端管理。群成员可看到发到群里的回复，各成员的档案分别保存。真实模型的合成对话评测运行 `node --env-file=.env backend/eval/profile-zh.mjs`。
+
+已处理的重复事件跨重启跳过。发送结果不明时保留去重记录，可能少发一条。
 
 开发测试在 `backend` 运行 `npm test`。完整后端验证运行 `..\.venv\Scripts\python -m pytest`。测试使用本机模拟的个人号服务和模型接口。

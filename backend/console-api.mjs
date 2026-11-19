@@ -60,17 +60,19 @@ function instanceRoutes(fleet, store, provision) {
     if (action === 'qr' && req.method === 'GET') return fleet.qr(slot);
     if (action === 'directory' && req.method === 'GET') return fleet.directoryList(slot, query.get('account'), query.get('kind'));
     if (req.method !== 'POST') throw problem(405, '操作方式无效');
+    if (action === 'login' && slot === fleet.wechat?.slot) { await fleet.wechat.login(); return { ok: true }; }
+    if (action === 'delete' && slot === fleet.wechat?.slot) throw problem(405, '单微信实例支持暂停回复');
     if (action === 'delete' && provision) return provision.remove(slot, data);
     if (action === 'pause') {
-      await store.pause(slot, data.account);
+      await store.pause(slot, fleet.accountKey(slot, data.account));
     } else if (action === 'authorize') {
-      if ((await fleet.current(slot)).account !== data.account) throw problem(409, '登录账号已改变，请刷新');
-      await store.authorize(slot, data.account);
+      if (!data.account || (await fleet.current(slot)).account !== data.account) throw problem(409, '登录账号已改变，请刷新');
+      await store.authorize(slot, fleet.accountKey(slot, data.account));
     } else if (action === 'toggle') {
       if (typeof data.enabled !== 'boolean') throw problem(422, '请选择开启或关闭');
       const list = await fleet.directoryList(slot, data.account, data.kind);
       if (!list.some(item => item.id === data.target)) throw problem(422, '该联系人或群不属于当前账号');
-      await store.toggle(data.account, data.kind, data.target, data.enabled);
+      await store.toggle(fleet.accountKey(slot, data.account), data.kind, data.target, data.enabled);
     } else throw problem(404, '未找到操作');
     return { ok: true };
   }

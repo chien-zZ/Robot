@@ -4,7 +4,7 @@ export async function model(ui) {
   let current = await api('model');
   if (!ui.fresh()) return;
   const form = el('form', null, 'panel model');
-  form.append(el('h2', '所有机器人的回复方式'));
+  form.append(el('h2', 'QQ 和微信共用的回复方式'));
   function field(label, input) {
     const wrapper = el('label', label);
     wrapper.append(input);

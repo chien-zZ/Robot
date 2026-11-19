@@ -20,6 +20,28 @@ function setup(t) {
 const response = (value, status = 200) => new Response(JSON.stringify(value), { status });
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
+test('微信取码失败就地显示原因，重试提交新登录请求', async t => {
+  const ui = setup(t);
+  ui.selected = { ...ui.selected, slot: 'wechat-01', platform: 'wechat', online: false, enabled: false,
+    nickname: '', account: '', bound: { account: '', enabled: false }, login: { state: 'failed', message: '登录失败（login_failed）', canRetry: true } };
+  ui.bots = [ui.selected];
+  let attempts = 0;
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, '/api/bots/wechat-01/login');
+    assert.equal(options.method, 'POST');
+    attempts++;
+    return response({ ok: true });
+  };
+  robots(ui);
+  assert.match(ui.view.querySelector('[role=status]').textContent, /login_failed/);
+  assert.equal(ui.view.querySelector('dialog'), null);
+  const retry = [...ui.view.querySelectorAll('button')].find(node => node.textContent === '重试获取二维码');
+  retry.click();
+  assert.equal(retry.disabled, true);
+  await tick();
+  assert.equal(attempts, 1);
+});
+
 test('删除对话框绑定选中实例，取消不提交，失败可重试，删空仍可添加', async t => {
   const ui = setup(t);
   robots(ui);

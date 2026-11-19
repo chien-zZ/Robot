@@ -13,5 +13,6 @@ dist/
 bot.local.json
 .bot-state/
 /.qq-runtime/
+/.wechat-runtime/
 /.qq-console/
 /backend/pytest-of-*/

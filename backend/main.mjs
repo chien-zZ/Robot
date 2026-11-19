@@ -20,14 +20,16 @@ try {
     }
     console.log(`回复模式：${config.reply.mode}。配置检查完成。`);
   } else {
+    if (channel !== 'qq' && process.env.WECHAT_MANAGED === '1') throw Error('微信回复已由管理后台接管，请打开管理后台配置');
     const listIds = args.includes('--ids');
     const answer = listIds ? undefined : responder(config);
     mkdirSync(atRoot('.bot-state'), { recursive: true });
-    const handle = createHandler(config, atRoot('.bot-state/messages.sqlite3'), answer, listIds);
+    const handle = createHandler(config, atRoot('.bot-state/messages.sqlite3'),
+      (text, current, history, instructions) => answer(text, history, instructions), listIds);
     if (channel !== 'wechat') await startQQ(handle);
-    if (channel !== 'qq') await (await import('./wechat.mjs')).startWechat(handle);
+    if (channel !== 'qq') await (await import('./wechat.mjs')).startWechat(handle, { database: atRoot('.bot-state/messages.sqlite3'), listIds });
   }
 } catch (error) {
-  console.error('启动失败', error.message?.includes(process.env.WECHATY_PUPPET_SERVICE_TOKEN || '\0') ? '请检查微信连接设置' : error.message);
+  console.error('启动失败', error.message);
   process.exit(1);
 }
