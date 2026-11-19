@@ -10,3 +10,7 @@ dist/
 *.sqlite3
 *.egg-info/
 *.tsbuildinfo
+bot.local.json
+.bot-state/
+/.qq-runtime/
+/backend/pytest-of-*/

@@ -1,0 +1,5 @@
+{
+  "wechat": { "friends": [], "groups": [] },
+  "qq": { "friends": [], "groups": [] },
+  "reply": { "mode": "fixed", "text": "收到你的消息了。" }
+}

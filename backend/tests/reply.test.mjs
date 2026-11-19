@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
+import { types } from 'wechaty-puppet';
+import { qqEvent, startQQ } from '../qq.mjs';
+import { wechatEvent } from '../wechat.mjs';
+import { createHandler, responder, validate } from '../reply.mjs';
+
+const lists = { friends: ['11'], groups: ['22'] };
+const config = validate({ qq: lists, wechat: lists, reply: { mode: 'fixed', text: '收到' } });
+const qq = { post_type: 'message', message_type: 'private', sub_type: 'friend', self_id: 99, user_id: 11, message_id: 1 };
+const segment = text => ({ type: 'text', data: { text } });
+const mention = qq => ({ type: 'at', data: { qq } });
+const group = { ...qq, message_type: 'group', group_id: 22 };
+const wx = { type: types.Message.Text, listenerId: '99', talkerId: '11', id: '1', text: '你好' };
+const wxEvent = changes => wechatEvent({ ...wx, ...changes }, '99');
+const qqMsg = (packet, ...message) => qqEvent({ ...packet, message });
+
+for (const [name, event, expected] of [
+  ['微信指定私聊', wxEvent({}), true],
+  ['微信其他好友', wxEvent({ talkerId: '33' }), false],
+  ['微信私聊收件人不符', wxEvent({ listenerId: '44' }), false],
+  ['微信自己发言', wxEvent({ roomId: '22', talkerId: '99', mentionIdList: ['99'] }), false],
+  ['微信指定群点名', wxEvent({ roomId: '22', mentionIdList: ['99'] }), true],
+  ['微信非指定群点名', wxEvent({ roomId: '33', mentionIdList: ['99'] }), false],
+  ['微信纯文本冒充提及', wxEvent({ roomId: '22', text: '@我' }), false],
+  ['微信其他人和全体', wxEvent({ roomId: '22', mentionIdList: ['991', 'notify@all'] }), false],
+  ['微信非文字', wxEvent({ type: types.Message.Image }), false],
+  ['QQ指定私聊', qqMsg(qq, segment('hi')), true],
+  ['QQ非指定好友', qqMsg({ ...qq, user_id: 44 }, segment('hi')), false],
+  ['QQ临时会话', qqMsg({ ...qq, sub_type: 'group' }, segment('hi')), false],
+  ['QQ指定群点名', qqMsg(group, mention(99)), true],
+  ['QQ其他群', qqMsg({ ...group, group_id: 33 }, mention(99)), false],
+  ['QQ群普通发言', qqMsg(group, segment('@99')), false],
+  ['QQ其他人和全体', qqMsg(group, mention('all'), mention('991')), false],
+  ['QQ自身消息', qqMsg({ ...group, user_id: 99 }, mention(99)), false],
+]) {
+  test(name, async () => {
+    let calls = 0;
+    const replies = [];
+    const handle = createHandler(config, ':memory:', async () => { calls++; return '收到'; });
+    await handle(event, async text => replies.push(text));
+    assert.deepEqual(replies, expected ? ['收到'] : []);
+    assert.equal(calls, Number(expected));
+  });
+}
+
+test('模型失败可重试，重复投递和送达不明不会二次发送', async () => {
+  let calls = 0, sends = 0;
+  const handle = createHandler(config, ':memory:', async () => {
+    if (!calls++) throw Error('模型超时');
+    return '收到';
+  });
+  const send = async () => { sends++; throw Error('发送超时'); };
+  const event = wxEvent({});
+  await assert.rejects(handle(event, send));
+  await Promise.allSettled([handle(event, send), handle(event, send)]);
+  await handle(event, send);
+  assert.equal(sends, 1);
+  assert.equal(calls, 2);
+});
+
+test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认', { timeout: 5000 }, async t => {
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const connection = once(server, 'connection');
+  const handle = createHandler(config, ':memory:', async () => '收到');
+  const completed = Promise.withResolvers();
+  const close = startQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
+    QQ_TOKEN: 'test-only', QQ_WS_PORT: String(server.address().port),
+  });
+  t.after(() => { close(); server.close(); });
+  const [peer, request] = await connection;
+  assert.equal(request.headers.authorization, 'Bearer test-only');
+  const sent = once(peer, 'message');
+  peer.send(JSON.stringify({ ...group, message: [mention('99'), segment('在吗')] }));
+  const action = JSON.parse((await sent)[0].toString());
+  assert.equal(action.action, 'send_group_msg');
+  assert.deepEqual(action.params, { group_id: '22', message: [segment('收到')] });
+  peer.send(JSON.stringify({ status: 'ok', retcode: 0, echo: action.echo }));
+  await completed.promise;
+});
+
+test('模型模式向兼容接口提交本条消息并取回文本', async t => {
+  let body;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    body = JSON.parse(Buffer.concat(chunks));
+    res.end(JSON.stringify({ choices: [{ message: { content: '测试回复' } }] }));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  process.env.LLM_BASE_URL = 'http://127.0.0.1:' + server.address().port;
+  process.env.LLM_MODEL = 'local-test';
+  delete process.env.LLM_API_KEY;
+  assert.equal(await responder({ reply: { mode: 'model' } })('你好'), '测试回复');
+  assert.deepEqual(body.messages.at(-1), { role: 'user', content: '你好' });
+});
