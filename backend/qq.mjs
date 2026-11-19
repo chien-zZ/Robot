@@ -19,55 +19,66 @@ export function qqEvent(packet) {
 
 function attach(socket, handle) {
   const pending = new Map();
-  function send(event, text) {
-    const group = event.kind === 'group';
+  function request(action, params = {}) {
+    if (socket.readyState !== WebSocket.OPEN) return Promise.reject(Error('QQ 连接不可用'));
     const echo = randomUUID();
-    const params = { [group ? 'group_id' : 'user_id']: event.chat, message: [{ type: 'text', data: { text } }] };
     return new Promise((resolve, reject) => {
-      const done = ok => {
+      const done = packet => {
         clearTimeout(timer);
         pending.delete(echo);
-        if (ok) {
-          console.log(group ? 'QQ 已确认群聊自动回复' : 'QQ 已确认好友私聊自动回复');
-          resolve();
-        }
-        else reject(Error('QQ 未确认送达'));
+        if (packet?.status === 'ok' && packet.retcode === 0) resolve(packet.data);
+        else reject(Error('QQ 接口未确认操作'));
       };
-      const timer = setTimeout(() => done(false), 10000);
+      const timer = setTimeout(() => done(null), 10000);
       pending.set(echo, done);
-      socket.send(JSON.stringify({ action: group ? 'send_group_msg' : 'send_private_msg', params, echo }), error => {
-        if (error) done(false);
-      });
+      socket.send(JSON.stringify({ action, params, echo }), error => { if (error) done(null); });
     });
+  }
+  async function send(event, text) {
+    const group = event.kind === 'group';
+    const params = { [group ? 'group_id' : 'user_id']: event.chat, message: [{ type: 'text', data: { text } }] };
+    await request(group ? 'send_group_msg' : 'send_private_msg', params);
+    console.log(group ? 'QQ 已确认群聊自动回复' : 'QQ 已确认好友私聊自动回复');
   }
   socket.on('message', async bytes => {
     try {
       const packet = JSON.parse(bytes.toString());
-      if (packet?.echo) return pending.get(packet.echo)?.(packet.status === 'ok' && packet.retcode === 0);
+      if (packet?.echo) return pending.get(packet.echo)?.(packet);
       const event = qqEvent(packet);
       await handle(event, text => send(event, text));
     } catch {
       console.error('QQ 消息处理失败，请检查连接和回复设置');
     }
   });
-  socket.on('close', () => { for (const done of pending.values()) done(false); });
+  socket.on('close', () => { for (const done of pending.values()) done(null); });
+  return request;
 }
 
-export function startQQ(handle, env = process.env) {
+export function connectQQ(handle, env = process.env) {
   const { QQ_TOKEN, QQ_WS_PORT = '3001' } = env;
   if (!QQ_TOKEN) throw Error('QQ 通道需要 NapCat 的 QQ_TOKEN');
   if (!/^\d+$/.test(QQ_WS_PORT) || +QQ_WS_PORT < 1 || +QQ_WS_PORT > 65535) throw Error('QQ_WS_PORT 无效');
-  let stopped = false;
-  let socket, retry;
+  let stopped = false, offline = false;
+  let socket, retry, rpc;
   function connect() {
-    socket = new WebSocket('ws://127.0.0.1:' + QQ_WS_PORT, {
+    socket = new WebSocket('ws://' + (env.QQ_WS_HOST || '127.0.0.1') + ':' + QQ_WS_PORT, {
       headers: { Authorization: 'Bearer ' + QQ_TOKEN }, handshakeTimeout: 10000, maxPayload: 1024 * 1024,
     });
-    attach(socket, handle);
-    socket.on('open', () => console.log('QQ 已连接 NapCat'));
-    socket.on('error', () => console.error('QQ 连接异常，请检查 NapCat、端口及 Token'));
+    rpc = attach(socket, handle);
+    socket.on('open', () => { offline = false; console.log('QQ 已连接 NapCat'); });
+    socket.on('error', () => {
+      if (!offline) console.error('QQ 连接尚不可用，请检查登录状态、端口及 Token');
+      offline = true;
+    });
     socket.on('close', () => { if (!stopped) retry = setTimeout(connect, 3000); });
   }
   connect();
-  return () => { stopped = true; clearTimeout(retry); socket.terminate(); };
+  return {
+    request: (...args) => rpc(...args),
+    close() { stopped = true; clearTimeout(retry); socket.terminate(); },
+  };
+}
+
+export function startQQ(handle, env = process.env) {
+  return connectQQ(handle, env).close;
 }

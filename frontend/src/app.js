@@ -1,0 +1,82 @@
+import { api, button, element as el } from './ui.js';
+import { robots } from './robots.js';
+import { directory } from './directory.js';
+import { model } from './model.js';
+
+const $ = selector => document.querySelector(selector);
+const pages = { robots: '机器人', directory: '回复名单', model: '模型设置' };
+let selectedId, generation = 0, timer;
+const filter = { kind: 'friends', term: '' };
+function login(message = '') {
+  generation++;
+  clearTimeout(timer);
+  $('#shell').hidden = true;
+  $('#login').hidden = false;
+  $('#login-error').textContent = message;
+  $('#credentials input').focus();
+}
+function fail(error) {
+  if (error.status === 401) return login();
+  $('#notice').textContent = error.message;
+  $('#notice').append(' ', button('重试', load));
+}
+async function load() {
+  const page = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'robots';
+  const token = ++generation;
+  clearTimeout(timer);
+  const fresh = () => token === generation;
+  $('#notice').textContent = '';
+  const view = $('#view');
+  view.textContent = '正在加载…';
+  try {
+    const bots = await api('bots');
+    if (!fresh()) return;
+    $('#login').hidden = true;
+    $('#shell').hidden = false;
+    $('#title').textContent = $('#crumb').textContent = pages[page];
+    for (const link of document.querySelectorAll('nav a')) {
+      if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    const selected = bots.find(b => b.slot === selectedId) ?? bots[0];
+    view.replaceChildren();
+    if (!selected && page === 'directory') {
+      view.append(el('p', '添加 QQ 实例并登录后可查看回复名单。'), button('管理机器人', () => { location.hash = 'robots'; }));
+      return;
+    }
+    const ui = {
+      selected, bots, view, fresh, reload: load, fail,
+      select(id) { selectedId = id; filter.term = ''; load(); },
+      async run(action) { try { await action(); } catch (error) { if (fresh()) fail(error); } },
+      poll(ms, action) {
+        const tick = async () => {
+          if (!fresh()) return;
+          try { await action(); } catch (error) { if (fresh()) fail(error); }
+          if (fresh()) timer = setTimeout(tick, ms);
+        };
+        timer = setTimeout(tick, ms);
+      },
+    };
+    if (page === 'robots') robots(ui);
+    else if (page === 'directory') await directory(ui, filter);
+    else await model(ui);
+  } catch (error) {
+    if (fresh()) {
+      if ($('#shell').hidden && error.status !== 401) login(error.message);
+      else { if (view.textContent === '正在加载…') view.replaceChildren(); fail(error); }
+    }
+  }
+}
+$('#credentials').onsubmit = async event => {
+  event.preventDefault();
+  const input = $('#credentials input');
+  const submit = $('#credentials button');
+  submit.disabled = true;
+  try { await api('login', { password: input.value }); input.value = ''; await load(); }
+  catch (error) { $('#login-error').textContent = error.message; }
+  finally { submit.disabled = false; }
+};
+$('#logout').onclick = async () => { try { await api('logout', {}); login(); } catch (error) { fail(error); } };
+$('#refresh').onclick = load;
+window.onhashchange = load;
+load();

@@ -26,7 +26,9 @@ export function createHandler(config, database, answer, listIds = false) {
       console.log(JSON.stringify({ platform: event.platform, kind: event.kind, chat: event.chat }));
       return;
     }
-    const whitelist = config[event.platform];
+    const current = typeof config === 'function' ? await config(event) : config;
+    if (!current) return;
+    const whitelist = current[event.platform];
     const allowed = event.kind === 'group'
       ? whitelist.groups.includes(event.chat) && event.mentions.includes(event.account)
       : event.kind === 'friend' && whitelist.friends.includes(event.sender);
@@ -35,7 +37,7 @@ export function createHandler(config, database, answer, listIds = false) {
     if (!claim.run(key).changes) return;
     let reply;
     try {
-      reply = await answer(event.text);
+      reply = await answer(event.text, current);
     } catch (error) {
       release.run(key);
       throw error;
@@ -45,13 +47,13 @@ export function createHandler(config, database, answer, listIds = false) {
   };
 }
 
-export function responder(config) {
+export function responder(config, settings = process.env) {
   if (config.reply.mode === 'fixed') return async () => config.reply.text;
-  const { LLM_BASE_URL, LLM_MODEL, LLM_API_KEY } = process.env;
+  const { LLM_BASE_URL, LLM_MODEL, LLM_API_KEY } = settings;
   if (!LLM_BASE_URL || !LLM_MODEL) throw Error('模型模式需要 LLM_BASE_URL 和 LLM_MODEL');
   return async text => {
     const response = await fetch(LLM_BASE_URL.replace(/\/+$/, '') + '/chat/completions', {
-      method: 'POST', signal: AbortSignal.timeout(30000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
       headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY && { Authorization: 'Bearer ' + LLM_API_KEY }) },
       body: JSON.stringify({ model: LLM_MODEL, messages: [
         { role: 'system', content: '你是个人聊天助手。用中文简短自然地回复当前消息。' },

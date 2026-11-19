@@ -1,0 +1,35 @@
+import importlib.util
+import json
+from pathlib import Path
+
+
+def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
+    path = Path(__file__).resolve().parents[2] / "scripts/setup_console.py"
+    spec = importlib.util.spec_from_file_location("console_setup", path)
+    setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(setup)
+    setup.ROOT = tmp_path
+    setup.STATE = setup.ROOT / ".qq-console"
+    setup.prepare(3)
+
+    def settings():
+        return json.loads((setup.STATE / "settings.json").read_text(encoding="utf-8"))
+
+    first, middle, last = settings()["slots"]
+    setup.prepare(removing=middle["id"])
+    compose = json.loads((setup.STATE / "compose.json").read_text(encoding="utf-8"))
+    assert middle["id"] not in compose["services"]
+    assert settings()["slots"][1]["removing"]
+    setup.prepare(removing=middle["id"])
+    setup.prepare(forget=middle["id"])
+    assert not (setup.STATE / middle["id"]).exists()
+    assert settings()["slots"] == [first, last]
+    setup.prepare(3)
+    new = settings()["slots"][-1]
+    assert new["id"] == "qq-04" and new["port"] == middle["port"] and new["token"] != middle["token"]
+    for slot in settings()["slots"]:
+        setup.prepare(removing=slot["id"])
+        setup.prepare(forget=slot["id"])
+    assert list(json.loads((setup.STATE / "compose.json").read_text(encoding="utf-8"))["services"]) == ["database"]
+    setup.prepare(1)
+    assert settings()["slots"][0]["id"] == "qq-05"

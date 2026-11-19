@@ -1,0 +1,112 @@
+"""Create isolated local QQ instances. Re-running preserves credentials and login volumes."""
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / ".qq-console"
+
+
+def save(path, data):
+    temporary = path.with_suffix(".new")
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+    temporary.replace(path)
+
+
+def erase_folder(name):
+    folder = STATE / name
+    expected = ROOT.resolve() / ".qq-console" / name
+    if not re.fullmatch(r"qq-[0-9]{2,}", name) or folder.resolve() != expected:
+        raise ValueError("实例目录校验失败")
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+def prepare(slots=None, removing=None, forget=None):
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    settings_path = STATE / "settings.json"
+    settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {
+        "databasePassword": secrets.token_hex(24),
+        "key": secrets.token_hex(32), "slots": [], "port": 16880, "databasePort": 25433,
+    }
+    instances = settings["slots"]
+    maximum = max((int(item["id"][3:]) for item in instances), default=0)
+    settings["lastNumber"] = max(settings.get("lastNumber", 0), maximum)
+    if removing or forget:
+        target = next((item for item in instances if item["id"] == (removing or forget)), None)
+        if not target:
+            raise SystemExit("实例不存在")
+        if removing:
+            target["removing"] = True
+            save(settings_path, settings)
+        else:
+            if not target.get("removing"):
+                raise SystemExit("实例尚未开始删除")
+            erase_folder(target["id"])
+            instances.remove(target)
+        slots = len(instances)
+    if slots < len(instances):
+        raise SystemExit("已有实例将继续保留。如需停止回复，请在后台暂停授权。")
+    while len(settings["slots"]) < slots:
+        settings["lastNumber"] += 1
+        used = {item["port"] for item in instances}
+        port = next(port for port in range(23101, 23117) if port not in used)
+        instances.append({"id": f"qq-{settings['lastNumber']:02}", "port": port, "token": secrets.token_hex(24)})
+    password = STATE / "admin-password.txt"
+    if not password.exists():
+        with os.fdopen(os.open(password, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
+            file.write(settings.pop("password", secrets.token_urlsafe(24)) + "\n")
+    if not forget:
+        save(settings_path, settings)
+    write_compose(settings)
+    if forget:
+        save(settings_path, settings)
+    print(f"管理实例 {slots} 个。启动配置已写入 .qq-console/compose.json。")
+
+
+def write_compose(settings):
+    services = {"database": {
+        "image": "postgres:16-alpine", "restart": "unless-stopped",
+        "environment": {"POSTGRES_DB": "qq_console", "POSTGRES_PASSWORD": settings["databasePassword"]},
+        "ports": [f"127.0.0.1:{settings['databasePort']}:5432"], "volumes": ["database:/var/lib/postgresql/data"],
+    }}
+    volumes = {"database": {}}
+    for slot in settings["slots"]:
+        if slot.get("removing"):
+            continue
+        name = slot["id"]
+        folder = STATE / name
+        for sub in ("config", "cache"):
+            (folder / sub).mkdir(mode=0o700, parents=True, exist_ok=True)
+        path = folder / "config" / "onebot11.json"
+        if not path.exists():
+            listener = {"name": "console", "enable": True, "host": "0.0.0.0", "port": 3001, "token": slot["token"],
+                        "messagePostFormat": "array", "reportSelfMessage": False, "heartInterval": 30000}
+            save(path, {"network": {"websocketServers": [listener]}, "enableLocalFile2Url": False})
+        volumes[name] = {}
+        environment = {"MODE": "ws"}
+        if os.name == "posix":
+            # NapCat sets ownership on the mounted cache and configuration at startup.
+            environment.update(NAPCAT_UID=str(os.getuid()), NAPCAT_GID=str(os.getgid()))
+        services[name] = {
+            "image": "mlikiowa/napcat-docker:v4.18.42", "pull_policy": "never", "hostname": name,
+            "restart": "unless-stopped", "environment": environment,
+            "ports": [f"127.0.0.1:{slot['port']}:3001"],
+            "volumes": [f"{name}:/app/.config/QQ", f"./{name}/config:/app/napcat/config", f"./{name}/cache:/app/napcat/cache"],
+        }
+    save(STATE / "compose.json", {"name": "qq-console-local", "services": services, "volumes": volumes})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--slots", type=int, choices=range(1, 17))
+    operation.add_argument("--mark-removing")
+    operation.add_argument("--forget")
+    args = parser.parse_args()
+    prepare(args.slots or 2, args.mark_removing, args.forget)
