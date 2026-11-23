@@ -10,12 +10,17 @@ def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
     spec.loader.exec_module(setup)
     setup.ROOT = tmp_path
     setup.STATE = setup.ROOT / ".qq-console"
+    setup.prepare()
+    initial = json.loads((setup.STATE / "settings.json").read_text(encoding="utf-8"))["slots"]
+    assert initial == []
     setup.prepare(3)
+    setup.prepare()
 
     def settings():
         return json.loads((setup.STATE / "settings.json").read_text(encoding="utf-8"))
 
     first, middle, last = settings()["slots"]
+    assert first["id"] == "qq-01"
     setup.prepare(removing=middle["id"])
     compose = json.loads((setup.STATE / "compose.json").read_text(encoding="utf-8"))
     assert middle["id"] not in compose["services"]

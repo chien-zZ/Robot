@@ -59,6 +59,7 @@ bash start.sh
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
+python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
 cp .qq-console/settings.json original.json
 cp .qq-console/admin-password.txt original-password
 bash start.sh

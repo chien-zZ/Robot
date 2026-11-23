@@ -34,12 +34,33 @@ test('微信取码失败就地显示原因，重试提交新登录请求', async
   };
   robots(ui);
   assert.match(ui.view.querySelector('[role=status]').textContent, /login_failed/);
-  assert.equal(ui.view.querySelector('dialog'), null);
+  assert.match(ui.view.querySelector('.remove-control').textContent, /删除实例/);
   const retry = [...ui.view.querySelectorAll('button')].find(node => node.textContent === '重试获取二维码');
   retry.click();
   assert.equal(retry.disabled, true);
   await tick();
   assert.equal(attempts, 1);
+});
+
+test('空列表可选择微信并手动添加，提交平台和选中新实例', async t => {
+  const ui = setup(t);
+  ui.bots = [];
+  ui.selected = undefined;
+  let selected;
+  ui.select = id => { selected = id; };
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, '/api/bots/add');
+    assert.deepEqual(JSON.parse(options.body), { platform: 'wechat' });
+    return response({ slot: 'wechat-01' });
+  };
+  robots(ui);
+  assert.match(ui.view.textContent, /还没有机器人实例/);
+  const platform = ui.view.querySelector('select');
+  platform.value = 'wechat';
+  platform.dispatchEvent(new document.defaultView.Event('change'));
+  [...ui.view.querySelectorAll('button')].find(node => node.textContent === '添加 微信 实例').click();
+  await tick();
+  assert.equal(selected, 'wechat-01');
 });
 
 test('删除对话框绑定选中实例，取消不提交，失败可重试，删空仍可添加', async t => {
@@ -106,6 +127,92 @@ test('联系人按备注、昵称与号码搜索，失败时恢复已保存的�
   assert.match(ui.view.textContent, /没有匹配/);
 });
 
+for (const kind of ['friends', 'groups']) {
+  test(kind + ' 清理记忆绑定所选行，取消不提交，失败可重试，成功保留开关', async t => {
+    const ui = setup(t);
+    const requests = [];
+    globalThis.fetch = async (path, options) => {
+      if (!options.method) return response([{ id: '1', name: '同名', enabled: false }, { id: '2', name: '同名', enabled: true }]);
+      requests.push([path, JSON.parse(options.body)]);
+      return requests.length === 1 ? response({ message: '登录账号已改变，请刷新' }, 409) : response({ ok: true });
+    };
+    await directory(ui, { kind, term: '' });
+    const row = ui.view.querySelectorAll('.contact')[1];
+    const opener = row.querySelector('button[aria-label$="清理记忆"]');
+    const dialog = ui.view.querySelector('dialog');
+    dialog.showModal = () => dialog.setAttribute('open', '');
+    dialog.close = () => dialog.removeAttribute('open');
+    opener.click();
+    assert.match(dialog.textContent, kind === 'groups' ? /群聊“同名”/ : /好友“同名”/);
+    assert.ok(dialog.textContent.includes('2'));
+    assert.equal(document.activeElement.textContent, '取消');
+    document.activeElement.click();
+    assert.equal(requests.length, 0);
+    opener.click();
+    const confirm = dialog.querySelector('.danger');
+    confirm.click();
+    assert.ok(confirm.disabled);
+    await tick();
+    assert.match(dialog.textContent, /登录账号已改变/);
+    confirm.click();
+    await tick();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(requests[1], ['/api/bots/qq-01/clear-memory', { account: '101', kind, target: '2', confirmed: true }]);
+    assert.equal(row.querySelector('[role=status]').textContent, '记忆已清理');
+    assert.ok(row.querySelector('[role=switch]').checked);
+  });
+}
+
+test('聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权', async t => {
+  const ui = setup(t);
+  const pending = Promise.withResolvers();
+  const turns = [
+    { question: '[群成员 0123456789abcdef] <你好>', reply: '收到\n明天见' },
+    { question: '[群成员 abcdef0123456789] 几点？', reply: '九点' },
+  ];
+  const responses = [pending.promise, response({ message: '服务暂不可用' }, 503), response(turns), response([]), response({}, 403), response({}, 401)];
+  const targets = [];
+  globalThis.fetch = async path => {
+    if (path.includes('/directory?')) return response([{ id: '1', name: '同名' }, { id: '2', name: '同名' }]);
+    const url = new URL(path, location.href);
+    targets.push(Object.fromEntries(url.searchParams));
+    assert.equal(url.pathname, '/api/bots/qq-01/history');
+    return responses.shift();
+  };
+  await directory(ui, { kind: 'groups', term: '' });
+  const dialog = ui.view.querySelector('dialog.chat-history');
+  dialog.showModal = () => dialog.setAttribute('open', '');
+  dialog.close = () => dialog.removeAttribute('open');
+  const [first, other] = ui.view.querySelectorAll('button[aria-label$="聊天记录"]');
+  first.click();
+  assert.match(dialog.textContent, /正在读取/);
+  dialog.querySelector('button').click();
+  other.click();
+  await tick();
+  assert.match(dialog.textContent, /服务暂不可用/);
+  dialog.querySelector('.chat-feed button').click();
+  await tick();
+  pending.resolve(response([{ question: '迟到的消息', reply: '旧' }]));
+  await tick();
+  assert.deepEqual([...dialog.querySelectorAll('.chat-bubble')].map(el => el.textContent), ['<你好>', '收到\n明天见', '几点？', '九点']);
+  assert.deepEqual([...dialog.querySelectorAll('.outgoing .chat-bubble')].map(el => el.textContent), ['收到\n明天见', '九点']);
+  assert.match(dialog.textContent, /群成员 2/);
+  assert.deepEqual(targets, ['1', '2', '2'].map(target => ({ target, kind: 'groups', account: '101' })));
+  for (const expected of [/暂无聊天记录/, /没有权限/]) {
+    dialog.close();
+    first.click();
+    await tick();
+    assert.match(dialog.textContent, expected);
+  }
+  dialog.close();
+  let failure;
+  ui.fail = error => { failure = error; };
+  first.click();
+  await tick();
+  assert.equal(failure.status, 401);
+  assert.equal(dialog.open, false);
+});
+
 test('模型加载仅显示密钥状态，失败时保留输入并允许重试', async t => {
   const ui = setup(t);
   globalThis.fetch = async (_, opt) => opt.method ? response({ message: '模型连接测试失败' }, 502)
@@ -119,4 +226,38 @@ test('模型加载仅显示密钥状态，失败时保留输入并允许重试',
   await tick();
   assert.equal(secret.value, 'new-key');
   assert.match(document.querySelector('[role=status]').textContent, /失败/);
+});
+
+test('系统提示词可回显、试用和清空，固定回复隐藏草稿', async t => {
+  const ui = setup(t);
+  let saved = { revision: 1, mode: 'model', text: '收到', systemPrompt: '你是接待员。' };
+  const submitted = [];
+  globalThis.fetch = async (url, options) => {
+    if (!options.method) return response(saved);
+    const draft = JSON.parse(options.body);
+    submitted.push([url, draft.systemPrompt]);
+    if (url.endsWith('/save')) saved = { ...draft, revision: draft.revision + 1 };
+    return response(saved);
+  };
+  await model(ui);
+  const prompt = ui.view.querySelector('textarea[aria-describedby]');
+  const mode = ui.view.querySelector('select');
+  assert.equal(prompt.value, saved.systemPrompt);
+  prompt.value = '涉及退款时\n请转人工。';
+  mode.value = 'fixed';
+  mode.onchange();
+  assert.ok(prompt.disabled && prompt.parentElement.hidden);
+  mode.value = 'model';
+  mode.onchange();
+  assert.ok(!prompt.disabled && !prompt.parentElement.hidden);
+  ui.view.querySelector('.actions [type=button]').click();
+  await tick();
+  assert.deepEqual(submitted.pop(), ['/api/model/test', prompt.value]);
+  assert.equal(saved.revision, 1);
+  prompt.value = '';
+  ui.view.querySelector('[type=submit]').click();
+  await tick();
+  assert.deepEqual(submitted.pop(), ['/api/model/save', '']);
+  assert.equal(saved.systemPrompt, '');
+  assert.match(ui.view.querySelector('[role=status]').textContent, /已保存/);
 });

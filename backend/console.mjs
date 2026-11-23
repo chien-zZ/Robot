@@ -7,7 +7,9 @@ import { ConsoleStore } from './console-store.mjs';
 import { provisioner } from './console-provision.mjs';
 import { makeFleet } from './console-fleet.mjs';
 import { consoleServer } from './console-api.mjs';
-import { consoleHub, wechatConsole } from './console-wechat.mjs';
+import { hasWechatRuntime, openWechatRuntime } from './console-wechat.mjs';
+
+if (process.argv.length > 2) throw Error('管理台启动命令为 npm start，账号和名单在管理页面配置。');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const directory = resolve(root, '.qq-console');
@@ -26,10 +28,14 @@ if (existsSync(priorEnv) && existsSync(priorFile)) {
 }
 const store = new ConsoleStore(pool, Buffer.from(settings.key, 'hex'), legacy);
 await store.initialize(settings.slots.find(slot => slot.id === 'qq-01' && !slot.removing)?.id);
-const wechat = wechatConsole(await consoleHub(resolve(root, '.wechat-runtime')), resolve(directory, 'messages.sqlite3'));
-const fleet = makeFleet(settings.slots, directory, store, undefined, wechat);
+const wechatRuntime = resolve(root, '.wechat-runtime');
+const openWechat = setup => openWechatRuntime(root, wechatRuntime, resolve(directory, 'messages.sqlite3'), setup);
+const wechatEnabled = settings.wechat === undefined ? hasWechatRuntime(wechatRuntime) : Boolean(settings.wechat);
+const fleet = makeFleet(settings.slots, directory, store, undefined, wechatEnabled ? await openWechat() : undefined,
+  settings.wechat === 'removing');
 const password = readFileSync(resolve(directory, 'admin-password.txt'), 'utf8').trim();
 if (password.length < 16) throw Error('管理员口令至少需要 16 位');
-const provision = provisioner(root, directory, fleet, store);
-const server = consoleServer({ fleet, store, password, assets: resolve(root, 'frontend/dist'), provision });
+const provision = provisioner(root, directory, fleet, store, undefined, openWechat);
+const server = consoleServer({ fleet, store, password, assets: resolve(root, 'frontend/dist'), provision,
+  publicChat: process.env.ROBOT_WEB_CHAT === '1' });
 server.listen(settings.port, '127.0.0.1', () => console.log('机器人后台已启动 http://127.0.0.1:' + settings.port));

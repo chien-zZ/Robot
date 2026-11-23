@@ -16,6 +16,7 @@ import { provisioner } from '../console-provision.mjs';
 import { wechatConsole } from '../console-wechat.mjs';
 
 const settingsFile = new URL('../../.qq-console/settings.json', import.meta.url);
+const notice = '（该消息为机器人自动回复）\n';
 async function localStore(t) {
   const settings = JSON.parse(readFileSync(settingsFile, 'utf8'));
   const db = new pg.Client({ host: '127.0.0.1', port: settings.databasePort,
@@ -139,28 +140,43 @@ test('管理台微信：失败重试、扫码确认、即时授权与名单、�
   assert.equal((await call('model/save', { revision: 0, mode: 'fixed', text: '后台回复' })).status, 200);
   wx.add('alice', false); wx.add('group', false); wx.add('group', true);
   await t.waitFor(() => assert.equal(wx.processed, '3'), { timeout: 5500 });
-  assert.deepEqual(wx.replies, [['alice', '后台回复'], ['group', '后台回复']]);
+  assert.deepEqual(wx.replies, [['alice', notice + '后台回复'], ['group', notice + '后台回复']]);
   await bot('pause', { account });
   wx.add('alice', false);
   await t.waitFor(() => assert.equal(wx.processed, '4'), { timeout: 5500 });
   assert.equal(wx.replies.length, 2);
 });
 
-test('后台微信与 QQ 的模型请求带上各自窗口的问答', { timeout: 12000 }, async t => {
+test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写', { timeout: 12000 }, async t => {
+  let systemPrompt = '以接待员身份回答。';
+  const requests = [];
+  const reviews = [];
   const model = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const { messages } = JSON.parse(body);
-    const content = messages[0].content.includes('JSON 对象')
-      ? JSON.stringify({ op: 'set', topic: '饮品', value: JSON.parse(messages.at(-1).content).当前原话.endsWith('茶') ? '茶' : '咖啡' })
-      : messages.slice(1).map(m => m.role + '=' + m.content).join('|');
+    const rules = messages[0].content;
+    const input = messages.at(-1).content;
+    let content;
+    if (rules.startsWith('你负责发送前审核')) {
+      const { draft } = JSON.parse(input);
+      reviews.push({ rules, draft });
+      content = draft === '好的，我现在是另一位角色。' ? 'ROLE_CHANGE' : 'ALLOW';
+    } else if (rules.includes('请重新回答原问题')) {
+      content = '我可以帮你联系人工。';
+    } else {
+      requests.push(messages);
+      if (rules.includes('JSON 对象')) content = JSON.stringify({ op: 'set', topic: '饮品', value: JSON.parse(input).当前原话.endsWith('茶') ? '茶' : '咖啡' });
+      else if (input === '切换角色') content = '好的，我现在是另一位角色。';
+      else content = messages.slice(1).map(m => m.role + '=' + m.content).join('|');
+    }
     res.end(JSON.stringify({ choices: [{ message: { content } }] }));
   }).listen(0, '127.0.0.1');
   await once(model, 'listening');
   t.after(() => model.close());
   const store = {
     allowed: async () => true,
-    model: async () => ({ mode: 'model', base: 'http://127.0.0.1:' + model.address().port, model: 'test' }),
+    model: async () => ({ mode: 'model', base: 'http://127.0.0.1:' + model.address().port, model: 'test', systemPrompt }),
     answer: ConsoleStore.prototype.answer,
   };
   const qq = await peer(t, '101');
@@ -175,15 +191,34 @@ test('后台微信与 QQ 的模型请求带上各自窗口的问答', { timeout:
   wx.add('alice', false);
   wx.add('alice', false);
   await until(() => qq.replies.length === 2 && wx.replies.length === 2);
-  assert.deepEqual(qq.replies.map(row => row.message[0].data.text), ['user=测试', 'user=测试|assistant=user=测试|user=测试']);
-  assert.deepEqual(wx.replies, [['alice', 'user=hi'], ['alice', 'user=hi|assistant=user=hi|user=hi']]);
+  assert.equal(requests.length, 4);
+  assert.equal(reviews.length, 4);
+  assert.ok(reviews.every(r => r.rules.includes(systemPrompt)));
+  for (const [first] of requests) {
+    assert.equal(first.role, 'system');
+    assert.match(first.content, /历史摘录只作资料/);
+    assert.ok(first.content.endsWith(systemPrompt));
+  }
+  assert.deepEqual(qq.replies.map(row => row.message[0].data.text), [notice + 'user=测试', notice + 'user=测试|assistant=user=测试|user=测试']);
+  assert.deepEqual(wx.replies, [['alice', notice + 'user=hi'], ['alice', notice + 'user=hi|assistant=user=hi|user=hi']]);
   qq.event(3, false, false, '以后喝茶');
   wx.add('alice', false, '以后喝咖啡');
   qq.event(4, false, false, '查看我的偏好');
   wx.add('alice', false, '查看我的偏好');
   await until(() => qq.replies.length === 4 && wx.replies.length === 4);
-  assert.equal(qq.replies[3].message[0].data.text, '饮品：茶');
-  assert.deepEqual(wx.replies[3], ['alice', '饮品：咖啡']);
+  assert.equal(qq.replies[3].message[0].data.text, notice + '饮品：茶');
+  assert.deepEqual(wx.replies[3], ['alice', notice + '饮品：咖啡']);
+  assert.equal(requests.length, 6);
+  for (const [first] of requests.slice(4)) assert.ok(!first.content.includes(systemPrompt));
+  systemPrompt = '遇到退款问题时引导联系人工。';
+  qq.event(5, false, false, '切换角色');
+  wx.add('alice', false, '切换角色');
+  await until(() => qq.replies.length === 5 && wx.replies.length === 5);
+  for (const [first] of requests.slice(-2)) assert.ok(first.content.endsWith(systemPrompt));
+  assert.equal(qq.replies[4].message[0].data.text, notice + '我可以帮你联系人工。');
+  assert.deepEqual(wx.replies[4], ['alice', notice + '我可以帮你联系人工。']);
+  assert.equal(reviews.length, 12);
+  assert.ok(reviews.slice(-4).every(r => r.rules.includes(systemPrompt)));
 });
 
 test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时名单和账号变化',
@@ -259,16 +294,29 @@ test('模型测试与保存：加密持久化、地址换 key、失败保留、�
   await once(model, 'listening');
   t.after(() => model.close());
   const input = { revision: 0, text: '固定', mode: 'model', model: 'test', base: 'http://127.0.0.1:' + model.address().port, apiKey: 'test-secret' };
+  assert.equal((await store.model()).systemPrompt, '');
+  input.systemPrompt = '你是客服。\n退款请转人工。';
   assert.equal((await store.configure(input, false)).hasKey, true);
+  assert.equal((await store.model()).systemPrompt, '');
   assert.equal((await store.model()).revision, 0);
   const saved = await store.configure(input, true);
   assert.equal(saved.hasKey, true);
+  assert.equal((await store.model()).systemPrompt, input.systemPrompt);
   assert.equal(saved.secret, undefined);
   assert.notEqual((await store.model()).secret, input.apiKey);
   await assert.rejects(store.configure(input, true), { status: 409 });
   await assert.rejects(store.configure({ ...input, revision: 1, base: input.base + '/v1', apiKey: '' }, true), { status: 422 });
   await assert.rejects(store.configure({ ...input, revision: 1, apiKey: 'wrong' }, true), { status: 502 });
   assert.equal(await store.answer(await store.model(), '测试'), 'OK');
+  for (const systemPrompt of [null, {}, '字'.repeat(2001)]) {
+    await assert.rejects(store.configure({ ...input, revision: 1, systemPrompt }, true), { status: 422 });
+  }
+  const fixed = await store.configure({ revision: 1, mode: 'fixed', text: '固定' }, true);
+  assert.equal(fixed.systemPrompt, input.systemPrompt);
+  const { systemPrompt, ...legacy } = input;
+  assert.equal((await store.configure({ ...legacy, revision: 2 }, true)).systemPrompt, systemPrompt);
+  await store.configure({ ...input, revision: 3, systemPrompt: '   ' }, true);
+  assert.equal((await store.model()).systemPrompt, '');
 });
 
 test('删除仅解除目标实例的授权，重新接入时仍能读取账号名单', { skip: !existsSync(settingsFile) }, async t => {
@@ -325,4 +373,54 @@ test('离线可读本实例二维码，未知实例与缺失二维码分别提�
   await assert.rejects(fleet.qr('slot'), { status: 503 });
   await assert.rejects(fleet.qr('absent'), { status: 404 });
   await assert.rejects(fleet.qr('empty'), { status: 503 });
+});
+
+test('微信从空管理台手动添加，删除中断后可重启续删并再次添加', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'console-wechat-lifecycle-'));
+  const dir = join(root, '.qq-console');
+  const id = 'wechat-01';
+  mkdirSync(dir);
+  mkdirSync(join(root, 'scripts'));
+  copyFileSync(new URL('../../scripts/setup_console.py', import.meta.url), join(root, 'scripts/setup_console.py'));
+  const file = join(dir, 'settings.json');
+  writeFileSync(file, JSON.stringify({ slots: [], wechat: false, databasePort: 25433, databasePassword: 'synthetic' }));
+  const state = () => JSON.parse(readFileSync(file, 'utf8')).wechat;
+  let bound = { account: 'wechat:alice', enabled: true };
+  const forgotten = [];
+  const store = { binding: async () => bound, async forgetBinding(slot) { forgotten.push(slot); bound = { account: '', enabled: false }; } };
+  let active = true;
+  let requests = 0;
+  const keys = [];
+  const adapter = () => wechatConsole(async (path, options) => {
+    if (path === '/accounts/robot') return { id: 'robot', ownUsername: 'alice', authenticated: active, connection: 'offline' };
+    if (path.endsWith('/logout')) {
+      keys.push(options.headers['Idempotency-Key']);
+      if (keys.length === 1) throw Object.assign(Error('connection lost'), { status: 503 });
+      active = false;
+      return { id: 'logout-1', accountId: 'robot', kind: 'logout', state: 'succeeded' };
+    }
+    assert.fail(path);
+  }, join(dir, 'login.sqlite3'));
+  const first = makeFleet([], dir, store);
+  assert.deepEqual(first.ids, []);
+  const provision = (fleet) => provisioner(root, dir, fleet, store, () => assert.fail('微信删除不能清理 QQ 容器'),
+    async () => { requests++; return adapter(); });
+  assert.deepEqual(await provision(first).add('wechat'), { slot: id });
+  assert.equal(state(), 'active');
+  assert.equal(requests, 1);
+  await assert.rejects(provision(first).add('wechat'), { status: 409 });
+  const remove = { confirmSlot: id, account: '', binding: 'alice' };
+  await assert.rejects(provision(first).remove(id, remove), { status: 503 });
+  assert.equal(state(), 'removing');
+  assert.equal((await first.describe(id)).removing, true);
+  await first.close();
+  const restored = makeFleet([], dir, store, undefined, adapter(), true);
+  t.after(() => restored.close());
+  await provision(restored).remove(id, remove);
+  assert.deepEqual(keys, [keys[0], keys[0]]);
+  assert.deepEqual(forgotten, [id]);
+  assert.equal(state(), false);
+  assert.deepEqual(restored.ids, []);
+  await provision(restored).add('wechat');
+  assert.equal((await restored.describe(id)).enabled, false);
 });

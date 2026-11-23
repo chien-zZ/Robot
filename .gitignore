@@ -16,3 +16,4 @@ bot.local.json
 /.wechat-runtime/
 /.qq-console/
 /backend/pytest-of-*/
+/tmp/

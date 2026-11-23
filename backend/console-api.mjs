@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { problem } from './console-store.mjs';
+import { webChat } from './web-chat.mjs';
 
 function digest(value) { return createHash('sha256').update(value).digest(); }
 
@@ -59,9 +60,9 @@ function instanceRoutes(fleet, store, provision) {
     if (!fleet.ids.includes(slot)) throw problem(404, '机器人实例不存在');
     if (action === 'qr' && req.method === 'GET') return fleet.qr(slot);
     if (action === 'directory' && req.method === 'GET') return fleet.directoryList(slot, query.get('account'), query.get('kind'));
+    if (action === 'history' && req.method === 'GET') return fleet.transcript(slot, query.get('account'), query.get('kind'), query.get('target'));
     if (req.method !== 'POST') throw problem(405, '操作方式无效');
     if (action === 'login' && slot === fleet.wechat?.slot) { await fleet.wechat.login(); return { ok: true }; }
-    if (action === 'delete' && slot === fleet.wechat?.slot) throw problem(405, '单微信实例支持暂停回复');
     if (action === 'delete' && provision) return provision.remove(slot, data);
     if (action === 'pause') {
       await store.pause(slot, fleet.accountKey(slot, data.account));
@@ -70,9 +71,11 @@ function instanceRoutes(fleet, store, provision) {
       await store.authorize(slot, fleet.accountKey(slot, data.account));
     } else if (action === 'toggle') {
       if (typeof data.enabled !== 'boolean') throw problem(422, '请选择开启或关闭');
-      const list = await fleet.directoryList(slot, data.account, data.kind);
-      if (!list.some(item => item.id === data.target)) throw problem(422, '该联系人或群不属于当前账号');
+      await fleet.requireTarget(slot, data.account, data.kind, data.target);
       await store.toggle(fleet.accountKey(slot, data.account), data.kind, data.target, data.enabled);
+    } else if (action === 'clear-memory') {
+      if (data.confirmed !== true) throw problem(422, '请确认清理记忆');
+      await fleet.clearMemory(slot, data.account, data.kind, data.target);
     } else throw problem(404, '未找到操作');
     return { ok: true };
   }
@@ -86,10 +89,12 @@ function instanceRoutes(fleet, store, provision) {
   };
 }
 
-export function consoleServer({ fleet, store, password, assets, provision }) {
+export function consoleServer({ fleet, store, password, assets, provision, publicChat = false }) {
   const auth = sessions(password);
   const robot = instanceRoutes(fleet, store, provision);
   const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
+  const chat = publicChat && webChat(store);
+  if (chat) Object.assign(files, { '/chat': ['chat.html', 'text/html'], '/chat.js': ['chat.js', 'text/javascript'], '/chat.css': ['chat.css', 'text/css'] });
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -105,6 +110,16 @@ export function consoleServer({ fleet, store, password, assets, provision }) {
       }
       if (!path.startsWith('/api/')) throw problem(404, '未找到页面');
       const post = req.method === 'POST';
+      if (path === '/api/chat') {
+        if (!chat) throw problem(404, '网页问答尚未开启');
+        if (!post) throw problem(405, '请从网页提交问题');
+        if (!['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
+          throw problem(403, '请从同一站点打开聊天页面');
+        }
+        const result = await chat(req, res, await input(req));
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        return res.end(JSON.stringify(result));
+      }
       if (post && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
       if (path !== '/api/login') auth.require(req);
       const data = post ? await input(req) : {};
@@ -112,7 +127,7 @@ export function consoleServer({ fleet, store, password, assets, provision }) {
       if (path === '/api/login' && post) auth.login(req, res, data.password);
       else if (path === '/api/logout' && post) auth.logout(req, res);
       else if (path === '/api/bots' && req.method === 'GET') value = await Promise.all(fleet.ids.map(fleet.describe));
-      else if (path === '/api/bots/add' && post && provision) value = await provision.add();
+      else if (path === '/api/bots/add' && post && provision) value = await provision.add(data.platform);
       else if (path === '/api/model' && req.method === 'GET') value = store.publicModel(await store.model());
       else if (['/api/model/test', '/api/model/save'].includes(path) && post) value = await store.configure(data, path.endsWith('/save'));
       else if (/^\/api\/bots\/[^/]+\/[^/]+$/.test(path)) value = await robot(req, path, data, url.searchParams);

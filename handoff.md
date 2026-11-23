@@ -377,3 +377,397 @@ OK model mode active
 ~~~
 - 影响：管理台需重新登录。若须退回原单轮行为，停止后台并保全当前库，用备份中的单轮模块替换回复模块、重启并核对账号；保留当前库以保持去重和游标连续。数据恢复前核对备份后新增及遗忘的内容。
 - 遗留：手机端私聊和群聊由用户测试。现有名单为 QQ 一个好友和一个群，微信一个好友、零个群。
+
+## 2026-11-19 · 忽略仓库根目录的临时评测结果
+- 分支 main，基线 f53c8df。目标是保留本地证据，避免再次随 git add . 暂存。
+- 在根 .gitignore 追加 /tmp/，按项目约定追加本条 handoff.md。六份评测结果均已被忽略。
+- 影响范围为根 tmp/ 下的未跟踪内容。删除新增的忽略规则即可恢复原行为。遗留事项无。
+- 核对命令及输出如下，退出码 0。
+~~~
+git status --porcelain --ignored --untracked-files=all -- tmp/*.txt
+git check-ignore -v -- tmp/memory-zh-comparison.txt tmp/memory-zh-final.txt tmp/memory-zh-results.txt tmp/profile-zh-final.txt tmp/profile-zh-run1.txt tmp/profile-zh-run2.txt
+!! tmp/memory-zh-comparison.txt
+!! tmp/memory-zh-final.txt
+!! tmp/memory-zh-results.txt
+!! tmp/profile-zh-final.txt
+!! tmp/profile-zh-run1.txt
+!! tmp/profile-zh-run2.txt
+.gitignore:19:/tmp/	tmp/memory-zh-comparison.txt
+.gitignore:19:/tmp/	tmp/memory-zh-final.txt
+.gitignore:19:/tmp/	tmp/memory-zh-results.txt
+.gitignore:19:/tmp/	tmp/profile-zh-final.txt
+.gitignore:19:/tmp/	tmp/profile-zh-run1.txt
+.gitignore:19:/tmp/	tmp/profile-zh-run2.txt
+~~~
+
+## 2026-11-20 · 管理后台配置系统提示词
+- 时间：00:20 +08:00。分支：main。基线：a59b5b2。目标：允许管理员为受管机器人设定人设和风险回复要求。
+- 关键决策：复用模型设置的 PostgreSQL JSON 和版本校验。普通模型回复拼接内置规则与管理员文本，偏好识别沿用独立指令。
+- 结果：支持多行编辑、测试、保存和清空。旧记录默认为空，旧客户端保存其他字段时保留已有提示词。
+- 改动文件：backend/console-store.mjs、backend/reply.mjs、backend/tests/console.test.mjs、frontend/src/model.js、frontend/tests/console.test.mjs、docs/local-console.md、handoff.md。
+- 影响：受管 QQ 和微信共用。界面沿用表单标签和显式保存，切换回复模式时保留草稿。旧后台隐藏新字段。无数据库迁移。
+- 回退：清空提示词并保存可恢复默认规则；撤回本轮源码改动并重新构建、加载旧服务可回退功能。
+- 遗留：运行中的后台进程尚未加载新版。模型请求测试使用本地模拟服务，实际模型遵循人设和风险要求的效果未验证。
+- 证据：在 D:\Robot 分别执行以下命令，退出码均为 0。后端为完整输出，前端为末十行。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: D:\Robot\backend
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 13.75s ==============================
+cd frontend && npm run build && npm test
+✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (20.8077ms)
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (18.2532ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1643.5678
+~~~
+
+## 2026-11-20 · 受管机器人回复发送前审核
+- 时间：00:29 +08:00。分支：main。基线：a59b5b2 加工作区前一轮系统提示词功能。目标：发送前拦截角色切换与违反后台规则的回复。
+- 关键决策：复用双平台的回复入口、现有模型连接及本轮规则。明确拒绝时重写一次再审，异常或未通过时静默跳过并保留去重标记。
+- 结果：仅发送通过审核的文本；普通对话只记忆最终发送成功的回复。审核被拒的偏好写入取消，主动遗忘仍生效。
+- 改动文件：backend/reply.mjs、backend/reply-review.mjs、backend/console-fleet.mjs、backend/tests/{console,reply-review}.test.mjs、docs/local-console.md、handoff.md。
+- 影响：后台管理的 QQ、微信大模型模式，含偏好回执。普通对话多一次调用，被拒需要重写复审时共四次。无数据迁移。
+- 回退：撤回本轮审核接入及对应代码、测试、说明并重新加载后台；前一轮后台系统提示词可单独保留。
+- 遗留：未重启当前在线服务。语义判定由所选模型完成，真实模型的误判率与延迟未验证。
+- 证据：从 D:\Robot 执行以下命令，均退出 0。后端完整输出与专项测试输出末十行如下。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: D:\Robot\backend
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 13.54s ==============================
+cd backend && node --test tests/reply-review.test.mjs
+✔ 越界偏好回执重写后不会把角色要求写入档案 (1.3713ms)
+✔ 风险越界重写通过后，只发送并记住复审通过的原文 (1.2496ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 117.3562
+~~~
+
+## 2026-11-20 · QQ 和微信普通问答按需联网
+- 时间 00:38 +08:00，分支 main，基线 a59b5b2 及已有的系统提示词和发送前审核工作区改动。
+- 目标与决策：复用两端的 createHandler/responder 和现有审核。仅普通 Nbility 问答提供 Responses web_search，提供可核对的编号网址。
+- 模型每次调用超时 150 秒；收到不支持工具的协议错误时用同一模型回答，时效性问题要求说明无法核实。授权、限流、超时不触发降级。
+- 真实公开问题：单账号 gpt-6.1-sol 返回 Node.js 官网下载链接；管理库共享模型 openai/gpt-oss-120b 的普通 Responses 返回 200，带搜索返回 400，降级后说明无法核实。
+- 范围：backend/{main,reply,web-answer,reply-review,console-fleet,console-store}.mjs、backend/tests/web-answer.test.mjs、README.md、docs/local-console.md、handoff.md。
+- 影响和遗留：偏好识别、连接测试及审核走无工具聊天接口。没有修改共享模型或重启服务；真实平台收发待部署后验证。
+- 回退：仅撤回上述文件中本轮新增的搜索传参、分流、链接格式化、超时和对应测试说明；保留已有审核和系统提示词。无需数据库回滚。
+- 证据：从项目根目录分别执行以下命令，均退出 0。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.2.0
+rootdir: D:\Robot\backend
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 13.58s ==============================
+cd backend && node --test tests/web-answer.test.mjs
+✔ 不支持内置工具的通道可继续用原模型回答；限流不会触发重复请求 (1.3293ms)
+✔ 管理台测试连接、偏好识别和其他供应商都只发送聊天请求 (2.0133ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 131.7085
+~~~
+
+## 2026-11-20 · 回复名单按会话清理记忆
+- 时间：11:55 +08:00。分支：main。基线：a59b5b2 和工作区现有修改。
+- 目标：在好友与群聊的自动回复开关旁增加清理入口和二次确认。
+- 关键决策：复用会话标识、通讯录归属校验及危险操作弹窗。清理和回复按会话排队，事务删除问答及本会话所有成员偏好。
+- 结果：确认前展示名称、号码及范围，默认聚焦取消。支持 Esc、失败重试和行内成功反馈。
+- 改动文件：backend/{console-api,console-fleet,conversation,reply}.mjs、backend/tests/clear-memory.test.mjs。
+- 改动文件：frontend/src/{directory.js,confirmation.js,confirmation.css,remove.js,app.css}、frontend/tests/console.test.mjs、handoff.md。
+- 影响：覆盖管理台 QQ 和微信，保留回复授权及消息去重。回退本轮接口、存储操作、界面及测试即可撤回功能。
+- 遗留：真实账号上的清理未执行。浏览器使用测试通讯录核对了群聊确认、Esc 焦点恢复和成功反馈。
+- 证据：以下命令从项目根目录分别执行，均退出 0。后端设置 PYTEST_ADDOPTS=-v 以显示用例。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 13.91s ==============================
+cd frontend && npm run build && npm test
+✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (15.6991ms)
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (15.2611ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 947.3826
+~~~
+
+## 2026-11-20 · 按会话查看聊天记录
+- 时间 12:04 +08:00，分支 main，基线 a59b5b2 及本轮之前的工作区修改。
+- 目标与结果：回复名单中可查看好友或群聊的问答，对方在左、机器人在右，默认定位最新，支持键盘关闭。
+- 决策与影响：复用已保存问答和通讯录归属校验。只读投影，覆盖 QQ 与微信，现有固定回复无正文可展示。
+- 改动文件：backend/{conversation,reply,console-fleet,console-api}.mjs、backend/tests/clear-memory.test.mjs。
+- 改动文件：frontend/src/{history.js,history.css,directory.js,app.css}、frontend/tests/console.test.mjs、handoff.md。
+- 回退：撤回本轮查询、名单入口及对应样式和测试，无数据迁移。
+- 遗留：真实账号未联调。浏览器使用合成数据，在 1200px 与 375px 宽度检查左右排列、滚动位置、长文本和 Esc 焦点返回。
+- 证据：以下 PowerShell 命令从项目根目录执行，均退出 0。
+~~~
+$env:PYTEST_ADDOPTS='-v'; cd backend && ..\.venv\Scripts\python -m pytest
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 13.87s ==============================
+cd frontend && npm run build && npm test
+✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (15.1034ms)
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (32.1964ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1155.8894
+~~~
+
+## 2026-11-20 13:56 +08:00 · 自动回复首行说明
+- 分支 main，基线 a59b5b2 加已有工作区改动。
+- 目标与决策：在 QQ 和微信发送文字时统一添加指定说明，沿用已有的审核、记忆和发送流程。
+- 结果与影响：私聊、群聊的固定回复、模型回复和偏好回执均覆盖；已有相同前缀时规范为单独一行。
+- 文件：backend/{reply,qq,wechat}.mjs、backend/tests/{reply,wechat,console}.test.mjs、handoff.md。
+- 回退：仅撤回本轮 outgoingReply、两个发送调用及对应测试期望。遗留：运行中服务需重新加载后生效。
+- 证据：项目根目录执行以下命令，退出码 0。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest -v
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 13.96s ==============================
+~~~
+
+## 2026-11-20 14:13 +08:00 · 普通问答本地时间工具
+- 分支 main，基线 a59b5b2 及工作区已有的自动搜索、审核和自动回复首行说明。
+- 目标与实现：复用 QQ、微信普通问答的 Nbility Responses 接口，注册 get_current_time，并使用服务器时钟和 Intl 按 IANA 时区计算。
+- 默认 Asia/Shanghai。按 call_id 回传结果，可与网页搜索组合。明确问时或纠正年份缺少可信读数时告知无法核实。
+- 影响：普通问答每次取时需续调模型；偏好、连接测试、审核仍走原路径。真实管理台模型接受时间和搜索双工具。
+- 实测：合成错年历史得到纠正；纽约返回当地时刻；闲聊无工具；组合问题依次查时和搜索，带官网来源；模拟双端各仅生成一条通过审核的最终发送内容。
+- 文件：backend/{reply,web-answer}.mjs、backend/tests/web-answer.test.mjs、docs/local-console.md、handoff.md。
+- 回退：仅撤回本轮时间函数、Responses 工具循环和相关测试说明，保留此前的搜索与审核。遗留：当前在线进程未重新加载。
+- 证据：项目根目录分别执行下列命令，退出码均为 0。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest -v
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 13.78s ==============================
+node --test backend/tests/web-answer.test.mjs
+✔ 函数不兼容时普通问题仍可搜索，直接询问时间时才停止无工具降级 (1.099ms)
+✔ 管理台测试连接、偏好识别和其他供应商都只发送聊天请求 (2.2223ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 217.6603
+~~~
+
+## 2026-11-20 · QQ 与微信的计算、网页读取和一次性提醒
+
+- 时间：2026-11-20 14:42 +08:00。分支：main。基线：a59b5b2 及此前在工作区的搜索、时间、记忆和审核变更。
+- 目标：三个子任务并行实现，分步接入普通问答并做多实例验证。
+- 关键决策：复用 Responses 工具循环、SQLite 和记忆串行队列、两端发送适配器。链接限定当前消息，跳转逐次核验公网地址。提醒按实例、平台、账号与本人私聊隔离，审核后提交，到期再核对授权及在线账号。
+- 结果：当前配置的 Nbility 模型实际调用 calculate，268×85%÷3 得 75.93（10.4 秒）；调用 read_url 读取 Node.js About 并附最终网址（7.3 秒）；先取时再为合成会话创建十分钟后的提醒（5.9 秒）。以上不含平台投递与发送前审核。
+- 改动文件：backend/{assistant-tools,calculator,url-reader,reminders,web-answer,reply,reply-review,conversation,main,console-fleet,qq,wechat}.mjs，backend/package{,-lock}.json，backend/tests/{assistant-tools,calculator,url-reader,reminders,fleet-reminders,web-answer}.test.mjs，docs/local-console.md，handoff.md。
+- 影响：QQ/微信的 Nbility 普通问答新增三类工具；链接读取遇到代理占位地址时经加密 DNS 复核。两端私聊支持一次性提醒。在线进程须重新启动才加载。
+- 遗留：真实联系人投递未验证，平台行为以模拟 QQ 和微信及真实 SQLite 的集成用例覆盖。OCR 待讨论。回退时先停用新增工具注册与两处提醒调度，再撤回各模块、适配器增量与依赖，保留已有消息库、提醒记录和本轮之前的工作区改动。
+- 证据：以下命令在项目根目录执行，退出码均为 0。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest -v
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 14.74s ==============================
+node --test backend/tests/*.test.mjs
+微信已连接
+✔ Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱 (263.6023ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12312.2409
+~~~
+
+## 2026-11-20 · 统一使用管理台运行一个或多个账号
+
+- 时间：2026-11-20 15:17 +08:00。分支：main。基线：a59b5b2 加本轮开始时的工作区，变更前目标文件已单独留档。
+- 目标：移除单账号独立项目，并按用户补充授权删除本机旧 QQ 容器。
+- 关键决策：管理台复用现有 QQ、微信适配器和配置库。新环境默认建一个 QQ 实例，已有实例数照原清单恢复。保留旧配置一次性导入兼容。微信 Docker 服务仅转发管理台连接，沿用已部署的项目及服务名。
+- 结果：停旧 QQ 后归档并比对两个卷，校验镜像及配置包。旧项目 2 个容器、2 个卷、1 个网络及专用镜像均已删除，按 Compose 标签复查为零。管理台 HTTP 200，一个 QQ 实例、数据库和微信连接容器继续运行。
+- 改动文件：删除 backend/{main,qq-health}.mjs、compose.qq.yaml、scripts/setup_qq.py、bot.example.json、docs/deploy-qq.md。调整 README.md、docs/{local-console,deploy-console,deploy-wechat}.md、compose.wechat.yaml、scripts/{setup_console,setup_wechat}.py。
+- 改动文件：backend/{.dockerignore,Dockerfile,package.json,console.mjs,console-fleet.mjs,console-wechat.mjs,qq.mjs,reply.mjs,wechat.mjs,wechat-entry.mjs}、backend/tests/{assistant-tools,reminders,reply,reply-review,web-answer,wechat}.test.mjs、backend/tests/test_console_slots.py、handoff.md。
+- 影响：旧专属运行配置已归档，共享 NapCat 镜像与归档保留；当前微信连接容器仍使用已挂载的原文件与卷。本轮未重启管理台或实际微信服务。
+- 遗留：真实聊天未向联系人发起。源码和旧 QQ 登录数据恢复方法、归档哈希见本机受限目录 tmp/retired-single-account/恢复说明.md 和 checksums.txt。
+- 证据：下列命令在项目根目录执行，退出码均为 0。另以 WSL 隔离运行 backend/tests/start_console.sh 并通过首次安装、重复部署及失败恢复场景。新微信转发镜像隔离启动，健康检查与模拟上游代理均返回 HTTP 200。
+~~~
+cd backend && ..\.venv\Scripts\python -m pytest -v
+collecting ... collected 6 items
+
+tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+============================= 6 passed in 14.49s ==============================
+node --test backend/tests/*.test.mjs
+微信已连接
+✔ Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱 (324.0222ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 12228.6122
+~~~
+
+## 2026-11-23 · 迁入知识库后端
+
+- 时间：2026-11-23 23:08 +08:00。分支：main。基线：Robot a59b5b2，My Project 73e1ad6，均以本轮启动时工作区为准。
+- 目标：迁入 My Project 的知识库业务。首批落地独立后端包，建立迁移回归基线。
+- 关键决策：保留已有解析、权限过滤、检索和工作流。拆分原 API 及超限测试文件，独立锁定依赖。
+- 结果：迁入 FastAPI 后端、模型配置依赖和合成测试。知识库套件 161 项与 Robot 后端回归 6 项均通过。
+- 改动文件：backend/knowledge/、backend/pytest.ini、handoff.md。回滚时仅撤销这批新增路径和本段记录。
+- 影响：管理台启动链路、真实数据、数据库卷及凭据未改动。新包暂按来源使用 SQLite 和可选的方案 PostgreSQL。
+- 遗留：Robot 管理入口和知识库页面、PostgreSQL + pgvector、真实数据导入及私有归属映射，待后续迁移与验收。
+
+- 证据：从 backend/knowledge 执行 uv run --locked --extra dev pytest -v -p no:cacheprovider --basetemp D:/Robot/tmp/kb-robot-delivery-20261123。退出码 0。
+~~~
+tests/test_storage.py::test_migration_refuses_foreign_database PASSED    [ 95%]
+tests/test_storage.py::test_delete_owner_only_and_recovers_from_database_failure PASSED [ 96%]
+tests/test_storage.py::test_upload_rolls_back_after_vector_write_failure_and_retries PASSED [ 96%]
+tests/test_workflow.py::test_workflow_derives_ordered_steps_and_disables_external_tracing PASSED [ 97%]
+tests/test_workflow.py::test_workflow_acl_change_hides_evidence PASSED   [ 98%]
+tests/test_workflow.py::test_workflow_keeps_references_after_rename_and_hides_them_after_replace PASSED [ 98%]
+tests/test_workflow.py::test_workflow_branches_are_distinct PASSED       [ 99%]
+tests/test_workflow.py::test_run_api_requires_config_and_keeps_m3_available PASSED [100%]
+
+============================ 161 passed in 13.03s =============================
+~~~
+- 证据：从 backend 执行 ..\.venv\Scripts\python.exe -m pytest。退出码 0。
+~~~
+platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0
+rootdir: D:\Robot\backend
+configfile: pytest.ini
+testpaths: tests
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 15.10s ==============================
+~~~
+
+## 2026-11-23 · 接通 QQ、微信与网页知识库问答
+
+- 时间：2026-11-23 23:26 +0800。分支：main。基线：a59b5b2 与本轮开始时工作区，包括上一批迁入的知识库。
+- 目标：把知识库召回接到 Robot 的统一模型回复，并提供访客网页对话。
+- 关键决策：知识库模式强制检索，普通模式支持显式指令。三端只以 robot-chat 工作区的读取身份检索共享资料。网页访客使用限流和独立短会话。
+- 结果：复用关键词、规则向量与可选模型向量的召回融合。Robot 模型接收带编号的证据，输出引用。网页复用管理台设计变量与表单语义，覆盖等待、失败重试与键盘焦点返回。
+- 文件：backend/{console-api,console-store,console,reply,knowledge-answer,web-chat}.mjs，backend/tests/knowledge-chat.test.mjs。
+- 文件：backend/knowledge/src/myproject_kb/ask_routes.py，backend/knowledge/tests/test_service.py，frontend/{build.mjs,chat.html,src/chat.css,src/chat.js,src/model.js,tests/chat.test.mjs}，docs/local-console.md，handoff.md。
+- 影响：网页入口由 ROBOT_WEB_CHAT 显式开启。未修改真实数据库、凭据、文档或运行中的服务。可按列出的文件撤销本轮改动，保留工作区已有改动。
+- 证据：在 backend 执行 `npm test`，90 项通过，退出码 0，完整输出 tmp/robot-rag-node.log。
+- 证据：在 backend 执行 `..\.venv\Scripts\python.exe -m pytest -v`，顺序重跑 6 项通过，退出码 0，完整输出 tmp/robot-rag-backend-retry.log。较早一次并行回归触发临时文件替换 WinError 5，见 tmp/robot-rag-backend.log。
+- 证据：在 backend/knowledge 执行 `uv run --locked --extra dev pytest -v -p no:cacheprovider --basetemp D:/Robot/tmp/robot-rag-suite`，162 项通过，退出码 0，完整输出 tmp/robot-rag-knowledge.log。
+- 证据：在 frontend 执行 `npm run build` 和 `npm test`，构建成功且 10 项通过，退出码 0，完整输出 tmp/robot-rag-frontend.log。
+- 证据：隔离 HTTP 联调使用已构建网页、实际 FastAPI 进程、合成资料和模拟模型。网页问答返回带资料来源的回答，私有文档未进入模型输入，退出码 0。
+- 遗留：当前知识库仍使用迁入包的 SQLite。待接 pgvector、确认旧私有资料归属并导入；未向真实 QQ、微信或模型发送验收消息，网页未对外部署。
+
+## 2026-11-23 · 账号实例改为手动添加
+
+- 时间：2026-11-23 23:57 +08:00。分支：main。基线：a59b5b2 与本轮开始时工作区。
+- 目标：首次安装实例列表为空，管理员可分别添加和删除 QQ、微信。
+- 决策：QQ 仍按独立容器管理，个人微信复用一个连接服务。已有 QQ 实例和已配置的微信连接随升级保留。
+- 结果：管理台按平台添加新实例，微信退出登录并解除授权后才完成删除。中断会保留待删除状态，支持重启续删；取消该微信实例仍待发送的提醒，保留聊天记录和账号回复名单。
+- 前端：复用现有控件和确认框，提供平台选择、空状态和清楚的删除后果说明。
+- 文件：backend/{console-api,console-fleet,console-provision,console-wechat,console,reminders}.mjs，backend/tests/{console.test.mjs,test_console_slots.py,start_console.sh}。
+- 文件：frontend/src/{app,robots,remove}.js，frontend/tests/console.test.mjs，scripts/{setup_console,setup_wechat}.py。
+- 文件：README.md、docs/{local-console,deploy-console,deploy-wechat}.md、handoff.md。
+- 影响：现有运行实例、登录卷和凭据未被修改。回退时撤销本轮源文件变更并保留各文件原有改动。
+- 证据：在 backend 执行 `npm test`，91 项通过，退出码 0，完整输出及尾部见 tmp/instance-node-final.log。早期回归发现注入微信实例的别名被固定编号覆盖，已修正并重跑。
+- 证据：在 backend 执行 `..\.venv\Scripts\python.exe -m pytest -v`，6 项通过，退出码 0，完整输出及尾部见 tmp/instance-backend.log。
+- 证据：在 frontend 执行 `npm run build` 和 `npm test`，构建成功，11 项通过，退出码 0，完整输出及尾部见 tmp/instance-frontend.log。
+- 证据：在根目录执行 `wsl.exe --cd /mnt/d/Robot bash backend/tests/start_console.sh`，首次零实例、重复部署和模拟迁移失败恢复通过，退出码 0，见 tmp/instance-linux.log。
+- 证据：在根目录执行 `python tmp/instance-native-smoke.py`，Agent WeChat 2.8.0 的隔离未登录资料退出任务从 queued 到 succeeded，退出码 0，见 tmp/instance-native-smoke.log。
+- 遗留：未测试、退出或清理任何真实账号，运行中的管理台未重启。
+
+## 2026-11-24 · 提交维护
+
+- 分支：main。基线：a59b5b2 与本轮开始时工作区。
+- 目标与结果：发布已验收的 Robot 工作区改动。整理 backend/knowledge/pyproject.toml 末尾的多余空行。
+- 证据：以 git diff --cached --check 验证暂存区。此前各批的功能验收见上方记录。
+- 影响：末尾空行调整不改变配置解析。可独立恢复空行。无新增功能遗留。

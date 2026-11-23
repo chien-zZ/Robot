@@ -1,7 +1,8 @@
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { connectQQ } from './qq.mjs';
-import { createHandler } from './reply.mjs';
+import { replyRuntime } from './reply.mjs';
+import { reviewReply } from './reply-review.mjs';
 import { problem } from './console-store.mjs';
 import { startWechat } from './wechat.mjs';
 
@@ -24,12 +25,12 @@ function contacts(rows, kind, grants) {
   });
 }
 
-function managedHandler(slot, platform, { database, store, current, accountKey }) {
+function managedHandler(slot, platform, { replies, store, current, accountKey }) {
   const allowed = event => store.allowed(slot, { ...event, account: accountKey(slot, event.account) });
-  const handle = createHandler(async event => {
+  const handle = replies.handler(async event => {
     if (!await allowed(event)) return null;
     return { [platform]: { friends: [event.chat], groups: [event.chat] }, reply: await store.model() };
-  }, database, (text, cfg, history, instructions) => store.answer(cfg.reply, text, history, instructions));
+  }, (text, cfg, ...args) => store.answer(cfg.reply, text, ...args), reviewReply, slot);
   return (event, send) => {
     const authorized = async () => (await current(slot)).account === event.account && await allowed(event);
     return handle(event, async text => {
@@ -49,17 +50,101 @@ async function qqAccount(client) {
   } catch { throw problem(503, 'QQ 尚未登录或连接已断开'); }
 }
 
-async function describeWechat(slot, bound, wechat) {
-  const info = await wechat.describe();
+async function describeWechat(slot, bound, wechat, removing) {
   const binding = { ...bound, account: bound.account.replace(/^wechat:/, '') };
+  if (removing) return { slot, platform: 'wechat', bound: binding, removing: true, online: false, enabled: false };
+  const info = await wechat.describe();
   return { slot, platform: 'wechat', bound: binding, ...info, enabled: !!(info.online && bound.enabled && binding.account === info.account) };
 }
 
-export function makeFleet(slots, directory, store, connect = connectQQ, wechat) {
+function directoryActions(directoryList, replies, isWechat) {
+  async function requireTarget(slot, account, kind, target) {
+    const list = await directoryList(slot, account, kind);
+    if (!list.some(item => item.id === target)) throw problem(422, '该联系人或群不属于当前账号');
+  }
+  function conversation(slot, account, kind, target) {
+    const platform = isWechat(slot) ? 'wechat' : 'qq';
+    return { platform, account, kind: kind === 'friends' ? 'friend' : 'group', chat: target };
+  }
+  return {
+    requireTarget,
+    clearMemory(slot, account, kind, target) {
+      return replies.clearMemory(conversation(slot, account, kind, target), () => requireTarget(slot, account, kind, target));
+    },
+    async transcript(slot, account, kind, target) {
+      await requireTarget(slot, account, kind, target);
+      return replies.transcript(conversation(slot, account, kind, target));
+    },
+  };
+}
+
+async function readDirectory({ current, clientFor, wechat, store, accountKey }, slot, account, kind) {
+  if (!['friends', 'groups'].includes(kind)) throw problem(422, '未知的名单类型');
+  if ((await current(slot)).account !== account) throw problem(409, '登录账号已改变，请刷新');
+  if (slot === wechat?.slot) {
+    if (!account) throw problem(409, '请先登录微信');
+    const rows = await wechat.directoryList(kind);
+    if ((await current(slot)).account !== account) throw problem(409, '微信账号已改变，请刷新');
+    const grants = await store.grants(accountKey(slot, account), kind);
+    return rows.map(row => ({ ...row, enabled: grants.has(row.id) }));
+  }
+  let rows;
+  try { rows = await clientFor(slot).request(kind === 'friends' ? 'get_friend_list' : 'get_group_list'); }
+  catch { throw problem(502, '读取 QQ 通讯录失败，请重试'); }
+  if (!Array.isArray(rows)) throw problem(502, 'QQ 通讯录返回格式异常');
+  if ((await current(slot)).account !== account) throw problem(409, '登录账号已改变，请刷新');
+  const grants = await store.grants(account, kind);
+  return contacts(rows, kind, grants);
+}
+
+function fleetDelivery({ clients, wx, current, store, accountKey }) {
+  return async item => {
+    const isWechat = item.slot === wx.adapter?.slot;
+    if (item.platform !== (isWechat ? 'wechat' : 'qq') || (isWechat ? !wx.worker : !clients.get(item.slot))) return false;
+    if (!await store.allowed(item.slot, { ...item, account: accountKey(item.slot, item.account) })) return false;
+    const active = (await current(item.slot)).account;
+    if (!active) return null;
+    if (active !== item.account) return false;
+    const client = isWechat ? await wx.worker : clients.get(item.slot);
+    if (!client) return false;
+    return () => client.sendReminder(item);
+  };
+}
+
+function wechatLifecycle(start, revokeReminders) {
+  const state = { adapter: undefined, removing: false, worker: undefined };
+  return Object.assign(state, {
+    attach(adapter, removing = false) {
+      state.adapter = adapter;
+      state.removing = removing;
+      if (!removing) state.worker = start(adapter);
+    },
+    async stop() {
+      const worker = state.worker;
+      state.worker = undefined;
+      if (worker) await (await worker)();
+    },
+    async remove() {
+      state.removing = true;
+      await state.stop();
+      revokeReminders(state.adapter.slot);
+      await state.adapter.logout();
+    },
+    forget() {
+      state.adapter?.close?.();
+      state.adapter = undefined;
+      state.removing = false;
+    },
+  });
+}
+
+export function makeFleet(slots, directory, store, connect = connectQQ, wechat, wechatRemoving = false) {
   const clients = new Map();
   const database = join(directory, 'messages.sqlite3');
-  const accountKey = (slot, account) => slot === wechat?.slot ? 'wechat:' + account : account;
-  const context = { database, store, current, accountKey };
+  const isWechat = slot => Boolean(wx.adapter && slot === wx.adapter.slot);
+  const accountKey = (slot, account) => isWechat(slot) ? 'wechat:' + account : account;
+  const replies = replyRuntime(database);
+  const context = { replies, store, current, accountKey };
   function add(slot) {
     if (clients.has(slot.id)) return;
     if (slot.removing) {
@@ -69,8 +154,13 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat) 
     const client = connect(managedHandler(slot.id, 'qq', context), { QQ_TOKEN: slot.token, QQ_WS_PORT: String(slot.port) });
     clients.set(slot.id, client);
   }
+  const wx = wechatLifecycle(
+    adapter => startWechat(managedHandler(adapter.slot, 'wechat', context), { database, request: adapter.request }),
+    slot => replies.reminders.revokeSlot(slot),
+  );
   slots.forEach(add);
-  const worker = wechat && startWechat(managedHandler(wechat.slot, 'wechat', context), { database, request: wechat.request, healthPort: 0 });
+  if (wechat) wx.attach(wechat, wechatRemoving);
+  replies.reminders.start(fleetDelivery({ clients, wx, current, store, accountKey }));
 
   function clientFor(slot) {
     if (!clients.has(slot)) throw problem(404, '机器人实例不存在');
@@ -80,14 +170,14 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat) 
   }
 
   async function current(slot) {
-    if (slot === wechat?.slot) return wechat.current();
+    if (isWechat(slot) && !wx.removing) return wx.adapter.current();
     const client = clientFor(slot);
     return qqAccount(client);
   }
 
   async function describe(slot) {
     const bound = await store.binding(slot);
-    if (slot === wechat?.slot) return describeWechat(slot, bound, wechat);
+    if (isWechat(slot)) return describeWechat(slot, bound, wx.adapter, wx.removing);
     if (clients.get(slot) === null) return { slot, bound, removing: true, online: false, enabled: false };
     try {
       const me = await current(slot);
@@ -99,27 +189,10 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat) 
     }
   }
 
-  async function directoryList(slot, account, kind) {
-    if (!['friends', 'groups'].includes(kind)) throw problem(422, '未知的名单类型');
-    if ((await current(slot)).account !== account) throw problem(409, '登录账号已改变，请刷新');
-    if (slot === wechat?.slot) {
-      if (!account) throw problem(409, '请先登录微信');
-      const rows = await wechat.directoryList(kind);
-      if ((await current(slot)).account !== account) throw problem(409, '微信账号已改变，请刷新');
-      const grants = await store.grants(accountKey(slot, account), kind);
-      return rows.map(row => ({ ...row, enabled: grants.has(row.id) }));
-    }
-    let rows;
-    try { rows = await clientFor(slot).request(kind === 'friends' ? 'get_friend_list' : 'get_group_list'); }
-    catch { throw problem(502, '读取 QQ 通讯录失败，请重试'); }
-    if (!Array.isArray(rows)) throw problem(502, 'QQ 通讯录返回格式异常');
-    if ((await current(slot)).account !== account) throw problem(409, '登录账号已改变，请刷新');
-    const grants = await store.grants(account, kind);
-    return contacts(rows, kind, grants);
-  }
+  const directoryList = (slot, account, kind) => readDirectory({ current, clientFor, wechat: wx.adapter, store, accountKey }, slot, account, kind);
 
   async function qr(slot) {
-    if (slot === wechat?.slot) return wechat.qr();
+    if (isWechat(slot) && !wx.removing) return wx.adapter.qr();
     clientFor(slot);
     if ((await describe(slot)).online) throw problem(409, 'QQ 已登录');
     return readQr(directory, slot);
@@ -129,7 +202,17 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat) 
     clients.get(slot)?.close();
     clients.set(slot, null);
   }
-  return { current, describe, directoryList, qr, add, accountKey, wechat, disconnect, forget: id => clients.delete(id),
-    get ids() { return wechat ? [...clients.keys(), wechat.slot] : [...clients.keys()]; },
-    async close() { clients.forEach(client => client?.close()); if (worker) await (await worker)(); } };
+  return { current, describe, directoryList, ...directoryActions(directoryList, replies, isWechat),
+    qr, add, accountKey, disconnect, forget: id => clients.delete(id), attachWechat: wx.attach,
+    get wechat() { return wx.removing ? undefined : wx.adapter; },
+    get ids() { return wx.adapter ? [...clients.keys(), wx.adapter.slot] : [...clients.keys()]; },
+    removeWechat: wx.remove,
+    forgetWechat: wx.forget,
+    async close() {
+      await replies.reminders.stop();
+      clients.forEach(client => client?.close());
+      await wx.stop();
+      wx.forget();
+      await replies.close();
+    } };
 }

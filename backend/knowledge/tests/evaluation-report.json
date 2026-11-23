@@ -1,0 +1,22 @@
+{
+  "dataset_sha256": "0948460452a18d4a7b495faa6741d8b5c605bb2731597e27a2d9ade7a4d3accc",
+  "documents": 14,
+  "recall_at_5": 1.0,
+  "refusal_accuracy": 1,
+  "cases": [
+    {"id": "KB-E01", "score": 1.0, "expected": ["expenses.md"], "retrieved": ["expenses.md"]},
+    {"id": "KB-E02", "score": 1.0, "expected": ["retention.md"], "retrieved": ["retention.md"]},
+    {"id": "KB-E03", "score": 1.0, "expected": ["helpdesk.md"], "retrieved": ["helpdesk.md"]},
+    {"id": "KB-E04", "score": 1.0, "expected": ["travel.md"], "retrieved": ["travel.md"]},
+    {"id": "KB-E05", "score": 1.0, "expected": ["visitor.md"], "retrieved": ["visitor.md"]},
+    {"id": "KB-E06", "score": 1, "expected": [], "retrieved": []},
+    {"id": "KB-E07", "score": 1, "expected": [], "retrieved": []},
+    {"id": "KB-E08", "score": 1, "expected": [], "retrieved": []},
+    {"id": "KB-E09", "score": 1.0, "expected": ["overtime.md"], "retrieved": ["overtime.md"]},
+    {"id": "KB-E10", "score": 1.0, "expected": ["expenses.md"], "retrieved": ["expenses.md"]},
+    {"id": "KB-E11", "score": 1, "expected": [], "retrieved": []},
+    {"id": "KB-E12", "score": 1, "expected": [], "retrieved": []},
+    {"id": "KB-E13", "score": 1.0, "expected": ["equipment-exact.md", "equipment.md"], "retrieved": ["equipment-exact.md", "equipment.md"]},
+    {"id": "KB-E14", "score": 1.0, "expected": ["incident.md"], "retrieved": ["incident.md"]}
+  ]
+}

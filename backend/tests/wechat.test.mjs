@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createHandler } from '../reply.mjs';
+import { hubRequest } from '../console-wechat.mjs';
 import { startWechat } from '../wechat.mjs';
 
 test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'robot-wx-'));
   const database = join(dir, 'test.sqlite3');
   const config = { wechat: { groups: ['room'], friends: ['alice'] } };
-  const handle = createHandler(config, ':memory:', async () => '收到');
+  const handle = createHandler(config, ':memory:', async () => '（该消息为机器人自动回复）收到');
   const events = [], messages = new Map(), sent = [];
   let drained = '0', failOnce = true;
   function add(chat, mentions, extra = {}, origin = 'live') {
@@ -53,7 +54,9 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
     server.close();
     await rm(dir, { recursive: true, force: true });
   });
-  const options = { database, token: 'test', base: 'http://127.0.0.1:' + server.address().port + '/v1', interval: 20 };
+  const credential = join(dir, 'console.env');
+  await writeFile(credential, 'AGENT_WECHAT_TOKEN=test');
+  const options = { database, request: hubRequest(credential, '127.0.0.1:' + server.address().port), interval: 20 };
   const self = { state: 'known', self: true, all: false };
   stop = await startWechat(handle, options);
   add('alice');
@@ -67,7 +70,8 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   add('alice');
   stop = await startWechat(handle, options);
   await t.waitFor(() => assert.equal(drained, '7'), { timeout: 4000 });
-  assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', '收到'], ['room', '收到'], ['alice', '收到']]);
+  const expected = '（该消息为机器人自动回复）\n收到';
+  assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', expected], ['room', expected], ['alice', expected]]);
   assert.equal(new Set(sent.map(x => x.key)).size, 3);
   assert.ok(sent.every(x => x.kind === 'text' && /^[0-9a-f]{64}$/.test(x.key)));
 });

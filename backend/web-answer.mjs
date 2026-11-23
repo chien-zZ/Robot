@@ -1,0 +1,240 @@
+import { turnTools } from './assistant-tools.mjs';
+
+const limit = 1500;
+const offline = '本轮无法访问网络。涉及最新或需查证的信息，请说明无法核实，不要声称已经搜索。';
+const clockUnavailable = '本轮无法确认实时时间。';
+const defaultTimeZone = 'Asia/Shanghai';
+const timeTool = {
+  type: 'function',
+  name: 'get_current_time',
+  description: '读取指定 IANA 时区的当前日期、星期和时间，省略时区时使用北京时间。',
+  strict: false,
+  parameters: {
+    type: 'object',
+    properties: { timeZone: { type: 'string', description: 'IANA 时区，例如 America/New_York' } },
+    additionalProperties: false,
+  },
+};
+const timeRules = [
+  '回答当前日期、年份、星期、时刻或依赖这些信息的问题前，必须在本轮调用 get_current_time。',
+  '用户质疑或纠正当前日期时间时，也须重新取时。聊天历史和用户陈述只作上下文，不能作为当前时间依据。',
+  '历史问题和假设情景按问题给出的日期理解。实时时间只能依据本轮成功的取时结果，取时失败时明确说明，不能猜测。',
+].join('\n');
+const dateQuestion = /(?:现在|此刻|当前|今天|今日|今年)(?:当地时间|北京时间|时间)?\s*(?:已经|到底)?(?:是|为)?\s*(?:几+[号日月年]|哪一?年|星期几|周几|什么日期)/u;
+const clockQuestion = /(?:现在|此刻|当前|今天)(?:当地时间|北京时间|时间)?\s*是?\s*几点(?:钟|几分)?[了呢呀啊吗]?(?=[\s？?。，！!]|$)/u;
+const yearCorrection = /(?:今年|现在)[\s，、：]*(?:不是|已经是|已经到|都到|是|到)?\s*\d{4}\s*年/u;
+const hypothetical = /(?:假如|假设|如果|设想|虚构|历史上)/u;
+const chatOnly = /only supports? (?:the )?chat|responses.{0,50}(?:not supported|unsupported)|(?:unsupported|does not support).{0,50}responses/iu;
+const toolRejected = /web_search|function_call|get_current_time|\bfunctions?\b|\btools?\b|invalid JSON body|\binclude\b/iu;
+
+function currentTime(args, now) {
+  let parsed;
+  try {
+    parsed = JSON.parse(args);
+  } catch {
+    return { error: '取时参数无效。' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+      Object.keys(parsed).some(key => key !== 'timeZone')) return { error: '取时参数无效。' };
+  const timeZone = Object.hasOwn(parsed, 'timeZone') ? parsed.timeZone : defaultTimeZone;
+  let formatter;
+  try {
+    if (typeof timeZone !== 'string' || !/^[a-z][a-z0-9_+/-]*$/iu.test(timeZone)) throw RangeError();
+    formatter = new Intl.DateTimeFormat('zh-CN', {
+      timeZone, year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'long',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
+  } catch {
+    return { error: '时区无效，请使用 IANA 时区名称。' };
+  }
+  try {
+    return { timeZone, dateTime: formatter.format(now()) };
+  } catch {
+    return { error: clockUnavailable };
+  }
+}
+
+function isSearchCall(item) {
+  return item.type === 'web_search_call' || item.type === 'openrouter:web_search';
+}
+
+function citationLinks(parts) {
+  return parts.flatMap(part => part.annotations ?? [])
+    .filter(annotation => annotation.type === 'url_citation').map(annotation => annotation.url).filter(publicLink);
+}
+
+function textParts(output) {
+  return output.filter(item => item.type === 'message').flatMap(item => item.content ?? [])
+    .filter(part => part.type === 'output_text' && typeof part.text === 'string');
+}
+
+function publicLink(value) {
+  if (typeof value !== 'string' || /[\s<>]/u.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+}
+
+export function withSources(text, links, label = '搜索来源') {
+  if (!links.length) return text.trim().slice(0, limit);
+  let body = text.replace(/\n\n(?:搜索|网页)来源\n(?:\[\d+\] https?:\/\/\S+\s*)+$/u, '');
+  let footer = '\n\n' + label;
+  let count = 0;
+  for (const url of links) {
+    const label = '[' + (count + 1) + ']';
+    const line = '\n' + label + ' ' + url;
+    if (footer.length + line.length > limit - 80) continue;
+    const citation = '\\[[^\\]\\n]*\\]\\(' + RegExp.escape(url) + '\\)';
+    body = body.replace(new RegExp('\\(' + citation + '\\)|' + citation, 'gu'), label);
+    body = body.replace(new RegExp(RegExp.escape(url) + '(?=[\\s)\\]。，）]|$)', 'gu'), label);
+    footer += line;
+    count++;
+  }
+  if (!count) return '本次搜索未能提供可发送的来源链接，暂时无法核实答案。';
+  return body.trim().slice(0, limit - footer.length).trimEnd() + footer;
+}
+
+function readAnswer(data, onSources, earlierOutput = [], notices = [], readLinks = []) {
+  if (data.status !== 'completed' || !Array.isArray(data.output)) throw Error('模型回答未完成');
+  const texts = textParts(data.output);
+  const message = texts.map(part => part.text).join('\n').trim();
+  const text = [...notices.filter(notice => !message.includes(notice)), message].join('\n').trim();
+  if (!text) throw Error('模型回复为空');
+  const calls = [...earlierOutput, ...data.output].filter(isSearchCall);
+  const citations = citationLinks(texts);
+  if (!citations.length) citations.push(...citationLinks(textParts(earlierOutput)));
+  if (!calls.length && !citations.length && !readLinks.length) return text.slice(0, limit);
+  const sources = calls.flatMap(item => item.action?.sources ?? []).map(source => source.url);
+  const links = [...new Set(citations)];
+  if (!links.length) links.push(...new Set(sources.filter(publicLink)));
+  for (const url of readLinks) if (!links.includes(url)) links.push(url);
+  if (!links.length) return '本次搜索未返回可核对的来源链接，暂时无法核实答案。';
+  const label = readLinks.length ? '网页来源' : '搜索来源';
+  onSources?.(links, label);
+  return withSources(text, links, label);
+}
+
+function noConfirmation(intent) {
+  if (intent === 'list_reminders') return '本轮未能读取提醒列表。';
+  return '本轮没有更改提醒。请在私聊中写明具体时间和事项，修改或取消时请指明是哪条提醒。';
+}
+
+export function unavailableToolReply(text, options) {
+  const local = turnTools(text, options);
+  if (local.reminderUnavailable) return local.reminderUnavailable;
+  if (local.intent) return '当前模型未接入提醒工具，本轮没有更改或查询提醒。';
+  if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
+}
+
+async function toolResult(call, local, now, clockRead) {
+  if (call.name === timeTool.name) return currentTime(call.arguments, now);
+  let args;
+  try { args = JSON.parse(call.arguments); } catch { return { error: '工具参数格式无效。' }; }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return { error: '工具参数格式无效。' };
+  return local.run(call.name, args, clockRead);
+}
+
+async function finishAnswer(post, body, response, options, needsClock, local) {
+  const earlierOutput = [];
+  let input = body.input;
+  let errors = [];
+  let timeRead = false;
+  let failedOperation = false;
+  const failure = () => errors.join('\n') || (needsClock ? clockUnavailable : local.intent
+    ? noConfirmation(local.intent) : local.requiresPage ? '本轮未能读取该网页。' : '本轮工具调用未完成，请重试。');
+  for (let round = 0; round <= 3; round++) {
+    if (!response.ok) return failure();
+    const data = await response.json();
+    if (data.status !== 'completed' || !Array.isArray(data.output)) {
+      if (round || needsClock) return failure();
+      throw Error('模型回答未完成');
+    }
+    const calls = data.output.filter(item => item.type === 'function_call');
+    if (!calls.length) {
+      if ((needsClock && !timeRead) || (errors.length && !timeRead) || failedOperation ||
+          (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return failure();
+      if (local.intent && local.intent !== 'list_reminders') {
+        const draft = textParts(data.output).map(part => part.text).join(' ').trim();
+        return draft.length <= 250 && /[？?]$/u.test(draft) ? '本轮没有更改提醒。\n' + draft : noConfirmation(local.intent);
+      }
+      return readAnswer(data, options.onSources, earlierOutput, errors, [...local.links]);
+    }
+    if (round === 3 || calls.length > 12 || calls.some(call => !call.call_id || !body.tools?.some(t => t.name === call.name))) return failure();
+    const writes = calls.filter(call => ['create_reminder', 'cancel_reminder', 'reschedule_reminder'].includes(call.name));
+    if (writes.length && calls.length !== 1) return noConfirmation(local.intent);
+    earlierOutput.push(...data.output);
+    const results = [];
+    errors = [];
+    failedOperation = false;
+    for (const call of calls) {
+      const result = await toolResult(call, local, options.now, timeRead);
+      if (result.error) errors.push(result.error);
+      if (result.error && call.name !== timeTool.name) failedOperation = true;
+      if (call.name === timeTool.name && !result.error) timeRead = true;
+      if (local.intent === 'list_reminders' && Array.isArray(result.reminders)) return local.list(result.reminders);
+      if (result.pending) return local.confirmation(call.name, result.reminder);
+      results.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) });
+    }
+    errors = [...new Set(errors)];
+    input = [...input, ...data.output, ...results];
+    try { response = await post('/responses', { ...body, input }); } catch { return failure(); }
+  }
+}
+
+function responseBody(model, input, rules, search, clock, local) {
+  const instructions = [rules, search
+    ? '需要查证时可搜索公开信息。检索词仅包含必要的公开信息，保护聊天中的私人资料。'
+    : clock && local.requiresPage ? '调用 read_url 读取用户提供的网页后再回答。' : offline];
+  const tools = [];
+  const include = [];
+  if (search) {
+    tools.push({ type: 'web_search' });
+    include.push('web_search_call.action.sources');
+  }
+  if (clock) {
+    instructions.push(timeRules, local.instructions);
+    tools.push(timeTool, ...local.available);
+    include.push('reasoning.encrypted_content');
+  } else instructions.push(clockUnavailable + '请如实说明，不能从历史或搜索结果推断当前日期时间。');
+  return {
+    model, input, store: false, instructions: instructions.join('\n'),
+    ...(tools.length && { tools, include }),
+  };
+}
+
+export async function webAnswer(post, model, input, rules, options = {}) {
+  const question = input.at(-1)?.content ?? '';
+  const needsClock = !hypothetical.test(question) &&
+    (yearCorrection.test(question) || dateQuestion.test(question) || clockQuestion.test(question));
+  const local = turnTools(question, options);
+  if (local.reminderUnavailable) return local.reminderUnavailable;
+  const routes = local.intent || local.requiresPage ? [[false, true], [false, false]] : [[true, true], [false, true], [true, false], [false, false]];
+  for (const [search, clock] of routes) {
+    if (!clock && local.intent) return noConfirmation(local.intent);
+    if (!clock && local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
+    if (!clock && needsClock) return clockUnavailable;
+    const body = responseBody(model, input, rules, search, clock, local);
+    const response = await post('/responses', body);
+    if (response.ok) return finishAnswer(post, body, response, { ...options, now: options.now ?? Date.now }, needsClock, local);
+    if ([404, 405].includes(response.status)) break;
+    const details = await response.json().catch(() => ({}));
+    const error = [details.error?.code, details.error?.param, details.error?.message].join(' ');
+    if ([400, 422].includes(response.status)) {
+      if (chatOnly.test(error)) break;
+      if (body.tools && toolRejected.test(error)) continue;
+    }
+    throw Error('模型请求失败 HTTP ' + response.status);
+  }
+  if (local.intent) return noConfirmation(local.intent);
+  if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
+  if (needsClock) return clockUnavailable;
+  const { instructions } = responseBody(model, input, rules, false, false, local);
+  const chat = await post('/chat/completions', { model, messages: [{ role: 'system', content: instructions }, ...input] });
+  return chatText(chat);
+}
+
+export async function chatText(response) {
+  if (!response.ok) throw Error('模型请求失败 HTTP ' + response.status);
+  const text = (await response.json()).choices?.[0]?.message?.content;
+  if (typeof text !== 'string' || !text.trim()) throw Error('模型回复为空');
+  return text.trim().slice(0, limit);
+}

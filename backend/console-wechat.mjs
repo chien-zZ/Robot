@@ -1,15 +1,30 @@
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { parseEnv } from 'node:util';
+import { parseEnv, promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { problem } from './console-store.mjs';
 import { startWindowsWechat } from './wechat-windows.mjs';
 
 const root = '/accounts/robot';
+export const wechatSlot = 'wechat-01';
 const terminal = new Set(['failed', 'rejected', 'cancelled', 'expired', 'needs_login', 'succeeded']);
 const safeCode = code => typeof code === 'string' && /^[a-z0-9_]{1,80}$/.test(code) ? code : '';
+
+export function hasWechatRuntime(runtime) {
+  return existsSync(join(runtime, 'console.env')) || (process.platform === 'win32' && existsSync(join(runtime, 'windows', 'console.env')));
+}
+
+export async function openWechatRuntime(project, runtime, database, setup = false) {
+  if (setup && !hasWechatRuntime(runtime)) {
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    await promisify(execFile)(python, [join(project, 'scripts/setup_wechat.py')], { cwd: project, timeout: 180000, windowsHide: true });
+  }
+  return wechatConsole(await consoleHub(runtime), database);
+}
 
 export async function consoleHub(runtime) {
   const dir = join(runtime, 'windows');
@@ -29,7 +44,7 @@ export function hubRequest(credentials, address = '127.0.0.1:16174', windows = f
   return async (path, options = {}, image = false) => {
     let token;
     try { token = parseEnv(await readFile(credentials, 'utf8')).AGENT_WECHAT_TOKEN; } catch {}
-    if (!token) throw problem(503, '请先在部署机器运行 python scripts/setup_wechat.py --console');
+    if (!token) throw problem(503, '请先在部署机器运行 python scripts/setup_wechat.py');
     const timeout = AbortSignal.timeout(7000);
     const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
     let response;
@@ -107,6 +122,25 @@ export function wechatConsole(request, database) {
     if (op?.state !== 'awaiting_scan') throw problem(409, loginState(op).message);
     return request(operation(op.id) + '/qr', {}, true);
   }
+  async function logout() {
+    const keyRow = db.prepare('SELECT operation FROM wx_login WHERE slot = 2');
+    const key = keyRow.get()?.operation ?? randomUUID();
+    db.prepare('INSERT OR IGNORE INTO wx_login VALUES (2, ?)').run(key);
+    let op = await request(root + '/logout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: '{}',
+    });
+    if (!op.id || op.accountId !== 'robot' || op.kind !== 'logout') throw problem(502, '微信服务未返回有效退出任务');
+    for (let retry = 0; !terminal.has(op.state) && retry < 8; retry += 1) {
+      await delay(250);
+      op = await request(operation(op.id));
+    }
+    if (op.state !== 'succeeded') {
+      if (terminal.has(op.state)) db.prepare('DELETE FROM wx_login WHERE slot = 2').run();
+      throw problem(503, '微信退出尚未确认，请继续删除');
+    }
+    if ((await request(root)).authenticated) throw problem(503, '微信仍在登录状态，请继续删除');
+    db.prepare('DELETE FROM wx_login WHERE slot IN (1, 2)').run();
+  }
   async function directoryList(kind) {
     const rows = [];
     const seen = new Set();
@@ -125,5 +159,5 @@ export function wechatConsole(request, database) {
     } while (cursor);
     return rows;
   }
-  return { slot: 'wechat-01', request, current, describe, login, qr, directoryList };
+  return { slot: wechatSlot, request, current, describe, login, logout, qr, directoryList, close: () => db.close() };
 }

@@ -1,5 +1,18 @@
 import { api, button, element as el } from './ui.js';
 
+function promptField(field, current) {
+  const prompt = field('系统提示词（选填）', el('textarea'));
+  prompt.value = current.systemPrompt ?? '';
+  prompt.rows = 5;
+  prompt.maxLength = 2000;
+  prompt.placeholder = '例如：你是客服助手，语气简洁友善。涉及退款或转账时，请引导用户联系人工客服。';
+  const hint = el('small', '最多 2000 字。留空使用默认回复规则。');
+  hint.id = 'system-prompt-hint';
+  prompt.setAttribute('aria-describedby', hint.id);
+  prompt.parentElement.append(hint);
+  return prompt;
+}
+
 export async function model(ui) {
   let current = await api('model');
   if (!ui.fresh()) return;
@@ -18,7 +31,7 @@ export async function model(ui) {
     return node;
   }
   const mode = field('回复模式', el('select'));
-  for (const [value, label] of [['fixed', '固定回复'], ['model', '大模型回复']]) {
+  for (const [value, label] of [['fixed', '固定回复'], ['model', '大模型回复'], ['knowledge', '知识库问答']]) {
     const option = el('option', label);
     option.value = value;
     mode.append(option);
@@ -33,6 +46,7 @@ export async function model(ui) {
   const key = field('API Key', input('password'));
   key.autocomplete = 'new-password';
   key.placeholder = current.hasKey ? '已配置 · 留空沿用当前密钥' : '按模型服务要求填写';
+  const prompt = promptField(field, current);
   const feedback = el('p');
   feedback.setAttribute('role', 'status');
   const actions = el('div', null, 'actions');
@@ -42,15 +56,18 @@ export async function model(ui) {
   function showMode() {
     const fixed = mode.value === 'fixed';
     for (const f of [base, name, key]) { f.parentElement.hidden = fixed; f.disabled = fixed; }
+    prompt.parentElement.hidden = fixed || !Object.hasOwn(current, 'systemPrompt');
+    prompt.disabled = prompt.parentElement.hidden;
     text.parentElement.hidden = !fixed;
     test.hidden = fixed;
   }
   async function submit(persist) {
     save.disabled = test.disabled = true;
-    feedback.textContent = mode.value === 'model' ? '正在验证模型连接…' : '正在保存…';
+    feedback.textContent = mode.value !== 'fixed' ? '正在验证模型连接…' : '正在保存…';
     try {
       const result = await api('model/' + (persist ? 'save' : 'test'), {
         revision: current.revision, mode: mode.value, text: text.value, base: base.value, model: name.value, apiKey: key.value,
+        ...(!prompt.disabled && { systemPrompt: prompt.value }),
       });
       if (persist) {
         current = result;

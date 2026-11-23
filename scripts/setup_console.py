@@ -27,19 +27,35 @@ def erase_folder(name):
         shutil.rmtree(folder)
 
 
-def prepare(slots=None, removing=None, forget=None):
+def configure_wechat(settings, enable, removing, forget):
+    if enable:
+        if settings.get("wechat") == "removing":
+            raise SystemExit("请先完成微信实例删除")
+        settings["wechat"] = "active"
+    elif removing == "wechat-01":
+        if settings.get("wechat") is False:
+            raise SystemExit("微信实例不存在")
+        settings["wechat"] = "removing"
+    elif forget == "wechat-01":
+        if settings.get("wechat") != "removing":
+            raise SystemExit("微信实例尚未开始删除")
+        settings["wechat"] = False
+
+
+def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
     STATE.mkdir(mode=0o700, exist_ok=True)
     settings_path = STATE / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {
         "databasePassword": secrets.token_hex(24),
-        "key": secrets.token_hex(32), "slots": [], "port": 16880, "databasePort": 25433,
+        "key": secrets.token_hex(32), "slots": [], "wechat": False, "port": 16880, "databasePort": 25433,
     }
     instances = settings["slots"]
     if slots is None:
-        slots = len(instances) if settings_path.exists() else 2
+        slots = len(instances)
     maximum = max((int(item["id"][3:]) for item in instances), default=0)
     settings["lastNumber"] = max(settings.get("lastNumber", 0), maximum)
-    if removing or forget:
+    configure_wechat(settings, enable_wechat, removing, forget)
+    if (removing or forget) and (removing or forget) != "wechat-01":
         target = next((item for item in instances if item["id"] == (removing or forget)), None)
         if not target:
             raise SystemExit("实例不存在")
@@ -110,5 +126,6 @@ if __name__ == "__main__":
     operation.add_argument("--slots", type=int, choices=range(1, 17))
     operation.add_argument("--mark-removing")
     operation.add_argument("--forget")
+    operation.add_argument("--enable-wechat", action="store_true")
     args = parser.parse_args()
-    prepare(args.slots, args.mark_removing, args.forget)
+    prepare(args.slots, args.mark_removing, args.forget, args.enable_wechat)

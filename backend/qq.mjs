@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
+import { outgoingReply } from './reply.mjs';
 
 const id = value => typeof value === 'string' || Number.isSafeInteger(value) ? String(value) : '';
+
+function sendText(request, group, chat, text) {
+  const message = [{ type: 'text', data: { text: outgoingReply(text) } }];
+  return request(group ? 'send_group_msg' : 'send_private_msg', { [group ? 'group_id' : 'user_id']: chat, message });
+}
 
 export function qqEvent(packet) {
   if (packet?.post_type !== 'message' || !Array.isArray(packet.message)) return;
@@ -36,8 +42,7 @@ function attach(socket, handle) {
   }
   async function send(event, text) {
     const group = event.kind === 'group';
-    const params = { [group ? 'group_id' : 'user_id']: event.chat, message: [{ type: 'text', data: { text } }] };
-    await request(group ? 'send_group_msg' : 'send_private_msg', params);
+    await sendText(request, group, event.chat, text);
     console.log(group ? 'QQ 已确认群聊自动回复' : 'QQ 已确认好友私聊自动回复');
   }
   socket.on('message', async bytes => {
@@ -75,10 +80,12 @@ export function connectQQ(handle, env = process.env) {
   connect();
   return {
     request: (...args) => rpc(...args),
+    async sendReminder(item) {
+      const request = rpc;
+      const account = await request('get_login_info');
+      if (id(account?.user_id) !== item.account) throw Error('QQ 登录已变更');
+      await sendText(request, false, item.chat, '提醒：' + item.text);
+    },
     close() { stopped = true; clearTimeout(retry); socket.terminate(); },
   };
-}
-
-export function startQQ(handle, env = process.env) {
-  return connectQQ(handle, env).close;
 }

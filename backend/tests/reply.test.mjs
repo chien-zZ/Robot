@@ -3,12 +3,12 @@ import test from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { qqEvent, startQQ } from '../qq.mjs';
+import { qqEvent, connectQQ } from '../qq.mjs';
 import { wechatEvent } from '../wechat.mjs';
-import { createHandler, responder, validate } from '../reply.mjs';
+import { createHandler, responder } from '../reply.mjs';
 
 const lists = { friends: ['11'], groups: ['22'] };
-const config = validate({ qq: lists, wechat: lists, reply: { mode: 'fixed', text: '收到' } });
+const config = { qq: lists, wechat: lists, reply: { mode: 'fixed', text: '收到' } };
 const qq = { post_type: 'message', message_type: 'private', sub_type: 'friend', self_id: 99, user_id: 11, message_id: 1 };
 const segment = text => ({ type: 'text', data: { text } });
 const mention = qq => ({ type: 'at', data: { qq } });
@@ -73,7 +73,7 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   const connection = once(server, 'connection');
   const handle = createHandler(config, ':memory:', async () => '收到');
   const completed = Promise.withResolvers();
-  const close = startQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
+  const { close } = connectQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
     QQ_TOKEN: 'test-only', QQ_WS_PORT: String(server.address().port),
   });
   t.after(() => { close(); server.close(); });
@@ -83,7 +83,7 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   peer.send(JSON.stringify({ ...group, message: [mention('99'), segment('在吗')] }));
   const action = JSON.parse((await sent)[0].toString());
   assert.equal(action.action, 'send_group_msg');
-  assert.deepEqual(action.params, { group_id: '22', message: [segment('收到')] });
+  assert.deepEqual(action.params, { group_id: '22', message: [segment('（该消息为机器人自动回复）\n收到')] });
   peer.send(JSON.stringify({ status: 'ok', retcode: 0, echo: action.echo }));
   await completed.promise;
 });

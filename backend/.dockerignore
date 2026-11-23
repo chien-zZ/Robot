@@ -1,5 +1,4 @@
 *
-!package.json
-!package-lock.json
-!*.mjs
+!wechat-entry.mjs
+!wechat-health.mjs
 !Dockerfile

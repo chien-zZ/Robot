@@ -116,27 +116,34 @@ export class ConsoleStore {
   async model() {
     const result = await this.pool.query('SELECT revision,settings FROM console_model WHERE singleton');
     const { revision, settings } = result.rows[0];
-    return { ...settings, revision };
+    return { systemPrompt: '', ...settings, revision };
   }
 
   publicModel({ secret, ...settings }) {
     return { ...settings, hasKey: Boolean(secret) };
   }
 
-  answer(settings, text, history, instructions) {
+  answer(settings, text, ...args) {
     return responder({ reply: settings }, {
       LLM_BASE_URL: settings.base, LLM_MODEL: settings.model, LLM_API_KEY: unseal(this.key, settings.secret),
-    })(text, history, instructions);
+      ROBOT_KB_URL: process.env.ROBOT_KB_URL, MYPROJECT_KB_SERVICE_TOKEN: process.env.MYPROJECT_KB_SERVICE_TOKEN,
+    })(text, ...args);
   }
 
   async configure(input, save) {
     const previous = await this.model();
     if (input.revision !== previous.revision) throw problem(409, '设置已被更新，请刷新后重试');
-    if (!['fixed', 'model'].includes(input.mode)) throw problem(422, '请选择回复模式');
+    if (!['fixed', 'model', 'knowledge'].includes(input.mode)) throw problem(422, '请选择回复模式');
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1500) throw problem(422, '固定回复需为 1–1500 字');
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
     delete next.revision;
-    if (input.mode === 'model' || !save) {
+    if (input.mode !== 'fixed' || !save) {
+      if (Object.hasOwn(input, 'systemPrompt')) {
+        if (typeof input.systemPrompt !== 'string' || input.systemPrompt.length > 2000 || input.systemPrompt.includes('\0')) {
+          throw problem(422, '系统提示词需要填写有效文本，最多 2000 字');
+        }
+        next.systemPrompt = input.systemPrompt.trim();
+      }
       next.base = urlFor(input.base);
       if (input.apiKey != null && typeof input.apiKey !== 'string') throw problem(422, 'API Key 需要填写文本');
       next.model = typeof input.model === 'string' ? input.model.trim() : '';

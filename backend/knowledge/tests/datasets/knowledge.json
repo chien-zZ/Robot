@@ -1,0 +1,130 @@
+{
+  "sharedDocument": {
+    "filename": "synthetic-orchid-handbook.md",
+    "text": "# 合成演练手册\n蓝蕙演练归档期限为七个工作日。\n",
+    "question": "蓝蕙演练归档期限？",
+    "expectedText": "蓝蕙演练归档期限为七个工作日。",
+    "expectedLines": "1–2"
+  },
+  "libraryDocument": {
+    "parentFolder": "合成书籍",
+    "childFolder": "营养类",
+    "initial": {
+      "filename": "synthetic-nutrition-guide.MD",
+      "text": "# 合成训练资料\n云葵样本的档案标记为银杏环。\n",
+      "question": "云葵样本的档案标记是什么？",
+      "expectedText": "云葵样本的档案标记为银杏环。"
+    },
+    "replacement": {
+      "filename": "synthetic-nutrition-guide-v2.MD",
+      "text": "# 合成训练资料\n雾苔试件的清册编号为星砂七。\n",
+      "question": "雾苔试件的清册编号是什么？",
+      "expectedText": "雾苔试件的清册编号为星砂七。"
+    }
+  },
+  "modelAnswer": {
+    "filename": "synthetic-trail.md",
+    "source": "夜游径入场凭证可在南门岗亭领取。",
+    "question": "参加晚上的步行活动，去哪里拿门票？",
+    "expectedAnswer": "到南门的岗亭领票即可。",
+    "variants": {
+      "desktop": { "sourceTag": "甲组", "questionTag": "春班" },
+      "mobile": { "sourceTag": "乙组", "questionTag": "秋班" }
+    }
+  },
+  "unsupportedQuestion": "钛鸥试验的冷却剂型号？",
+  "libraryFilter": {
+    "folder": "筛选演练",
+    "original": "Orchid-Manual.MD",
+    "renamed": "蓝蕙操作指南",
+    "other": "演练记录.txt",
+    "private": "Orchid-Private.MD",
+    "child": "Orchid-Supplement.MD",
+    "missing": "没有此编号的合成文件"
+  },
+  "libraryPreview": {
+    "folder": "原文预览演练",
+    "filename": "Synthetic-Preview.md",
+    "filter": "preview.md",
+    "otherFilename": "演练目录.txt",
+    "chapters": [
+      { "heading": "接收", "text": "纸鹭样本抵达南站。", "lines": "1–2" },
+      { "heading": "登记", "text": "纸鹭样本登记在青册。", "lines": "3–4" },
+      { "heading": "移交", "text": "纸鹭样本移交到白柜。", "lines": "5–6" },
+      { "heading": "封存", "text": "纸鹭样本使用竹纹封签。", "lines": "7–8" },
+      { "heading": "巡检", "text": "纸鹭样本由夜班查验。", "lines": "9–10" },
+      { "heading": "调阅", "text": "纸鹭样本凭青铜凭据调阅。", "lines": "11–12" },
+      { "heading": "归档", "text": "纸鹭样本归入末层抽屉。", "lines": "13–14" }
+    ],
+    "alternateText": "石鹤样本存放在西站。",
+    "replacementText": "新版纸鹭样本迁至银柜。"
+  },
+  "scopedPolicy": {
+    "question": "霜叶归档期限？",
+    "first": "霜叶归档期限为三个工作日。",
+    "second": "霜叶归档期限为七个工作日。",
+    "secondOnly": "归档地点为北楼。",
+    "otherQuestion": "归档地点？",
+    "refusal": "这份文档中未找到依据",
+    "folderRefusal": "当前分类中未找到依据"
+  },
+  "scopedChunk": {
+    "filename": "synthetic-seal-log.md",
+    "question": "琥珀驿封条编号？",
+    "adjacentQuestion": "碧螺盘校准口令？",
+    "ordinal": 4,
+    "lineStart": 7,
+    "lineEnd": 8,
+    "chapters": [
+      { "heading": "旧样本", "text": "琥珀驿封条编号为白榆一。" },
+      { "heading": "收件", "text": "合成信封已由库房签收。" },
+      { "heading": "移交", "text": "合成信封随交接班转运。" },
+      { "heading": "本次登记", "text": "琥珀驿封条编号为青槐四。" },
+      { "heading": "仪器复核", "text": "碧螺盘校准口令为松鹿九。" }
+    ],
+    "refusal": "这段原文中未找到依据"
+  },
+  "checklist": {
+    "filename": "青藤窗口办理说明.md",
+    "originalFolder": "清单资料原分类",
+    "destinationFolder": "清单资料新分类",
+    "condition": {
+      "heading": "合成条件",
+      "line": "办理条件：申请人须持青藤工牌。",
+      "item": "申请人须持青藤工牌。",
+      "ordinal": 1,
+      "lines": "1–2"
+    },
+    "materials": {
+      "heading": "合成材料",
+      "label": "所需材料：",
+      "items": ["1. 青藤窗口申请表", "2. 云雀校验回执"],
+      "ordinal": 2,
+      "lines": "3–6"
+    },
+    "distractor": "办理时限：自受理之日起十八个工作日内办结。",
+    "replacementFilename": "合成窗口说明替换版.md",
+    "replacement": "办理条件：申请人须持白鹭通行证。"
+  },
+  "travelReimbursement": {
+    "filename": "青禾出差报销细则.md",
+    "cases": [
+      {"id": "domestic-deadline", "heading": "国内差旅", "scope": "国内差旅", "text": "工作人员应在差旅活动结束后二十日内办理报销手续，超过二十日的需书面说明理由并经主管批准，且最长不得超过四十日。", "field": "办理时限", "expect": "二十日"},
+      {"id": "overseas-deadline", "heading": "因公出国", "scope": "因公出国", "text": "因公临时出国人员应在回国后八日内报销。", "field": "办理时限", "expect": "八日"},
+      {"id": "lost-ticket", "heading": "票据遗失", "scope": "车船票遗失", "text": "实际发生城市间交通费用而车船票遗失的，须提供订票凭证和支付记录，以及书面情况说明，经部门负责人审批后方可报销。", "field": "所需材料", "expect": "订票凭证"},
+      {"id": "lost-invoice", "heading": "票据遗失", "scope": "住宿费发票遗失", "text": "住宿费发票遗失的，须提供书面情况说明、酒店出具的盖章复印件和付款凭据。", "field": "所需材料", "expect": "盖章复印件"}
+    ]
+  },
+  "referenceSharing": {
+    "privateFilename": "合成窗口私有说明.md",
+    "privateCondition": "办理条件：申请人须持雾杉实验卡。",
+    "unavailableExitCode": 4
+  },
+  "batchReferenceSharing": {
+    "inputPrompt": "请逐行粘贴复核引用，输入空行结束：",
+    "allReadableSummary": "复核完成：共 2 条，成功 2 条，不可读取 0 条。",
+    "unreadableMessage": "引用 2：引用已失效或当前邀请码无权读取。",
+    "partiallyReadableSummary": "复核完成：共 3 条，成功 2 条，不可读取 1 条。"
+  },
+  "refusal": "知识库中未找到依据"
+}

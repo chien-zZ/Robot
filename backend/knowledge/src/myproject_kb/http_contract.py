@@ -1,0 +1,90 @@
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from anyio import fail_after
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+
+from .parsing import upload_limit
+
+IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+CHUNK_PAGE_SIZE = 3
+CHUNK_CURSOR = re.compile(r"([0-9a-f]{32})\.([1-9][0-9]{0,8})")
+REFUSAL = "知识库中未找到依据"
+Visibility = Literal["private", "workspace"]
+
+
+@dataclass(frozen=True)
+class Caller:
+    workspace: str
+    principal: str
+    role: str
+
+    @property
+    def acl(self) -> tuple[str, str]:
+        return self.workspace, self.principal
+
+
+class DocumentLocation(BaseModel):
+    folder_id: str | None = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class Question(BaseModel):
+    """片段从属于单篇文档，文档与分类互斥。显式空分类代表根目录。"""
+
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=500)
+    document_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    folder_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    chunk_ordinal: int | None = Field(default=None, strict=True, gt=0)
+
+
+class RunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request: str = Field(min_length=1, max_length=500)
+
+
+class ChecklistRequest(BaseModel):
+    """办事清单仅接受一个文档编号，和自由文本处理方案互斥。"""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["checklist"]
+    document_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+RUN_REQUEST = TypeAdapter(RunRequest | ChecklistRequest)
+
+
+class FolderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: str | None = Field(default=None, max_length=128)
+
+
+class EditDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(default="", min_length=1, max_length=200)
+    folder_id: str | None = Field(default=None, max_length=128)
+
+
+async def read_body(request: Request, limit: int) -> bytes:
+    data = bytearray()
+    try:
+        with fail_after(10):
+            async for block in request.stream():
+                if len(block) > limit - len(data):
+                    raise HTTPException(413, "Request body too large")
+                data.extend(block)
+    except TimeoutError as exc:
+        raise HTTPException(408, "Request body timeout") from exc
+    return bytes(data)
+
+
+async def read_document_body(request: Request, filename: str) -> bytes:
+    """按文档类型读取请求，空 Markdown 交由解析器统一报错。"""
+    data = await read_body(request, upload_limit(filename))
+    if not data and Path(filename).suffix.lower() != ".md":
+        raise HTTPException(422, "Empty document")
+    return data

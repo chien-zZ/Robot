@@ -41,7 +41,7 @@ async function load() {
     const selected = bots.find(b => b.slot === selectedId) ?? bots[0];
     view.replaceChildren();
     if (!selected && page === 'directory') {
-      view.append(el('p', '添加 QQ 实例并登录后可查看回复名单。'), button('管理机器人', () => { location.hash = 'robots'; }));
+      view.append(el('p', '添加 QQ 或微信实例并登录后可查看回复名单。'), button('管理机器人', () => { location.hash = 'robots'; }));
       return;
     }
     const ui = {

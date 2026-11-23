@@ -4,13 +4,25 @@ import { removeControl } from './remove.js';
 function accountCards(ui) {
   const { bots, selected, select, run, view } = ui;
   const bar = el('div', null, 'section-label');
+  const platform = el('select');
+  platform.setAttribute('aria-label', '实例平台');
+  for (const [value, label] of [['qq', 'QQ'], ['wechat', '微信']]) {
+    const option = el('option', label);
+    option.value = value;
+    option.disabled = value === 'wechat' && bots.some(bot => bot.platform === 'wechat');
+    platform.append(option);
+  }
+  const addLabel = () => '添加 ' + platform.selectedOptions[0].textContent + ' 实例';
   const add = button('添加 QQ 实例', () => run(async () => {
-    add.disabled = true;
+    add.disabled = platform.disabled = true;
     add.textContent = '正在启动…';
-    try { const result = await api('bots/add', {}); select(result.slot); }
-    finally { add.disabled = false; add.textContent = '添加 QQ 实例'; }
+    try { const result = await api('bots/add', { platform: platform.value }); select(result.slot); }
+    finally { add.disabled = platform.disabled = false; add.textContent = addLabel(); }
   }));
-  bar.append(el('h2', '账号实例 · ' + bots.length), add);
+  platform.onchange = () => { add.textContent = addLabel(); };
+  const actions = el('div', null, 'actions');
+  actions.append(platform, add);
+  bar.append(el('h2', '账号实例 · ' + bots.length), actions);
   view.append(bar);
   const cards = el('div', null, 'cards');
   view.append(cards);
@@ -81,7 +93,7 @@ export function robots(ui) {
   const { bots, selected, run, view } = ui;
   accountCards(ui);
   if (!selected) {
-    view.append(el('p', '暂无 QQ 实例。添加实例后即可扫码登录。'));
+    view.append(el('p', '还没有机器人实例。选择 QQ 或微信并添加后，即可扫码登录。'));
     return;
   }
   const panel = el('section', null, 'panel');
@@ -90,9 +102,9 @@ export function robots(ui) {
   view.append(panel);
   const path = 'bots/' + selected.slot;
   const wx = selected.platform === 'wechat';
-  if (!wx) panel.append(removeControl(ui));
+  panel.append(removeControl(ui));
   if (selected.removing) {
-    panel.append(el('p', '此实例已停止连接。请继续删除以清理剩余数据。'));
+    panel.append(el('p', '此实例已停止回复。请选择继续删除以完成清理。'));
     ui.poll(8000, async () => {
       if (JSON.stringify(await api('bots')) !== JSON.stringify(bots)) await ui.reload();
     });

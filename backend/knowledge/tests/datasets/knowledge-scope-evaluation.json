@@ -1,0 +1,9 @@
+[
+  {"id":"scope-all","question":"question","scope":{},"expected":[["rootCopy",1],["selected",1],["selected",4],["folderCopy",1]]},
+  {"id":"scope-root","question":"question","scope":{"folder_id":null},"expected":[["rootCopy",1]]},
+  {"id":"scope-folder","question":"question","scope":{"folder_id":"folder"},"expected":[["selected",1],["selected",4],["folderCopy",1]]},
+  {"id":"scope-document","question":"question","scope":{"document_id":"selected"},"expected":[["selected",1],["selected",4]]},
+  {"id":"scope-fragment","question":"question","scope":{"document_id":"selected","chunk_ordinal":4},"expected":[["selected",4]]},
+  {"id":"scope-fragment-refusal","question":"adjacentQuestion","scope":{"document_id":"selected","chunk_ordinal":4},"expected":[]},
+  {"id":"scope-adjacent","question":"adjacentQuestion","scope":{"document_id":"selected","chunk_ordinal":5},"expected":[["selected",5]]}
+]

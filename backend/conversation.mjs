@@ -26,6 +26,7 @@ export function conversationMemory(db) {
     CREATE INDEX IF NOT EXISTS conversation_recent ON conversation_turns(window, turn);
   `);
   const profiles = preferenceStore(db);
+  const transcript = db.prepare('SELECT question, reply FROM conversation_turns WHERE window=? ORDER BY turn DESC LIMIT ?');
   const recent = db.prepare(`SELECT turn, question, reply FROM conversation_turns t WHERE window=?
     AND NOT EXISTS (SELECT 1 FROM preference_turns p WHERE p.turn=t.turn AND (p.member<>? OR p.topic NOT IN (SELECT value FROM json_each(?))))
     ORDER BY turn DESC LIMIT ?`);
@@ -74,7 +75,16 @@ export function conversationMemory(db) {
     });
   }
 
-  return { inOrder, history, remember, profiles,
+  function clear(window) {
+    transaction(() => {
+      db.prepare('DELETE FROM conversation_turns WHERE window=?').run(window);
+      db.prepare('DELETE FROM preferences WHERE window=?').run(window);
+    });
+  }
+
+  return { inOrder, history, remember, clear, profiles,
+    drain: () => Promise.allSettled(pending.values()),
+    transcript: window => transcript.all(window, retainedTurns).reverse(),
     ownRecent: (window, prefix) => own.all(prefix, window, prefix, prefix).map(row => row.text),
     applyPreference: (...args) => transaction(() => profiles.apply(...args)),
   };

@@ -15,37 +15,20 @@ services:
       retries: 3
   wechat-bot:
     build: ./backend
-    command: ["node", "wechat-entry.mjs", "wechat"]
     init: true
     restart: unless-stopped
     network_mode: service:wechat-hub
     depends_on:
       wechat-hub:
         condition: service_healthy
-    env_file:
-      - path: ./.wechat-runtime/agent.env
-        required: false
-      - path: ./.wechat-runtime/console.env
-        required: false
     environment:
       WECHAT_HEALTH_PORT: "18781"
-      LLM_BASE_URL: ${LLM_BASE_URL:-}
-      LLM_MODEL: ${LLM_MODEL:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18781/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
       timeout: 8s
       start_period: 30s
       retries: 2
-    volumes:
-      - type: bind
-        source: ./.wechat-runtime/bot.local.json
-        target: /srv/bot.local.json
-        read_only: true
-        bind:
-          create_host_path: false
-      - wechat-state:/srv/.bot-state
     logging:
       driver: json-file
       options:
@@ -53,4 +36,3 @@ services:
         max-file: "3"
 volumes:
   hub-home:
-  wechat-state:

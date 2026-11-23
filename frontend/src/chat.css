@@ -1,0 +1,18 @@
+.chat {
+  width: min(100% - 2rem, 44rem);
+  margin: var(--space-xl) auto;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.chat h1 { font-size: clamp(1.65rem, 4vw, 2.25rem); }
+.chat h2 { font-size: 1rem; margin: 0 0 var(--space-sm); }
+.chat article { padding: var(--space-md) 0; border-bottom: 1px solid var(--separator); }
+.chat article p { white-space: pre-wrap; margin: 0; }
+.chat #empty, .chat #chat-status { color: var(--text-secondary); }
+.chat #chat-error { color: #a61c13; }
+.chat #chat-error:empty, .chat #chat-status:empty { display: none; }
+.chat form { display: grid; gap: var(--space-sm); margin-top: var(--space-lg); }
+.chat form select { justify-self: start; min-height: 44px; }
+.chat textarea { width: 100%; resize: vertical; box-sizing: border-box; }
+.chat button { min-height: 44px; }

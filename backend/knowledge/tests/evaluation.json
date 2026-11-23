@@ -1,0 +1,34 @@
+{
+  "documents": [
+    {"filename": "expenses.md", "text": "报销审批时限为五个工作日。"},
+    {"filename": "retention.md", "text": "Records retention period is three years."},
+    {"filename": "helpdesk.md", "text": "Helpdesk escalation requires supervisor review."},
+    {"filename": "travel.md", "text": "差旅预订通过差旅门户办理。"},
+    {"filename": "visitor.md", "text": "Visitor badge expires at closing time."},
+    {"filename": "private.md", "text": "收购预算科目归投委会复核。", "private": true},
+    {"filename": "overtime.md", "text": "Overtime signoff requires supervisor review."},
+    {"filename": "other-workspace.md", "text": "Overtime authorization is secret.", "workspace": "other"},
+    {"filename": "private-overtime.md", "text": "Overtime approval is classified.", "private": true},
+    {"filename": "private-payroll.md", "text": "Payroll authorization requires director review.", "private": true},
+    {"filename": "other-payroll.md", "text": "Payroll approval needs two reviewers.", "workspace": "other"},
+    {"filename": "equipment.md", "text": "Equipment authorization requires an asset form."},
+    {"filename": "equipment-exact.md", "text": "Equipment approval requires a ticket."},
+    {"filename": "incident.md", "text": "Escalate incident ZXQ-932 to operations."}
+  ],
+  "cases": [
+    {"id": "KB-E01", "question": "报销审批时限是多少？", "expected": ["expenses.md"]},
+    {"id": "KB-E02", "question": "What is the retention period?", "expected": ["retention.md"]},
+    {"id": "KB-E03", "question": "Helpdesk escalation?", "expected": ["helpdesk.md"]},
+    {"id": "KB-E04", "question": "差旅预订怎么办？", "expected": ["travel.md"]},
+    {"id": "KB-E05", "question": "Visitor badge?", "expected": ["visitor.md"]},
+    {"id": "KB-E06", "question": "收购预算科目？", "expected": []},
+    {"id": "KB-E07", "question": "退款银行账号是什么？", "expected": []},
+    {"id": "KB-E08", "question": "Visitor badge replacement fee?", "expected": []},
+    {"id": "KB-E09", "question": "Overtime authorization?", "expected": ["overtime.md"]},
+    {"id": "KB-E10", "question": "报销审批期限？", "expected": ["expenses.md"]},
+    {"id": "KB-E11", "question": "Payroll signoff?", "expected": []},
+    {"id": "KB-E12", "question": "Overtime authorization replacement fee?", "expected": []},
+    {"id": "KB-E13", "question": "Equipment approval?", "expected": ["equipment-exact.md", "equipment.md"]},
+    {"id": "KB-E14", "question": "ZXQ-932?", "expected": ["incident.md"]}
+  ]
+}

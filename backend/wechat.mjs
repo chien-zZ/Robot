@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { startWechatHealth } from './wechat-health.mjs';
+import { outgoingReply } from './reply.mjs';
 
 const path = '/accounts/robot';
 
@@ -34,6 +34,19 @@ async function retainedCursor(page, cursor) {
   return high.toString();
 }
 
+async function sendWechatText(api, event, key, text) {
+  const current = await api(path);
+  if (!current.authenticated || current.connection !== 'online' || current.ownUsername !== event.account) throw Error('微信登录已变更');
+  const receipt = await api(path + '/sends', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify({ kind: 'text', threadId: event.chat, text: outgoingReply(text) }),
+  });
+  if (receipt.accountId !== current.id || receipt.destination !== event.chat || !['queued', 'submitting', 'accepted'].includes(receipt.state)) {
+    throw Error('微信回复未获受理，请检查原会话');
+  }
+  console.log('微信回复已提交：' + receipt.state);
+}
+
 async function dispatch(data, account, scope, api, handle) {
   const lookup = async resource => {
     try { return await api(path + resource); }
@@ -50,26 +63,11 @@ async function dispatch(data, account, scope, api, handle) {
   if (!thread) return;
   const event = wechatEvent(msg, thread, account.ownUsername);
   if (!event) return;
-  await handle(event, async text => {
-    const current = await api(path);
-    if (!current.authenticated || current.connection !== 'online' || current.ownUsername !== event.account) throw Error('微信登录已变更');
-    const key = createHash('sha256').update(JSON.stringify([scope, event.chat, event.id])).digest('hex');
-    const receipt = await api(path + '/sends', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-      body: JSON.stringify({ kind: 'text', threadId: event.chat, text }),
-    });
-    if (receipt.accountId !== account.id || receipt.destination !== event.chat || !['queued', 'submitting', 'accepted'].includes(receipt.state)) {
-      throw Error('微信回复未获受理，请检查原会话');
-    }
-    console.log('微信回复已提交：' + receipt.state);
-  });
+  const key = createHash('sha256').update(JSON.stringify([scope, event.chat, event.id])).digest('hex');
+  await handle(event, text => sendWechatText(api, event, key, text));
 }
 
-export async function startWechat(handle, {
-  database, listIds = false, base = 'http://127.0.0.1:6174/v1', token = process.env.AGENT_WECHAT_TOKEN,
-  interval = 1500, healthPort = process.env.WECHAT_HEALTH_PORT, request,
-} = {}) {
-  if (!token && !request) throw Error('请先运行 python scripts/setup_wechat.py 初始化本机微信连接');
+export async function startWechat(handle, { database, request, interval = 1500 }) {
   const controller = new AbortController();
   const signal = controller.signal;
   const db = new DatabaseSync(database);
@@ -79,17 +77,8 @@ export async function startWechat(handle, {
   const read = db.prepare('SELECT cursor, since FROM wx_progress WHERE scope=?');
   const update = db.prepare('UPDATE wx_progress SET cursor=? WHERE scope=? AND CAST(cursor AS INTEGER)<CAST(? AS INTEGER)');
   const started = Date.now();
-  let healthyAt = 0, previous = '';
-  const closeHealth = healthPort && !listIds ? await startWechatHealth(Number(healthPort), () => Date.now() - healthyAt < 60000) : undefined;
-  async function api(path, options = {}) {
-    if (request) return request(path, { ...options, signal });
-    const response = await fetch(base + path, {
-      ...options, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
-      headers: { Authorization: 'Bearer ' + token, ...options.headers },
-    });
-    if (!response.ok) throw Object.assign(Error('微信本地 API 返回 HTTP ' + response.status), { status: response.status });
-    return response.json();
-  }
+  let previous = '';
+  const api = (path, options = {}) => request(path, { ...options, signal });
   const page = (cursor, limit = 50) => api(path + '/events?after=' + cursor + '&limit=' + limit);
   async function poll() {
     const account = await api(path);
@@ -118,7 +107,6 @@ export async function startWechat(handle, {
       }
       advance(item.cursor);
     }
-    healthyAt = Date.now();
     return batch.items.length === 50;
   }
   async function run() {
@@ -128,7 +116,6 @@ export async function startWechat(handle, {
       try { busy = await poll(); }
       catch (error) {
         if (signal.aborted) break;
-        healthyAt = 0;
         status = error.message;
       }
       if (status !== previous) console.log(status);
@@ -137,10 +124,11 @@ export async function startWechat(handle, {
     }
   }
   const running = run();
-  return async () => {
+  const close = async () => {
     controller.abort();
     await running;
-    closeHealth?.();
     db.close();
   };
+  close.sendReminder = item => sendWechatText(api, item, createHash('sha256').update(item.code).digest('hex'), '提醒：' + item.text);
+  return close;
 }
