@@ -33,6 +33,45 @@ function conversation(runtime, review, overrides = {}) {
     answer(text, history, instructions, { ...options, ...overrides }), review);
 }
 
+test('私聊能按成功回执改期，隔了其他话题则确认同一条提醒', async t => {
+  const runtime = replyRuntime(':memory:');
+  t.after(() => runtime.close());
+  const original = '2099-05-01T12:00:00+08:00';
+  scriptedModel(t, 'create_reminder', { text: '交材料', dueAt: original }, () => '已创建');
+  const create = conversation(runtime);
+  let auditAvailable = true;
+  const handle = runtime.handler(config, async () => '普通聊天回复', async ({ draft }) =>
+    auditAvailable ? { text: draft } : { fallback: 'service' });
+  const request = (id, text) => ({ ...event('qq', text), id });
+  const send = async (handler, id, text) => {
+    let reply;
+    await handler(request(id, text), async message => { reply = message; });
+    return reply;
+  };
+  const list = () => runtime.reminders.session(request('list', '')).run('list_reminders', {}).data.reminders;
+  await send(create, '1', '请在2099年5月1日中午12点提醒我交材料');
+  const [{ code }] = list();
+  const extra = runtime.reminders.session(request('extra', ''));
+  extra.run('create_reminder', { text: '取件', dueAt: '2099-05-02T09:00:00+08:00' });
+  const other = extra.commit();
+  assert.match(await send(handle, '2a', '改到11点'), /已把「交材料」.*12:00.*11:00/u);
+  assert.match(await send(handle, '2', '把刚才那条提醒改到十一点？'), /已把「交材料」.*11:00/u);
+  assert.equal(list().find(item => item.code === code).dueAt, '2099-05-01T03:00:00.000Z');
+  await send(handle, '3', '你好');
+  assert.match(await send(handle, '4', '改到10点'), /哪一条/u);
+  const cancel = runtime.reminders.session(request('cancel', ''));
+  cancel.run('cancel_reminder', { code: other });
+  cancel.commit();
+  assert.match(await send(handle, '5', '修改时间为10点'), /交材料.*11:00.*10:00.*吗/u);
+  assert.equal(list()[0].dueAt, '2099-05-01T03:00:00.000Z');
+  auditAvailable = false;
+  assert.doesNotMatch(await send(handle, '6a', '确认'), /已把/u);
+  assert.equal(list()[0].dueAt, '2099-05-01T03:00:00.000Z');
+  auditAvailable = true;
+  assert.match(await send(handle, '6', '确认'), /已把「交材料」.*10:00/u);
+  assert.deepEqual(list().map(item => [item.code, item.dueAt]), [[code, '2099-05-01T02:00:00.000Z']]);
+});
+
 test('群聊、重复提醒和未指定时间的请求均不预约', async t => {
   const handle = conversation(replyRuntime(':memory:'));
   t.mock.method(globalThis, 'fetch', () => assert.fail('本轮无需调用模型'));

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { conversationId, conversationMemory, speakerPrefix, userText } from './conversation.mjs';
 import { preferenceIntent } from './preferences.mjs';
 import { ReminderService } from './reminders.mjs';
+import { reminderFollowUp } from './reminder-follow-up.mjs';
 import { chatText, supplementSearch, unavailableToolReply, webAnswer } from './web-answer.mjs';
 import { answerFromKnowledge, knowledgeQuestion, KnowledgeUnavailable } from './knowledge-answer.mjs';
 import { plainReply, replyFormatRule } from './reply-format.mjs';
@@ -48,6 +49,7 @@ export function replyRuntime(database) {
         await checkTarget();
         clearTraceScope(traceScope(window));
         memory.clear(window);
+        reminders.clearContext.run(window);
       });
     },
   };
@@ -69,11 +71,12 @@ function admitReply(current, event, claim, key) {
 
 function commitReminder(session) {
   try {
-    session.commit();
+    const code = session.commit();
     record('reminder', 'committed', { code: session.code });
+    return { code };
   } catch {
     record('reminder', 'commit_failed', { code: session.code });
-    return '本次提醒更改未保存，请查看提醒后再试。';
+    return { text: '本次提醒更改未保存，请查看提醒后再试。' };
   }
 }
 
@@ -93,7 +96,7 @@ async function commitActions(authorized, preference, reminder, signal) {
   }
   signal.throwIfAborted();
   preference?.();
-  return { text: reminder ? commitReminder(reminder) : undefined };
+  return reminder ? commitReminder(reminder) : {};
 }
 
 function modelCompletion(answer, current, signal, budget) {
@@ -102,7 +105,32 @@ function modelCompletion(answer, current, signal, budget) {
   });
 }
 
+async function preparePreference(event, window, memory, complete, authorized) {
+  const prefix = speakerPrefix(event, window);
+  const text = (event.text ?? '').trim();
+  const input = prefix ? text.replace(/^@\S+\s+/u, '') : text;
+  const prefs = memory.profiles.list(window, event.sender);
+  const action = await preferenceIntent(input, prefs, () => memory.ownRecent(window, prefix),
+    (data, instructions) => complete(data, instructions, 'preference'));
+  if (!action) return { selected: memory.profiles.select(prefs, input) };
+  const apply = () => memory.applyPreference(window, event.sender, prefix, event.id, prefs, action);
+  if (action.op === 'set') return { action, pendingPreference: apply };
+  if (action.op === 'forget' || action.op === 'clear') {
+    if (authorized && !await authorized()) return { blocked: true };
+    clearTraceScope(traceScope(window));
+    apply();
+  }
+  return { action };
+}
+
 function replyHandler({ claim, release, memory, reminders, slot }, config, answer, review) {
+  async function finish(send, reply, window, context, turn) {
+    // An interrupted send may already have reached the recipient. Keep the claim.
+    if (await deliver(send, reply) === false) return;
+    if (context) reminders.saveContext.run(window, slot, JSON.stringify(context));
+    if (turn) memory.remember(window, turn.question, reply, turn.sender, turn.selected);
+  }
+
   async function respond(event, send, window, key, authorized, signal, budget) {
     const current = typeof config === 'function' ? await config(event) : config;
     if (!admitReply(current, event, claim, key)) return;
@@ -112,54 +140,50 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     let action;
     let pendingPreference;
     let selected = [];
+    let reminderContext;
+    let previous;
     const complete = modelCompletion(answer, current, signal, budget);
     try {
       if (model && review) signal.throwIfAborted();
       const raw = (event.text ?? '').trim().replace(/^@\S+\s+/u, '');
-      const knowledge = model && knowledgeQuestion(current.reply.mode, raw) !== undefined;
-      if (model && !knowledge) {
-        const prefix = speakerPrefix(event, window);
-        const text = (event.text ?? '').trim();
-        const input = prefix ? text.replace(/^@\S+\s+/u, '') : text;
-        const prefs = memory.profiles.list(window, event.sender);
-        action = await preferenceIntent(input, prefs, () => memory.ownRecent(window, prefix),
-          (data, instructions) => complete(data, instructions, 'preference'));
-        if (!action) selected = memory.profiles.select(prefs, input);
-        else if (['set', 'forget', 'clear'].includes(action.op)) {
-          const apply = () => memory.applyPreference(window, event.sender, prefix, event.id, prefs, action);
-          if (action.op === 'set') pendingPreference = apply;
-          else {
-            if (authorized && !await authorized()) return;
-            clearTraceScope(traceScope(window));
-            apply();
-          }
-        }
+      const ownChat = event.kind === 'friend' && event.chat === event.sender;
+      previous = ownChat ? reminders.takeContext.get(window, slot) : undefined;
+      const session = model && ownChat ? reminders.session(event, slot) : undefined;
+      const followUp = reminderFollowUp(session, raw, previous && JSON.parse(previous.context));
+      const knowledge = model && !followUp && knowledgeQuestion(current.reply.mode, raw) !== undefined;
+      if (model && !knowledge && !followUp) {
+        const preference = await preparePreference(event, window, memory, complete, authorized);
+        if (preference.blocked) return;
+        ({ action, pendingPreference, selected = [] } = preference);
       }
       const history = model && !action ? memory.history(window, question, event.sender, selected) : [];
       let sources = [];
       let sourceLabel;
       let excerpts;
-      const session = model && event.kind === 'friend' && event.chat === event.sender ? reminders.session(event, slot) : undefined;
       const options = { webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
         outputFormat: 'plain', signal, takeModelCall: budget.generation,
         onSearch: model && review ? items => { excerpts = items; } : undefined,
         onSources: (links, label) => { sources = links; sourceLabel = label; } };
-      try { reply = action?.reply ?? await answer(question, current, history, undefined, options); }
+      try { reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, options); }
       catch (error) {
         if (error instanceof KnowledgeUnavailable) return deliver(send, error.message);
         if (model && review) return deliverFallback(send, authorized, 'service', signal.aborted);
         throw error;
       }
       let pendingReminder = session?.pending;
+      if (followUp?.proposal) reminderContext = { proposal: followUp.proposal };
       if (model && review) {
         const approved = await auditReply(review, { question, history, draft: reply, rules: replyRules(current.reply),
           preference: action?.op, sources, sourceLabel, excerpts, complete }, signal);
         if (!approved?.text) {
           if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
+          if (previous && approved?.fallback === 'service') reminders.restoreContext.run(window, slot, previous.context);
           return deliverFallback(send, authorized, approved?.fallback ?? 'service');
         }
         reply = knowledge && approved.rewritten ? '这次回答未通过审核，请换个方式提问。' : approved.text;
         if (approved.rewritten) {
+          reminderContext = undefined;
+          if (followUp?.proposal) reply = '本次改期确认未通过审核，请重新说明要改的提醒和时间。';
           pendingPreference = undefined;
           if (pendingReminder) {
             record('reminder', 'audit_cancelled', { code: session.code });
@@ -173,6 +197,7 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
         const committed = await commitActions(authorized, pendingPreference, pendingReminder ? session : undefined, signal);
         if (committed.blocked) return;
         reply = committed.text ?? reply;
+        if (committed.code) reminderContext = { code: committed.code };
       }
     } catch (error) {
       if (error instanceof TraceCleanupUnavailable) {
@@ -182,11 +207,11 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       }
       if (model && review && (signal.aborted || error.name === 'TimeoutError')) return deliverFallback(send, authorized, 'service', signal.aborted);
       release.run(key);
+      if (previous) reminders.restoreContext.run(window, slot, previous.context);
       throw error;
     }
-    // An interrupted send may already have reached the recipient. Keep the claim.
-    const accepted = await deliver(send, reply);
-    if (model && !action && accepted !== false) memory.remember(window, question, reply, event.sender, selected);
+    const turn = model && !action ? { question, sender: event.sender, selected } : undefined;
+    await finish(send, reply, window, reminderContext, turn);
   }
 
   return async (event, send, authorized) => {

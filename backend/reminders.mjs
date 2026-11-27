@@ -43,6 +43,13 @@ export class ReminderService {
         text TEXT NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', version INTEGER NOT NULL DEFAULT 1
       );
       CREATE INDEX IF NOT EXISTS private_reminder_due ON private_reminders(state,due);`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS reminder_follow_up (
+      window TEXT NOT NULL, slot TEXT NOT NULL, context TEXT NOT NULL, PRIMARY KEY(window, slot)
+    )`);
+    this.takeContext = this.db.prepare('DELETE FROM reminder_follow_up WHERE window=? AND slot=? RETURNING context');
+    this.saveContext = this.db.prepare('INSERT OR REPLACE INTO reminder_follow_up(window,slot,context) VALUES (?,?,?)');
+    this.restoreContext = this.db.prepare('INSERT OR IGNORE INTO reminder_follow_up(window,slot,context) VALUES (?,?,?)');
+    this.clearContext = this.db.prepare('DELETE FROM reminder_follow_up WHERE window=?');
   }
 
   session(event, slot = '') {
@@ -50,9 +57,11 @@ export class ReminderService {
     const owner = [slot, event.platform, event.account, event.chat];
     let save;
     let code;
+    let operation;
     return {
       get code() { return code; },
       get pending() { return Boolean(save); },
+      now: this.now,
       run: (name, args) => {
         if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人私聊。');
         try {
@@ -64,6 +73,7 @@ export class ReminderService {
           const plan = this.plan(owner, name, args);
           save = plan.save;
           code = plan.row.code;
+          operation = name;
           return toolSuccess(name, { pending: true, reminder: summary(plan.row) });
         } catch (error) {
           if (error instanceof ToolError) return toolFailure(name, error.code, error.message);
@@ -71,8 +81,10 @@ export class ReminderService {
         }
       },
       commit() {
-        if (save) save();
+        if (!save) return;
+        save();
         save = undefined;
+        return operation === 'cancel_reminder' ? undefined : code;
       },
     };
   }

@@ -1501,3 +1501,13 @@ tests\test_console_slots.py .                                            [100%]
 - 证据：在 `D:\Robot\backend` 依次执行 `npm test`（110 通过）和 `..\.venv\Scripts\python.exe -m pytest`（6 通过），退出码均为 0。完整输出及尾部见 `tmp/langchain-agent-node.log`、`tmp/langchain-agent-backend.log`。验证包含模型和工具中间件的本地追踪、预设 LangSmith 开关、提醒审核写入和搜索兼容降级。
 - 影响及回滚：Node 后端新增锁定依赖。回滚时反向应用本轮源码、依赖和测试增量，保留此前未提交改动；根据回滚后的锁文件重装依赖。
 - 遗留：未连接真实上游或重启运行进程。审核分支和投递仍由 Node 业务代码编排；Python 独立 `/v1/ask` 未迁移，既有知识库方案工作流继续使用 Python LangGraph。
+
+### 2026-11-27 20:50 +08:00 · Reschedule a private reminder in conversation
+
+- Branch and baseline: `main`, `f361c62f194b84a4ea495b0210f76b5ef0f12a16`.
+- Result: clock-only follow-ups update the reminder identified by the preceding successful receipt. After an intervening topic, one candidate requires confirmation and multiple candidates require identification.
+- Decisions: reuse `ReminderService` and reply authorization, review, and commit. SQLite stores one typed-by-shape conversation reference per private window and robot slot. Clock-only edits keep the reminder date in Beijing time.
+- Files: `backend/reminder-follow-up.mjs`, `backend/reminders.mjs`, `backend/reply.mjs`, `backend/tests/assistant-tools.test.mjs`, `_bmad-output/implementation-artifacts/spec-reminder-follow-up.md`, `handoff.md`.
+- Evidence: from `D:\Robot\backend`, `npm test` passed 111 tests and `..\.venv\Scripts\python -m pytest` passed 6 tests. Both returned 0. Output tails are in `tmp/reminder-follow-up-node.log` and `tmp/reminder-follow-up-pytest.log`.
+- Impact and rollback: reverting the scoped implementation commit disables follow-ups. Older code ignores the additive SQLite context table. Existing reminders and delivery rules are preserved.
+- Remaining: live QQ and WeChat were not exercised. A crash after sending a receipt and before persisting its reference can cause the next short request to ask for confirmation.
