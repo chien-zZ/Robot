@@ -771,3 +771,733 @@ tests\test_console_slots.py .                                            [100%]
 - 目标与结果：发布已验收的 Robot 工作区改动。整理 backend/knowledge/pyproject.toml 末尾的多余空行。
 - 证据：以 git diff --cached --check 验证暂存区。此前各批的功能验收见上方记录。
 - 影响：末尾空行调整不改变配置解析。可独立恢复空行。无新增功能遗留。
+
+## 2026-11-24 · 按渠道交付模型回复格式
+
+- 时间：2026-11-24 10:08 +08:00。分支：main。基线：08e8c59，工作区起始干净。
+- 目标：微信与 QQ 显示清晰的纯文本，网页聊天渲染助手 Markdown。
+- 关键决策：服务端入口决定输出格式。复用回复生成、审核与发送流程，并在双端用 markdown-it 解析。
+- 结果：审核改写遵循渠道格式。微信、QQ 的模型正文转为纯文本后发送和记录。网页只解析助手消息并仅允许 HTTP(S) 链接。
+- 结果：订正知识库模型请求的系统消息字段，使知识库引用约束和渠道格式指令实际送达模型。
+- 设计：按 taste 与 Apple HIG 复用现有颜色、间距和焦点变量，保留语义标题与列表，代码和表格局部滚动并支持键盘访问。
+- 改动文件：backend/{package.json,package-lock.json,reply-format.mjs,reply.mjs,reply-review.mjs,web-chat.mjs}。
+- 改动文件：backend/tests/{console,knowledge-chat,reply-review,reply,wechat}.test.mjs，frontend/{package.json,package-lock.json,src/chat.css,src/chat.js,tests/chat.test.mjs}，handoff.md。
+- 证据：在 backend 执行 `..\.venv\Scripts\python -m pytest`，6 项通过，退出码 0，输出见 tmp/channel-format-backend-final.log。
+- 证据：在 backend 执行 `node --test tests/reply.test.mjs tests/reply-review.test.mjs tests/wechat.test.mjs tests/knowledge-chat.test.mjs`，32 项通过，退出码 0，输出见 tmp/channel-format-targeted.log。
+- 证据：在 frontend 顺序执行 `npm run build` 和 `npm test`，构建成功且 12 项通过，退出码 0，输出见 tmp/channel-format-frontend.log。
+- 影响：沿用现有模型配置、API 和存储。可按上述路径撤销本轮源码及依赖变更，重新安装锁定依赖并构建前端。
+- 遗留：验证使用本机模拟模型和通道服务及 JSDOM。真实账号显示效果与在线部署尚未验证，本轮未重启在线服务。
+
+
+## 2026-11-24 · 统一本地工具结果
+
+- 时间：2026-11-24 10:16 +08:00。分支：main。基线：08e8c59 与本轮开始时的已有工作区改动。
+- 目标：本地取时、算术与日期计算、网页读取、提醒工具采用同一结果结构。
+- 决策与结果：复用现有工具调度和回传路径。统一返回 tool、ok、data、error，失败带稳定错误码及提示；回传维持 function_call_output 的 JSON 字符串。
+- 影响：提醒列表与待审核变更从 data 读取，仍先审核后提交。联网搜索沿用模型服务响应契约。可独立撤销本轮变更。
+- 文件：backend/{tool-result,assistant-tools,calculator,reminders,url-reader,web-answer}.mjs，backend/tests/{assistant-tools,calculator,fleet-reminders,reminders,url-reader,web-answer}.test.mjs，handoff.md。
+- 证据：backend 执行 npm test，93 项通过，退出码 0，输出见 tmp/local-tools-node.log。
+- 证据：backend 执行 ..\.venv\Scripts\python -m pytest 和 ..\.venv\Scripts\python -m pytest -v，均 6 项通过，退出码 0，详细输出见 tmp/local-tools-pytest.log。
+- 遗留：真实模型服务的端到端行为未验证，模型侧使用模拟响应测试。本轮未部署或重启运行实例。
+
+## 2026-11-24 · 计算工具 JSON 数据
+
+- 时间：2026-11-24 10:33 +08:00。分支：main。基线：08e8c59 与本轮开始时的已有工作区改动。
+- 目标与结果：calculate 的 data 为 JSON 对象，含原始 expression、可安全转换时的数字 result，以及既有 rounded。
+- 决策：复用现有精确计算和工具序列化，转换会损失十进制精度时保留字符串。固定小数位尾零通过 formattedResult 提供。
+- 文件：backend/calculator.mjs、backend/tests/{calculator,assistant-tools}.test.mjs、handoff.md。
+- 证据：backend 执行 npm test，94 项通过，退出码 0，见 tmp/calculator-json-node.log。
+- 证据：backend 以 PYTEST_ADDOPTS=-v 执行 ..\.venv\Scripts\python -m pytest，6 项通过，退出码 0，见 tmp/calculator-json-pytest.log。
+- 影响与遗留：更新计算结果消费者要接受 number 或 string。本轮可独立撤销；模型回传通过模拟服务验证，未部署或验证真实模型端点。
+
+## 2026-11-24 · Agent 请求追踪与留存
+
+- 时间：2026-11-24 +08:00。分支：main。基线：08e8c59 及本轮开始时已有的本地改动。
+- 目标：从模型实际送模、工具申请与回传，追到回复审核、提醒提交和平台回执，并支持受限正文留存。
+- 第一阶段：复用 responder、Responses 工具循环、发送前审核及 QQ/微信发送适配器。独立 SQLite 按 trace_id、模型尝试和 call_id 关联事件。
+- 第二阶段：接入网页及 Python 知识库的现有入口、跨服务关联、CLI 检索、按范围采集，以及 TTL、容量和业务清理联动。
+- 决策：正文默认关闭。持有 RSA 私钥才能读取正文。会话清理和遗忘偏好按会话清除，知识文档移动、替换和删除按知识库追踪清除，事件保留。
+- 主链路文件：backend/{agent-trace,agent-trace-cli,console,console-store,reply,web-answer,reply-review,web-chat,knowledge-answer,qq,wechat,reminders}.mjs。
+- 知识库文件：backend/knowledge/{pyproject.toml,uv.lock}，backend/knowledge/src/myproject_kb/{agent_trace,api,chat,embedding,library_routes}.py。
+- 测试和运维文件：backend/tests/{agent-trace,console}.test.mjs，backend/knowledge/tests/test_chat.py，docs/{local-console,deploy-console}.md，handoff.md。
+- 验证：在 backend 执行 `npm test`，94 项通过，退出码 0，末尾输出见 tmp/agent-trace-node.log。
+- 验证：在 backend 执行 `..\.venv\Scripts\python -m pytest`，6 项通过，退出码 0，完整输出见 tmp/agent-trace-pytest-required.log。
+- 验证：在仓库根执行 `uv run --project backend/knowledge --locked pytest backend/knowledge/tests -v --basetemp tmp/agent-trace-knowledge-final`，163 项通过，退出码 0，末尾输出见 tmp/agent-trace-knowledge.log。
+- 影响及回滚：停用此轮追踪接入并撤销上述路径中本轮修改即可回滚，不涉及业务数据库迁移。单独的追踪数据库及常规备份排除项按其留存处理。
+- 遗留：验证使用模拟模型及平台服务，真实供应商响应字段和线上部署未验证。本轮未重启线上服务或修改部署设置。
+
+## 2026-11-24 · 管理台请求追踪
+
+- 时间与基线：2026-11-24 10:57 +08:00，`main` / `08e8c59` 及本轮开始时已有的工作区改动。
+- 目标与结果：从主导航和机器人详情查询请求。支持实例、平台、时间下限、编号、阶段、事件状态和工具筛选，按时间与编号分页，详情显示阶段时间线和已记录的回执状态。
+- 决策：复用现有管理员会话与 Agent SQLite，数据库连接只读，响应只返回白名单元数据。保留 CLI 正文诊断。沿用现有主题、筛选表格和独立详情，保留返回列表的筛选条件，区分加载、空结果、失败和无权。
+- 后端文件：`backend/{console-api,console,reply,trace-query}.mjs`、`backend/tests/trace-query.test.mjs`。
+- 前端文件：`frontend/index.html`、`frontend/src/{app.css,app.js,robots.js,traces.css,traces.js}`、`frontend/tests/console.test.mjs`。
+- 证据：在 `backend` 运行 `..\.venv\Scripts\python -m pytest` 和 `..\.venv\Scripts\python -m pytest -v`，均 6 项通过、退出码 0。定向 `node --test tests/trace-query.test.mjs tests/agent-trace.test.mjs`，2 项通过、退出码 0。
+- 证据：在 `frontend` 运行 `npm run build && npm test`，构建成功、13 项通过、退出码 0。Ego Chromium 使用隔离的本地样例验证登录、实例筛选、时间线、375px 宽的详情及返回列表。
+- 影响与回滚：无需数据库迁移。可按差异撤销本轮新增查询、路由及页面，再构建前端。`console.mjs`、`reply.mjs`、`handoff.md` 含本轮前已有改动，回滚时只撤销对应增量。
+- 遗留：线上与真实平台链路未验证。运行日志、总览、操作审计及后续业务模块待独立交付。
+
+## 2026-11-24 · 网页聊天独立端口
+
+- 时间与基线：2026-11-24 14:11 +08:00，`main` / `08e8c59` 及本轮开始时已有的工作区改动。
+- 目标与结果：本地网页聊天已从 16880 的子路径迁至 16882 的根路径，管理台继续使用 16880。聊天端口只接受聊天页面、静态资源和问答接口。
+- 决策：复用现有问答处理器、HTTP 响应与前端产物，保留 `ROBOT_WEB_CHAT=1` 启用方式。
+- 改动：`backend/console-api.mjs`、`backend/console.mjs`、`backend/tests/knowledge-chat.test.mjs`、`docs/local-console.md`、`handoff.md`。
+- 验证：在 `D:\Robot\backend` 执行 `..\.venv\Scripts\python -m pytest`、`..\.venv\Scripts\python -m pytest -v`，均 6 项通过，退出码 0。详细输出尾部：
+  ```text
+  configfile: pytest.ini
+  testpaths: tests
+  collecting ... collected 6 items
+
+  tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED          [ 16%]
+  tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+  tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+  tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+  tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+  tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+  ============================= 6 passed in 15.93s ==============================
+  ```
+- 运行证据：在根目录设置 `$env:ROBOT_WEB_CHAT = '1'` 并运行 `node backend/console.mjs`。本机 HTTP 检查确认 16882 根路径及三个静态资源返回 200，两端口原聊天页面路径返回 404，聊天端口管理接口返回 404。
+- 影响与回滚：仅本机回环监听，无数据库迁移。停止本轮启动的进程，撤销上述文件的本轮增量，再按原方式启动。
+- 遗留：真实模型和远端代理未验证。问答回归覆盖了本机 HTTP 测试上游。
+
+## 2026-11-24 · 调整管理台与网页聊天端口
+
+- 时间与基线：2026-11-24 14:18 +08:00，`main` / `08e8c59` 及本轮开始时已有的工作区改动。
+- 目标与结果：管理台默认端口改为 8080，网页聊天默认端口改为 9090，聊天页面继续从根路径打开。本机配置已更新，服务已重启。
+- 决策：新安装采用新默认值，已有安装按各自保存的端口配置启动。远程 SSH 转发示例继续使用本地 16881。
+- 改动：`scripts/setup_console.py`、`backend/console.mjs`、`docs/local-console.md`、`docs/deploy-console.md`、`handoff.md`，以及本地忽略文件 `.qq-console/settings.json` 的两个端口字段。
+- 验证：在 `D:\Robot\backend` 运行 `..\.venv\Scripts\python -m pytest`，退出码 0。输出尾部：
+  ```text
+  ============================= test session starts =============================
+  platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0
+  rootdir: D:\Robot\backend
+  configfile: pytest.ini
+  testpaths: tests
+  collected 6 items
+
+  tests\test_backend.py .....                                              [ 83%]
+  tests\test_console_slots.py .                                            [100%]
+
+  ============================= 6 passed in 15.19s ==============================
+  ```
+- 运行证据：从仓库根目录设置 `$env:ROBOT_WEB_CHAT = '1'` 并运行 `node backend/console.mjs`。本机 HTTP 检查确认两个新入口均返回 200，聊天的旧路径返回 404，16880 和 16882 连接被拒绝。
+- 影响与回滚：管理台会话需重新登录。回滚时撤销本轮源码与文档增量，将本地 `port` 恢复为 16880，移除本轮加入的 `webChatPort` 后重启。
+- 遗留：真实模型问答和远端部署未验证。
+
+## 2026-11-24 · 管理台与网页聊天健康检查
+
+- 时间与基线：2026-11-24 14:22 +08:00，`main` / `08e8c59` 及本轮开始时已有的工作区改动。
+- 目标与结果：管理台 8080 和网页聊天 9090 已提供 `/healthz`。本机服务已重启，两个探测返回 200。
+- 决策：复用两端口已有的 HTTP 处理器和知识库同名存活接口的响应形状。部署脚本等待管理台健康检查成功后检查首页，并保留现有容器检查。
+- 改动：`backend/console-api.mjs`、`scripts/prepare_console.sh`、`backend/tests/knowledge-chat.test.mjs`、`backend/tests/start_console.sh`、`docs/local-console.md`、`docs/deploy-console.md`、`handoff.md`。
+- 验证：在 `D:\Robot\backend` 运行 `..\.venv\Scripts\python -m pytest` 和 `..\.venv\Scripts\python -m pytest -v`，均 6 项通过，退出码 0。详细输出尾部：
+  ```text
+  configfile: pytest.ini
+  testpaths: tests
+  collecting ... collected 6 items
+
+  tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED          [ 16%]
+  tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+  tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+  tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+  tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+  tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+  ============================= 6 passed in 15.19s ==============================
+  ```
+- 部署验证：`wsl.exe -d Ubuntu-22.04 --cd /mnt/d/Robot bash backend/tests/start_console.sh` 退出码 0，隔离夹具断言先探测 `8080/healthz` 和 `8080/`，并覆盖重复启动与模拟迁移失败后恢复。
+- 影响及回滚：管理台和聊天探测复用各自监听端口。撤销本轮修改并重启即可回滚。重启后的管理员会话需重新登录。
+- 遗留：该探测验证 HTTP 存活，数据库、模型、微信及 QQ 状态不在探测范围。真实 Linux 服务器部署未执行，验证限于 Linux 隔离夹具和本机 HTTP 服务。
+
+### 联网问答取证、审核与有限纠正
+
+- 时间与基线：2026-11-24 14:19 +08:00，`main` / `08e8c59`，保留本轮开始时已有的工作区改动。
+- 目标与结果：QQ、微信联网初答的摘录进入首次审核、纠正和复审。最终引用绑定新稿，终止时仅发一次固定回复。
+- 决策：复用 Responses 搜索及现有审核入口。兼容 results 和注释摘录，最多一次纠正、两次审核、一次业务补查。现有 150 秒改为单条消息共享时限。
+- 改动：`backend/search-review.mjs`、`backend/reply.mjs`、`backend/reply-review.mjs`、`backend/web-answer.mjs`、对应的 web-answer、reply-review、assistant-tools、agent-trace 测试、`docs/local-console.md` 和本记录。
+- 验证：在 `D:\Robot\backend` 运行 `..\.venv\Scripts\python -m pytest -v`，退出码 0。输出尾部如下。
+  ```text
+  configfile: pytest.ini
+  testpaths: tests
+  collecting ... collected 6 items
+
+  tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED [ 16%]
+  tests/test_backend.py::test_chinese_memory_benchmark PASSED [ 33%]
+  tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+  tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+  tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+  tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+
+  ============================= 6 passed in 15.12s ==============================
+  ```
+- 真实回放：根目录通过 `node --env-file=.env --input-type=module - db` 运行内联脚本，退出 0。真实 Nemotron 搜索，注入错误首稿，真实审核判为 CONTRADICTED，以原证据纠正并通过复审。四次模型请求、零补查，内存回调收到一条带来源的 BLG 赛果。
+- 遗留：`gpt-6.1-sol` 实时回放未产生成功搜索，results 摘录路径由本地回归覆盖。未重启服务或向真实会话发送。
+- 影响与回滚：仅需撤销上述文件的本轮增量，保留原有改动。无库表或环境配置变更。
+
+### 搜索续轮与诊断正文清理
+
+- 时间、基线与结果：2026-11-24 14:48 +08:00，`main` / `08e8c59`。搜索续轮复用成功降级的请求体。会话和偏好先清理正文，再修改业务状态。知识文档变更同事务记录待清理任务，后台继续重试。保留已有改动。
+- 决策：复用 Responses 降级、会话串行、SQLite 撤销标记和 Alembic 演进。知识库返回 `X-KB-Trace-Cleanup` 状态，重试沿用首次尝试固定的截止点。
+- 改动：`backend/{web-answer,agent-trace,reply}.mjs`、相关 Node 测试、知识库 `{agent_trace,api,db,documents,library_routes}.py`、`0006_trace_cleanup.py`、`test_chat.py`、`docs/local-console.md`、本记录。
+- 验证：以下三项退出码均为 0，输出尾部各 10 行（省略空行）。
+  - `D:\Robot\backend> ..\.venv\Scripts\python -m pytest -v`
+    > configfile: pytest.ini
+    > testpaths: tests
+    > collecting ... collected 6 items
+    > tests/test_backend.py::test_chat_adapters_and_reply_rules PASSED         [ 16%]
+    > tests/test_backend.py::test_chinese_memory_benchmark PASSED              [ 33%]
+    > tests/test_backend.py::test_restart_does_not_repeat_successful_reply PASSED [ 50%]
+    > tests/test_backend.py::test_window_memory_survives_process_restart PASSED [ 66%]
+    > tests/test_backend.py::test_archived_evidence_survives_process_restart PASSED [ 83%]
+    > tests/test_console_slots.py::test_remove_middle_then_all_and_allocate_new_slot PASSED [100%]
+    > ============================= 6 passed in 15.49s ==============================
+  - `D:\Robot\backend> npm test`
+    > 微信已连接
+    > ✔ Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱 (523.9672ms)
+    > ℹ tests 103
+    > ℹ suites 0
+    > ℹ pass 103
+    > ℹ fail 0
+    > ℹ cancelled 0
+    > ℹ skipped 0
+    > ℹ todo 0
+    > ℹ duration_ms 14433.5883
+  - `D:\Robot\backend\knowledge> .\.venv\Scripts\python -m pytest --basetemp D:/Robot/tmp/trace-cleanup-tests`
+    > tests\test_markdown.py ....                                              [ 27%]
+    > tests\test_model_settings.py .....                                       [ 30%]
+    > tests\test_policy_answers.py ..........                                  [ 36%]
+    > tests\test_policy_receipts.py ...........                                 [ 43%]
+    > tests\test_review_reference.py .....................................     [ 65%]
+    > tests\test_scope_evaluation.py .......                                   [ 70%]
+    > tests\test_service.py ........................                           [ 84%]
+    > tests\test_storage.py ....................                               [ 96%]
+    > tests\test_workflow.py .....                                             [100%]
+    > ============================ 164 passed in 16.70s =============================
+- 影响、回滚、遗留：网关使用替身响应，真实 SQLite 覆盖写锁、重启和迟到写入。未部署或迁移目标库。部署前备份并将目标库迁移至 `kb_0006`。升级前可撤销本轮增量，升级后旧程序需用升级前备份，切换前核对升级后的写入和待清理任务。
+
+## 2026-11-24 · 回声前端重新设计
+
+- 时间、分支、基线：2026-11-24 16:02 +08:00，`main` / `08e8c59`，保留开工前已有的工作区改动。
+- 目标和结果：重做机器人管理台、登录、回复名单、模型设置、请求追踪和网页聊天的视觉体系。以暖中性色和森林绿建立统一的浅色、深色主题。
+- 设计：taste 应用单一视觉焦点、功能性色彩和克制的容器。Apple HIG Web 应用清楚的导航、可识别的选中态、键盘焦点、窄屏回流。机器人按账号列表与当前详情组织，授权操作靠近连接状态。网页聊天把输入、模式和发送放在一处。
+- 〔已否决〕将 Apple 外观当成 Web 改版目标。系统蓝、渐变侧栏及多层卡片强调会让工作台的账号与状态失去焦点。重做页面时从用户任务确定层级，再用 HIG 检查交互、反馈和可访问性。
+- 复用：沿用 API、路由、请求追踪交互、联系人控件和确认框契约，替换共享主题和布局。
+- 改动：`frontend/{index.html,chat.html}`、`frontend/src/{app.css,app.js,robots.js,chat.css,confirmation.css}`、`handoff.md`。
+- 构建及测试：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。末十行见下，完整输出在 `tmp/echo-redesign/build-test.log`。
+  > ✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ duration_ms 1127.1867
+- 浏览器：在根目录以 `node tmp/echo-redesign/preview-final.mjs` 启动隔离夹具，再执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-redesign/qa-final.mjs')"`。浏览器脚本退出码 0，截图与输出在 `tmp/echo-redesign/`。
+  > 1366px robot workspace fits viewport
+  > Keyboard account switch updated detail
+  > Reply directory fits viewport
+  > Model settings fits viewport
+  > Trace details displayed the delivery timeline
+  > 375px trace detail fits viewport
+  > 375px robot workspace fits viewport
+  > Dark theme applied
+  > 1366px web chat fits viewport
+  > 375px web chat fits viewport
+  > Web chat rendered sample Markdown and source
+- 影响及回滚：撤销上述文件中的本轮视觉和布局增量后重新构建，保留已有追踪入口与 Markdown 改动。无接口、数据或配置迁移。
+- 遗留：浏览器使用模拟账号和问答结果。真实账号与线上部署状态未验证，未重启现有服务。
+
+## 2026-11-24 · 回声悬浮导航和聊天输入区
+
+- 时间、分支和基线：2026-11-24 16:09 +08:00，`main` / `08e8c59`，保留本轮开始前已有的前端重设计与其他改动。
+- 目标和结果：根据用户明确提出的 Liquid Glass 偏好，调整机器人首页和网页聊天。顶部导航在列表滚动时悬浮，聊天记录在定高工作区内从输入面板下方滚过。
+- 设计：taste 应用单一焦点、色彩区分和一致的材质变量。Apple HIG Web 按功能层使用玻璃，内容保留实底，支持键盘、强制颜色和减少透明度。参考 Ant Design 的稳定信息密度与选中反馈，沿用原账号与业务组件。
+- 决策：复用现有顶部导航、消息列表和表单，使用共享玻璃样式，窄高视口使输入区回到普通页面流。账号切换后聚焦当前详情标题。
+- 改动：`frontend/{index.html,chat.html}`、`frontend/src/{app.css,app.js,robots.js,chat.css,chat.js}`、`handoff.md`。
+- 构建及测试：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建输出 `管理后台已构建：dist`，测试输出末十行如下。
+  > ✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ duration_ms 1089.8143
+- 浏览器：根目录执行 `node tmp/echo-glass/preview.mjs` 启动隔离夹具，再执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-glass/qa.mjs')"`，浏览器脚本退出码 0。截图及日志位于 `tmp/echo-glass/`。
+  > Space 3
+  > Desktop workspace fits viewport
+  > 375px workspace fits viewport
+  > Keyboard account change focused the selected detail
+  > Glass navigation remained visible during scrolling
+  > Reduced transparency used the solid navigation surface
+  > Conversation scrolled beneath the fixed-position composer within the chat layout
+  > 375px chat fits viewport
+  > Dark chat retained an opaque accessibility fallback
+  > Short viewport switched to a normal document flow
+- 影响与回滚：撤销本轮界面增量并重建前端即可回到上一版，保留已有业务逻辑及追踪代码。无迁移、配置或部署变动。
+- 遗留：浏览器验证使用隔离样例、Chromium 和设备模拟。未进行真实设备、真实账号或线上验收。
+
+## 2026-11-24 · 回声前端设计技能与界面基线
+
+- 时间：2026-11-24 16:20 +08:00。分支：`main`。基线：`08e8c59`，保留本轮前已有的工作区改动。
+- 目标：将组件高度、按钮圆角和嵌套同心圆角写成项目技能，在 AGENTS.md §7 强制，并应用到当前界面。
+- 关键决策：用有界滚动区复用现有列表和请求功能。所有按钮统一 12px。对应嵌套边按外半径减实际内缩推导内半径，计入内边距和边框。
+- 结果：账号标题和添加操作在滚动区外，回复名单、追踪表格和时间线采用局部滚动。统一通用按钮、导航和账号选中项圆角，调整玻璃导航和聊天输入区的同心关系。项目基线优先，taste 与 Apple HIG 继续用于状态、层级和焦点审阅。
+- 改动文件：`AGENTS.md`、`.agents/skills/echo-frontend-design/SKILL.md`、`frontend/src/{app.css,chat.css,confirmation.css,directory.js,robots.js,traces.css,traces.js,ui.js}`、本记录。
+- 证据：根目录执行 `python -X utf8 C:/Users/chienzZ/.codex/skills/.system/skill-creator/scripts/quick_validate.py .agents/skills/echo-frontend-design`，退出码 0，完整输出 `Skill is valid!`。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建输出 `管理后台已构建：dist`，测试末十行如下。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1100.7535
+- 证据：根目录启动 `node tmp/echo-design-baseline/preview.mjs` 后，在已登录的隔离 Ego 测试空间执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-design-baseline/qa-verified.mjs')"`，退出码 0。完整末十行如下。
+  > Space 4
+  > 10 → 80 accounts: panel 582px, document 900px; both unchanged
+  > All visible desktop button and navigation variants use a 12px radius
+  > Account card and navigation radii match their border and inset
+  > Keyboard reached and selected the final account; document stayed in place while scrolling
+  > 375px layout fits and uses the same button radius
+  > Directory record area scrolls independently of its heading
+  > Trace results are bounded and their column headings remain sticky
+  > Long trace timelines scroll inside the detail panel
+  > Chat input and glass composer have concentric radii; send matches shared button radius
+- 影响：仅涉及项目设计规则和前端。撤销本轮文件增量并重建可回滚，已有追踪实现和工作区改动保留。
+- 遗留：浏览器证据来自隔离样例与窄屏模拟。未部署或在真实触摸设备上验收。截图与日志位于 `tmp/echo-design-baseline/`。
+
+## 2026-11-24 · 更名前端设计技能
+
+- 时间：2026-11-24 16:24 +08:00。分支：`main`。基线：`08e8c59` 和本轮前的工作区状态。
+- 目标：按用户要求将项目技能改名为「终于前端」，同步英文调用名。
+- 关键决策：英文调用名采用 `finally-frontend`，展示名写入技能界面元数据。
+- 结果：技能目录、技能名称和 AGENTS.md 路径已同步，保留原设计规则。
+- 改动文件：`AGENTS.md`、技能的 `SKILL.md` 和 `agents/openai.yaml`、本记录。
+- 证据：根目录执行 `python -X utf8 C:/Users/chienzZ/.codex/skills/.system/skill-creator/scripts/quick_validate.py .agents/skills/finally-frontend`，退出码 0，完整输出 `Skill is valid!`。
+- 证据：根目录执行 `python -X utf8 scripts/check_agents.py`，退出码 0，完整输出如下。
+  > AGENTS.md self-check
+  > - lines: 99/120
+  > - bytes: 9248/12288
+  > - rules: 28/40
+  > - S+T share: 19/28 = 67.9% (min 60%)
+  > - A+R share: 9/28 = 32.1% (max 40%)
+  > - appendix A: 14/14 filled
+  > - baseline: 0 files within limits
+  > - handoff: 38 record(s), latest complete
+  > - taste skill: found
+  > - result: PASS
+- 影响：后续用 `$finally-frontend` 调用。可通过反向更名和恢复引用回滚。
+- 遗留：无界面改动。
+- 校验输出订正：AGENTS.md 实际大小为 9246/12288 字节。
+
+## 2026-11-24 · Finally Frontend 英文化与结构调整
+
+- 时间：2026-11-24 16:26 +08:00。分支：`main`。基线：`08e8c59` 及本轮前的技能版本。
+- 目标：参考 taste 的组织方式，用英文撰写 Finally Frontend 技能。
+- 关键决策：按核心规则、设计原则、反例和交付清单组织。中文展示名和英文调用名沿用用户指定名称。
+- 结果：保留长内容局部滚动、按钮统一圆角和嵌套同心圆角三个约束，补充可复算的几何示例。
+- 改动文件：`.agents/skills/finally-frontend/SKILL.md`、本记录。
+- 证据：根目录执行 `python -X utf8 C:/Users/chienzZ/.codex/skills/.system/skill-creator/scripts/quick_validate.py .agents/skills/finally-frontend`，退出码 0，完整输出 `Skill is valid!`。
+- 证据：根目录执行 `python -X utf8 scripts/check_agents.py`，退出码 0，完整输出如下。
+  > AGENTS.md self-check
+  > - lines: 99/120
+  > - bytes: 9246/12288
+  > - rules: 28/40
+  > - S+T share: 19/28 = 67.9% (min 60%)
+  > - A+R share: 9/28 = 32.1% (max 40%)
+  > - appendix A: 14/14 filled
+  > - baseline: 0 files within limits
+  > - handoff: 39 record(s), latest complete
+  > - taste skill: found
+  > - result: PASS
+- 影响：后续按英文技能文档执行。恢复上一版技能正文可回滚。
+- 遗留：本轮只改技能文档，未运行前端构建或测试。
+
+## 2026-11-24 · 区分首次启动和日常启动
+
+- 时间：2026-11-24 16:34 +08:00。分支：`main`。基线：`08e8c59` 及本轮前的未提交改动。
+- 目标：明确本地管理台和 Linux 服务器各阶段的启动命令。
+- 关键决策：复用现有启动脚本与文档。Windows 单列数据库初始化、日常运行及可选知识库，Linux 单列首次部署、systemd 启停与版本更新。
+- 结果：README 可直达对应章节，文档注明数据库就绪检查、口令位置和停止方式。
+- 改动文件：`README.md`、`docs/local-console.md`、`docs/deploy-console.md`、本记录。
+- 证据：根目录执行 `git diff --check -- README.md docs/local-console.md docs/deploy-console.md handoff.md`，退出码 0。另用 PowerShell 解析本地围栏命令、用 Git Bash 的 `bash -n` 解析部署围栏命令，并核对 README 的五个文档锚点和两节日常启动的命令范围，退出码 0。输出尾部如下。
+  > Script parsed: start.sh
+  > Script parsed: scripts/prepare_console.sh
+  > README link resolves: 首次启动
+  > README link resolves: 后续启动
+  > README link resolves: 2-首次部署与后续启动
+  > README link resolves: 后续启动与停止
+  > README link resolves: 6-更新与备份
+  > Virtualenv setup command path matches
+  > Daily startup scope checked: ### 后续启动
+  > Daily startup scope checked: ### 后续启动与停止
+  > git diff --check passed
+- 影响：只更新文档。反向应用本轮文档差异可回滚，并保留此前未提交改动。
+- 遗留：未验证实际启动。文档检查未执行安装、迁移或服务启停，真实环境仍受工具版本、端口及数据库状态影响。
+
+## 2026-11-24 · Finally Frontend 拆为独立项目
+
+- 时间：2026-11-24 16:42 +08:00。分支：`main`。基线：`08e8c59` 与本轮前的工作区状态。
+- 目标：将「终于前端」迁移到独立项目 `D:\finally-frontend`。
+- 关键决策：迁移技能目录及显示元数据，Robot 通过 AGENTS.md 中的相对路径引用唯一技能源。技能文档移除对 Robot 的专属表述。
+- 结果：独立项目包含说明文件和可发现的 `.agents/skills/finally-frontend/`。三项设计约束与调用名保留。
+- 改动文件：`D:\finally-frontend\README.md`、独立项目中的 `SKILL.md` 与 `agents/openai.yaml`、Robot 的 `AGENTS.md`、本记录。
+- 证据：在 Robot 根目录执行 `python -X utf8 C:/Users/chienzZ/.codex/skills/.system/skill-creator/scripts/quick_validate.py D:/finally-frontend/.agents/skills/finally-frontend`，退出码 0，完整输出 `Skill is valid!`。已解析 B4 引用并确认旧技能文件不存在。
+- 证据：在 Robot 根目录执行 `python -X utf8 scripts/check_agents.py`，退出码 0，完整输出见 `tmp/finally-frontend-extraction.log`。
+- 影响：Robot 与独立项目需位于同一父目录。可将技能目录移回 Robot 并恢复 AGENTS.md 引用来回滚。
+- 遗留：未变更前端代码，未运行前端构建或浏览器测试。
+
+## 2026-11-24 · 前端权威设计基线与交付验收
+
+- 时间：2026-11-24 17:00 +08:00。分支：`main`。基线：`08e8c59` 与本轮前的工作区状态。
+- 目标：明确 taste 和「终于前端」在设计阶段及交付阶段的约束地位。
+- 关键决策：业务契约与用户明确要求优先。两套设计基线冲突时以「终于前端」为准，Apple HIG 用于补充 Web 设计判断。
+- 结果：§7.1 明定权威基线与优先级。§7.2 要求设计前列验收方式，交付前逐项记录规则来源、检查条件和结果证据。
+- 改动文件：`AGENTS.md`、本记录。
+- 证据：在 Robot 根目录执行 `python -X utf8 scripts/check_agents.py`，退出码 0，完整输出见 `tmp/frontend-design-authority-check.log`。
+- 影响：后续 UI 交付新增规则逐项验收要求。反向应用本轮文档差异可回滚。
+- 遗留：本轮仅改规则文档，下次 UI 变更执行新的设计验收。
+
+## 2026-11-24 · 回声工作台与聊天重新设计
+
+- 时间：2026-11-24 17:07 +08:00。分支：`main`。基线：`08e8c59` 与开工前已有的工作区改动。
+- 目标：按 finally-frontend、taste 和 Apple HIG Web 重新设计管理台与网页聊天，并依据 AGENTS.md §7 逐项验收。
+- 关键决策：沿用现有导航、账号组件、滚动区、表单、请求和状态逻辑。桌面使用左侧玻璃导航、中央实例与右侧账号列表；窄屏使用顶部导航和单列。聊天使用独立消息滚动区与玻璃输入区。
+- 结果：账号行固定平台、名称、状态与账号字段槽位；长名称在详情可读。当前实例和授权操作相邻，按钮共用 12px，嵌套圆角按实际内缩计算。
+- 改动文件：`frontend/{index.html,chat.html}`、`frontend/src/{app.css,chat.css,robots.js}`、本记录。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建成功，末十行如下。完整日志 `tmp/echo-workspace-redesign/build-test.log`。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1004.168
+- 证据：根目录以 `node tmp/echo-workspace-redesign/preview.mjs` 启动隔离夹具，再执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-workspace-redesign/qa.mjs')"`。浏览器退出码 0。以下完整输出按规则和检查条件记录，截图与日志位于 `tmp/echo-workspace-redesign/`。
+  > Space 5
+  > Finally Frontend / scrolling: 10 → 80 records; panel 560px, document 900px
+  > Finally Frontend / consistency: 80 rows, fixed typography and slots; QQ, WeChat, long name, missing ID, mixed states
+  > Finally Frontend + taste / corners: one button radius and three calculated concentric pairs
+  > taste / tablet: 768px layout fits and repeated rows remain aligned
+  > taste + HIG / 375px: no page overflow, dark and light surfaces, solid reduced transparency fallback
+  > Finally Frontend + HIG / keyboard: list header stayed visible, last item selected and detail focused
+  > taste / navigation: directory, model, traces, and trace details remained reachable
+  > AGENTS §4.4 / robots: loading, empty, error, retry and forbidden states
+  > Finally Frontend + HIG / chat: bounded message feed, source links, concentric glass composer, desktop and narrow
+- 影响：仅前端布局、展示和样式变更。撤销本轮源码增量后重建可回滚，保留开工前业务修改。
+- 遗留：只在 Chromium 中以隔离样例验证。未部署、重启现有服务或进行真实账号和触摸设备验收。
+
+## 2026-11-24 聊天记录弹窗放大
+
+- 时间：2026-11-24 17:21 +08:00。分支：`main`。基线：`08e8c59` 与开工前已有的工作区改动。
+- 目标与结果：放大管理台「聊天记录」弹窗。在 1440×900 的相同 24 轮样例中，消息区由 558px 增至约 785px，同屏完整问答由 2 轮增至 4 轮。
+- 关键决策：复用好友和群聊共用的弹窗。宽度上限为 64rem，纵向保留上下各 1rem，适当放宽长消息气泡。标题和关闭按钮置于独立滚动区之外。
+- 改动文件：`frontend/src/history.css`、本记录。夹具、截图和验证日志见 `tmp/chat-history-size/`。
+- 浏览器证据：根目录以 `node tmp/chat-history-size/fixture.mjs` 启动隔离夹具，再执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/chat-history-size/qa.mjs')"`，退出码 0。
+  > Desktop comparison: feed 558px → 785.34375px, complete rounds 2 → 4
+  > 1440×900: dialog 1024×868, 4 complete rounds, keyboard scroll, fixed header, consistent message styles and concentric corners
+  > 768×700: dialog 736×668, 3 complete rounds, keyboard scroll, fixed header, consistent message styles and concentric corners
+  > 375×667: dialog 343×635, 2 complete rounds, keyboard scroll, fixed header, consistent message styles and concentric corners
+  > few: loading status visible
+  > few: state or retry result visible, dialog stays inside viewport
+  > empty: loading status visible
+  > empty: state or retry result visible, dialog stays inside viewport
+  > error: loading status visible
+  > error: state or retry result visible, dialog stays inside viewport
+  > denied: loading status visible
+  > denied: state or retry result visible, dialog stays inside viewport
+- Finally Frontend / 弹窗和消息区 / 2 与 24 轮、三个视口、Home/End / 内容独立滚动，标题固定，关闭按钮保持可见。
+- Finally Frontend 和 taste / 弹窗与关闭按钮、消息气泡 / 共享按钮圆角与 17px 内缩、长短消息字号和内边距 / 三个视口测量一致。
+- taste、Apple HIG 和 AGENTS §4.4 / 弹窗 / 窄屏无横向溢出，检查焦点、Esc、加载、空、错误、重试和无权 / 浏览器样例与状态断言通过。
+- 构建与测试：在 `D:\Robot\frontend` 运行 `npm run build && npm test`，退出码 0。末十行如下。
+  > ✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权 (61.6672ms)
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (14.8948ms)
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (16.0588ms)
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 954.1009
+- 影响与回滚：前端展示。撤销本轮样式增量后重建即可恢复。
+- 遗留：以 Chromium 和模拟数据验收，未在已部署环境或实机触屏上复核。
+
+## 2026-11-24 · taste 设计依据与区域、按钮布局约束
+
+- 时间：2026-11-24 17:26 +08:00。分支：`main`。基线：`08e8c59` 及本轮前的工作区状态。
+- 目标：所有前端设计决策可追溯到 taste，明确页面区域职责和组件按钮分组。
+- 关键决策：要求实现前记录 taste 章节与决策依据。标题栏、导航、工具栏和内容区按主任务划分。按钮按作用范围与主次组织。
+- 结果：§7.1 增加 taste 依据，§7.2 增加浏览器布局和按钮检查，§7.3 明确布局决策顺序与验收对象。
+- 改动文件：`AGENTS.md`、本记录。
+- 证据：在 Robot 根目录执行 `python -X utf8 scripts/check_agents.py`，退出码 0，完整输出见 `tmp/taste-layout-governance-check.log`。
+- 影响：后续 UI 改动按新规则设计及验收。反向应用本轮文档差异可回滚。
+- 遗留：本轮只更新设计约束，未调整页面和组件。
+
+## 2026-11-24 · 前端区域与操作分组重构
+
+- 时间：2026-11-24 17:34 +08:00。分支：`main`。基线：`08e8c59` 和本轮前的工作区状态。
+- 目标：按 AGENTS.md §7 把管理台和聊天的导航、页面命令、列表工具、对象操作和表单提交分区。
+- 关键决策：按 taste Navigation 将退出归全局、切换和刷新归页面。按 Visual Hierarchy、Spacing Rhythm 把机器人主操作放在连接状态旁，搜索和筛选归列表。按 Buttons、Fighting CTAs 区分主次和破坏性操作，表单确认在独立底部。按 Responsive Awareness 保持窄屏阅读顺序。
+- 结果：复用既有控件、请求、对话框和滚动区。清理和删除有独立的视觉权重，聊天模式与发送分别定位。finally-frontend 的局部滚动、统一圆角与重复行几何继续适用。
+- 改动文件：`frontend/{index.html,chat.html}`、`frontend/src/{app.css,app.js,chat.css,directory.js,model.js,robots.js,traces.css,traces.js}`、`handoff.md`。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建成功，测试末十行如下，完整输出见 `tmp/echo-action-layout/build-test.log`。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1289.4757
+- 证据：根目录运行 `node tmp/echo-action-layout/preview.mjs`，在已登录的隔离浏览器空间执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-action-layout/qa-final.mjs')"`，退出码 0。浏览器末十行如下，截图和日志位于 `tmp/echo-action-layout/`。
+  > Space 7
+  > Finally Frontend / robot list: 10 → 80 rows, panel and document heights unchanged
+  > Desktop: global session and page commands are in separate regions.
+  > taste Navigation + Buttons / robots: global, page, list, and object controls separated; keyboard and safe dialog focus passed
+  > taste Responsive Awareness / 375px: navigation, heading, detail, list stack in reading order; one button radius
+  > Narrow directory: reply switch occupies its own line and secondary and destructive controls have stable positions.
+  > taste Spacing Rhythm + Finally Frontend / directory: filter toolbar outside bounded list, row groups and heights consistent
+  > taste Buttons + Visual Hierarchy / model and traces: secondary before primary, filter actions in separate full-width footer
+  > AGENTS §4.4: loading, empty, error, retry and forbidden preserve the correct page controls.
+  > taste Buttons + HIG / chat: mode stays grouped at 375px, send stays in its own column, focus returns to question
+- 影响：前端结构与样式调整。回退本轮增量并重建即可恢复，保留此前工作区改动。无接口、数据或部署变更。
+- 遗留：在 Chromium 以模拟数据覆盖 1366px 和 375px。尚未做真实账号、触摸设备或线上验收。
+
+## 2026-11-24 · 诊断正文默认留存
+
+- 时间：2026-11-24 17:35 +08:00。分支：`main`。基线：`08e8c59` 及本轮开始时的工作区。
+- 目标：移除诊断公钥、私钥和临时采集窗口要求。
+- 关键决策：复用追踪事件及正文表和现有脱敏、容量、过期、撤销机制。新正文存脱敏 JSON，正文查询留在本地 CLI。旧密文无需迁移，正常过期，CLI 标记为 `unreadable`。
+- 结果：Node 机器人和知识库问答默认保存诊断正文。`show TRACE_ID` 展示正文，`list` 返回事件字段。
+- 改动文件：`backend/agent-trace.mjs`、`backend/agent-trace-cli.mjs`、`backend/tests/agent-trace.test.mjs`、`backend/knowledge/src/myproject_kb/agent_trace.py`、`backend/knowledge/tests/test_chat.py`、`backend/knowledge/pyproject.toml`、`backend/knowledge/uv.lock`、`docs/local-console.md`、`docs/deploy-console.md`、本记录。
+- 证据：`backend` 目录 `npm test` 103 通过及 `..\.venv\Scripts\python -m pytest` 6 通过。知识库目录 `.\.venv\Scripts\python -m pytest --basetemp=../../tmp/trace-default-knowledge-pytest` 164 通过。三项退出码均为 0，完整输出见 `tmp/trace-default-node.log`、`tmp/trace-default-backend-pytest.log`、`tmp/trace-default-knowledge.log`。临时数据库验证 CLI 直接读新正文、列表省略正文、旧密文标记不可读，退出码 0。
+- 影响与回滚：诊断库会保存脱敏的模型交互正文。反向应用本轮源码差异即可恢复原采集规则，无需数据库迁移。回滚前后诊断库可共用，旧查询器不能解密新版 JSON。
+- 遗留：未重启现有管理台和知识库服务，未在实机 QQ 上生成新诊断正文。
+
+## 2026-11-24 · 控制台视觉一致性与克制
+
+- 时间：2026-11-24 17:42 +08:00。分支：`main`。基线：`08e8c59` 与本轮前工作区状态。
+- 目标：统一管理台页面边线、表面和间距，压低与业务操作无关的视觉权重。
+- 关键决策：taste Consistency & Systems 和 Spacing Rhythm 对应共用标题、边界和面板变量；Restraint 和 Visual Hierarchy 对应去掉整页渐变与实例波纹，保留紧凑实例身份；Color with Intent 对应中性底色、区分悬停与选中；Responsive Awareness 及 HIG 对应窄屏玻璃导航和玻璃聊天输入区。
+- 结果：桌面连续侧栏与共用内容起始线。应用现有实例状态显示、操作分组、滚动区和共用按钮圆角，沿用 finally-frontend 同心计算。
+- 改动文件：`frontend/src/{app.css,chat.css,robots.js}`、本记录。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建成功，完整日志 `tmp/echo-visual-consistency/build-test.log`，末十行如下。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 13
+  > ℹ suites 0
+  > ℹ pass 13
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1054.0298
+- 证据：在根目录启动 `node tmp/echo-visual-consistency/preview.mjs`，在已登录的隔离浏览器空间运行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-visual-consistency/qa-verified.mjs')"`，退出码 0。按规则、组件和检查条件记录在 `tmp/echo-visual-consistency/browser.log`，末十行如下。
+  > taste Navigation + Buttons / robots: global, page, list, and object controls separated; keyboard and safe dialog focus passed
+  > Mobile: glass navigation uses the shared surface radius and concentric controls.
+  > taste Responsive Awareness / 375px: navigation, heading, detail, list stack in reading order; one button radius
+  > Narrow directory: reply switch occupies its own line and secondary and destructive controls have stable positions.
+  > taste Spacing Rhythm + Finally Frontend / directory: filter toolbar outside bounded list, row groups and heights consistent
+  > taste Color with Intent: hovered navigation stays neutral beside the selected route.
+  > Desktop: robots, directory, model and trace work areas share the same left edge.
+  > taste Buttons + Visual Hierarchy / model and traces: secondary before primary, filter actions in separate full-width footer
+  > AGENTS §4.4: loading, empty, error, retry and forbidden preserve the correct page controls.
+  > taste Buttons + HIG / chat: mode stays grouped at 375px, send stays in its own column, focus returns to question
+- 影响：仅前端主题与展示变更。撤销本轮源码增量并重新构建可回滚，保留已有工作区修改。
+- 遗留：浏览器覆盖 1366px、375px、桌面深色和隔离样例。未上线或使用真实账号与触摸设备验收。
+
+## 2026-11-24 · 管理台按需查看诊断正文
+
+- 时间：2026-11-24 17:45 +08:00。分支：`main`。基线：`08e8c59` 及本轮开始时的工作区。
+- 目标：管理员可在请求时间线里查看模型交互正文，点击事件后才请求正文。
+- 关键决策：复用请求追踪、管理员会话、现有按钮和滚动区域。正文查询按请求与事件双重定位，响应禁用缓存，前端以文本渲染 JSON。
+- 结果：支持逐事件展开、收起、重试及加载、未采集、过期、清除、不可读和无权状态。列表与时间线读取事件元数据。
+- 改动文件：`backend/console-api.mjs`、`backend/trace-query.mjs`、`backend/tests/trace-query.test.mjs`、`frontend/src/traces.js`、`frontend/src/traces.css`、`frontend/tests/console.test.mjs`、本记录。
+- 设计验收：taste Visual Hierarchy、Spacing Rhythm、Fighting CTAs 及组件 Buttons。请求阶段先于正文，同类按钮靠近各自事件。1280、768、375px 按代表性长短正文验证，两按钮同尺寸、字级和 12px 圆角。
+- 设计验收：taste Responsive Awareness、终于前端 Contained Scrolling 与 Consistent Controls。三种视口无页面横溢，长正文独立滚动，短正文自适应。正文面板与外层边缘不对应，各用既有圆角。亮色截图与测量见 `tmp/trace-body-qa/`。
+- 设计验收：Apple HIG 反馈与焦点。浏览器验证 Enter 展开、可见焦点、End/Home 滚动、按需加载、无正文、加载、失败重试及会话失效。替代构建的测试服务使用合成数据。
+- 证据：`ego-browser nodejs -e "await import('file:///D:/Robot/tmp/trace-body-qa/browser-03.mjs')"` 退出码 0，见 `tmp/trace-body-qa/browser.log`。前端 `npm run build`、`npm test` 14 通过，后端 `npm test` 103 通过、`..\.venv\Scripts\python -m pytest` 6 通过，退出码均为 0。输出见同目录的 `frontend.log`、`node.log`、`pytest.log`。
+- 影响与回滚：管理员可读取已留存的脱敏正文。反向应用本轮差异并重建前端即可恢复，无 schema 变更。
+- 遗留：未重启运行中的管理台，未在其真实会话数据上验证。验收使用亮色主题。
+
+## 2026-11-24 · 登录布局与留白
+
+- 时间：2026-11-24 17:47 +08:00。分支：`main`。基线：`08e8c59` 与本轮前的工作区状态。
+- 目标：舒展登录页内的品牌、标题、表单与反馈层级。
+- 关键决策：taste Visual Hierarchy、Restraint 对应独立品牌页眉与单一表单焦点；Spacing Rhythm、Responsive Awareness 对应响应式宽度、标题下 32px 和操作前 24px 的间距；Forms、Buttons 对应字段旁错误和清楚的提交按钮。沿用 finally-frontend 12px 控件圆角和 HIG 可见焦点。
+- 结果：移除外卡片，表单最大宽 400px，输入和按钮最小 48px 高。错误提示紧邻字段并由输入关联。复用现有登录与校验逻辑。
+- 改动文件：`frontend/index.html`、`frontend/src/app.css`、本记录。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，退出码 0。构建成功，完整日志 `tmp/echo-login-spacing/build-test.log`，末十行如下。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿
+  > ℹ tests 14
+  > ℹ suites 0
+  > ℹ pass 14
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1033.7878
+- 证据：在根目录启动 `node tmp/echo-login-spacing/preview.mjs`，执行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-login-spacing/qa.mjs')"`，退出码 0。末十行如下，截图与完整日志位于 `tmp/echo-login-spacing/`。
+  > Space 10
+  > taste Visual Hierarchy: independent brand header with a single centered form
+  > taste Spacing Rhythm: desktop form 400px wide, title gap 32px, action gap 24px
+  > taste Buttons + Finally Frontend: 48px targets and 12px shared control radius
+  > HIG: password receives focus and the next Tab reaches Login
+  > taste Responsive Awareness: 375px form fits and preserves its control height
+  > Dark theme keeps the same layout and visible focus
+  > taste Forms: credential error is adjacent to its field and precedes submit at 320 × 460
+  > Authentication flow: a successful retry opens the existing console
+  > Browser acceptance completed on isolated fixture data
+- 影响：只改登录呈现，无认证接口或部署变更。撤销本轮增量并重建可回滚。
+- 遗留：模拟口令验收，未部署或使用真实账号。
+
+### 2026-11-25 16:20 +08:00 · 本地开发启动
+
+- 分支及基线：`main`，`08e8c59` 上的既有未提交工作树。
+- 目标与结果：一个后端 Shell，每套前端各一个 Shell；后端固定 8080，管理台前端 5173，聊天前端 9090，聊天 API 9091；端口占用以退出码 1 失败。启动日志含时间、级别、来源。
+- 决策：复用 esbuild 和现有 API 路由。绑定端口先于数据库连接和机器人初始化。代理保留浏览器 Host、Origin 和 Cookie。
+- 文件：`local-dev.mjs`、`backend/{console.mjs,console-api.mjs,package.json}`、`frontend/{dev.mjs,bundle-options.mjs,build.mjs,package.json}`、`docs/local-console.md`、`handoff.md`。
+- 命令与退出码：`Set-Location D:\Robot\frontend; npm run build && npm test` → 0；`Set-Location D:\Robot\backend; npm test` → 0；同目录 `..\.venv\Scripts\python -m pytest` → 0。输出尾部摘录如下。
+  > ℹ tests 14
+  > ℹ suites 0
+  > ℹ pass 14
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 2893.7411
+  > ℹ tests 103
+  > ℹ suites 0
+  > ℹ pass 103
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 14246.7847
+  > tests\test_backend.py ..... [ 83%]
+  > tests\test_console_slots.py . [100%]
+  > ============================= 6 passed in 16.57s ==============================
+- 冲突实测：项目根目录运行 `npm --prefix backend run dev`，输出 `ERROR [后端] 启动失败：127.0.0.1:8080 已被占用`，退出码 1。
+- PowerShell 内联 Node HTTP 验收（`node --input-type=module`），退出码 0。双前端并行，页面及 JS/CSS 可访问，管理台代理到现有 8080 健康检查；聊天测试上游核验 POST、Host、Origin、正文和 Set-Cookie；重复启动均退出 1；停止一个前端时另一个继续；上游停止时返回 502。
+- 影响与回滚：撤销本轮启动、构建和文档增量。Linux 部署仍使用原入口及配置。
+- 遗留：现有 8080 服务继续运行，未启动新版后端做完整真实聊天问答；聊天代理使用测试上游。未实测交互式 PowerShell 的 Ctrl+C，已通过进程终止验证前端独立性。
+
+### 2026-11-25 16:25 +08:00 · 合并本地 API 监听
+
+- 分支及基线：`main`，`08e8c59` 上含上一轮启动改动的工作树。
+- 目标与结果：本地后端只监听 8080，管理台和聊天前端分别保留 5173、9090，API 都经 8080。
+- 决策：共享已有聊天处理器，按 `/api/chat` 分流；管理台仍要求登录，聊天前端只代理聊天接口与健康检查。
+- 文件：`local-dev.mjs`、`frontend/dev.mjs`、`backend/{console.mjs,console-api.mjs,tests/knowledge-chat.test.mjs}`、`docs/local-console.md`、`handoff.md`。
+- 后端：`Set-Location D:\Robot\backend; ..\.venv\Scripts\python -m pytest -vv` 退出 0（含完整 Node 套件）；`node --test tests/knowledge-chat.test.mjs` 退出 0，输出如下。
+  > ✔ 管理台和网页聊天各自在当前端口提供无需登录的健康检查 (45.8975ms)
+  > ✔ 共享后端端口的访客聊天和管理台保留各自的访问规则 (21.1338ms)
+  > ✔ QQ、微信和网页复用知识库检索，缺少证据时跳过模型 (42.7176ms)
+  > ℹ tests 3
+  > ℹ suites 0
+  > ℹ pass 3
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 283.2884
+- 前端：`Set-Location D:\Robot\frontend; npm run build && npm test` 退出 0，末 10 行如下。
+  > ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (15.186ms)
+  > ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (31.0548ms)
+  > ℹ tests 14
+  > ℹ suites 0
+  > ℹ pass 14
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 1149.626
+- 项目根目录 `npm --prefix backend run dev` 遇现有 8080 进程，输出占用错误并退出 1。PowerShell 内联 `node --input-type=module` 探测退出 0，确认双前端指向 8080、页面与健康检查可访问，聊天前端屏蔽管理接口。
+- 影响与回滚：本地开发入口调整，原部署模式保留。回退本轮路由、端口、代理及文档增量即可。
+- 遗留：现有 8080 进程尚未重启。真实聊天未端到端验证，共享 API 的访客聊天、管理登录和跨源拒绝用 HTTP 集成测试覆盖。
+
+### 2026-11-25 16:41 +08:00 · HTTP 访问日志
+
+- 分支及基线：`main`，`08e8c59` 上的既有未提交工作树。
+- 目标与结果：管理台和网页聊天 API 共用请求起止日志。完成行包含状态码和毫秒耗时，异常断开单独记录。
+- 决策：复用 `shellLog` 和 Agent 追踪 ID。响应回传 `X-Request-ID`。日志只记录路由模板，跳过常规健康探测和静态资源。
+- 文件：`backend/http-access-log.mjs`、`backend/console-api.mjs`、`backend/agent-trace.mjs`、`backend/tests/http-access-log.test.mjs`、`handoff.md`。
+- 验证：在 `D:\Robot\backend` 执行 `node --test tests/http-access-log.test.mjs tests/knowledge-chat.test.mjs`，退出码 0，末 10 行如下。另覆盖并发关联、敏感字段和客户端断开。
+  > 2026-11-25T08:40:57.864Z INFO [HTTP] 开始请求 request_id=5042f409-3d27-4fdf-89b6-ede71afee34f method=POST route=/api/login
+  > 2026-11-25T08:40:57.864Z WARN [HTTP] 完成请求 request_id=5042f409-3d27-4fdf-89b6-ede71afee34f method=POST route=/api/login status=404 duration_ms=0
+  > ✔ QQ、微信和网页复用知识库检索，缺少证据时跳过模型 (43.5264ms)
+  > ℹ tests 5
+  > ℹ suites 0
+  > ℹ pass 5
+  > ℹ fail 0
+  > ℹ cancelled 0
+  > ℹ skipped 0
+  > ℹ todo 0
+  > ℹ duration_ms 301.9254
+- 验证：在 `D:\Robot\backend` 执行 `..\.venv\Scripts\python -m pytest`，退出码 0，输出如下。
+  > ============================= test session starts =============================
+  > platform win32 -- Python 3.12.10, pytest-9.2.0, pluggy-1.7.0
+  > rootdir: D:\Robot\backend
+  > configfile: pytest.ini
+  > testpaths: tests
+  > collected 6 items
+  >
+  > tests\test_backend.py ..... [ 83%]
+  > tests\test_console_slots.py . [100%]
+  >
+  > ============================= 6 passed in 15.53s ==============================
+- 影响及回滚：终端新增 HTTP 行，已记录的响应新增请求 ID 头部。撤销本轮增量并重启后端即可回滚。
+- 遗留：未重启运行中的服务，尚未从现有服务进程观察日志。本轮以本地临时 HTTP 服务验证。
+
+### 2026-11-25 16:51 +08:00 · 将知识库接入 Robot 后端运行入口
+
+- 分支及基线：`main`，`08e8c59` 上的既有未提交工作树。
+- 目标与结果：QQ、微信及网页问答通过 `ConsoleStore` 按需调用 Python 知识库；移除独立监听命令、`18002` 默认端口和 `ROBOT_KB_URL`。已有资料管理接口由管理台端口承载。
+- 决策：复用 FastAPI 的检索、权限、资料管理与追踪逻辑。Node 通过管道传递请求，限制并行子进程及消息大小。问答自动使用内部凭据，`/v1/` 资料管理继续使用显式配置的服务令牌。
+- 〔已否决〕单独部署知识库 HTTP 服务。会让 Robot 正常启动而知识库不可用，改由 Robot 启动入口按需执行已迁入的知识库代码。
+- 文件：`backend/{console.mjs,console-api.mjs,console-store.mjs,knowledge-answer.mjs,knowledge-runtime.mjs,tests/knowledge-chat.test.mjs}`、`backend/knowledge/{README.md,pyproject.toml,uv.lock,src/myproject_kb/__main__.py,src/myproject_kb/internal_request.py}`、`docs/{local-console.md,deploy-console.md}`、`handoff.md`。
+- 验证：在 `D:\Robot\backend` 执行 `npm test`（106 通过）及 `..\.venv\Scripts\python -m pytest`（6 通过），退出码均为 0。完整输出含末 10 行分别见 `tmp/knowledge-integrated-node.log`、`tmp/knowledge-integrated-backend.log`。
+- 验证：在 `D:\Robot\backend\knowledge` 执行 `.\.venv\Scripts\python -m pytest -v -p no:cacheprovider --basetemp D:/Robot/tmp/kb-integrated-final`，退出码 0，164 通过。完整输出含末 12 行见 `tmp/knowledge-integrated-python.log`。
+- 影响与回滚：知识库需要项目内 Python 3.12+ 依赖环境。管理接口改用管理台端口。撤回本轮增量即可恢复原入口，真实数据库和配置未改动。
+- 遗留：未重启当前后端，未使用真实模型或聊天资料验证。当前本地知识库为 `kb_0006`，只读检查发现 0 份文档。短生命周期的知识库进程仅在处理请求时重试待完成的追踪清理。
+
+## 2026-11-25 17:15 +08:00 · 拆开生产启动、限制模型请求并统一管理台路由
+
+- 时间：2026-11-25 17:15 +08:00。分支：`main`。基线：`08e8c59` 上的既有未提交工作树。
+- 目标：移除生产启动对开发配置的依赖，为回复添加统一请求预算，并让路由匹配与日志共享声明。
+- 关键决策：生产使用 `settings.json` 并在监听前校验启动必需字段。开发模式继续使用共享开发端口。复用原有回复审核与降级链路，在 Node 模型 HTTP 出口扣减预算，生成最多 6 次，整轮最多 11 次，审核预留 5 次。
+- 结果：生产入口在开发模块不可加载时仍进入配置加载。兼容重试、工具续轮、审核、补搜和重写共用同一计数。捕获参数、日志模板与分发来自同一次路由匹配，HTTP 错误构造移至独立模块。
+- 改动文件：`local-dev.mjs`、`backend/{console,console-api,console-listener,console-settings,console-store,console-fleet,console-provision,console-wechat,http-access-log,http-errors,model-budget,reply,web-answer,web-chat,trace-query}.mjs`、`backend/tests/{console-settings,http-access-log,web-answer}.test.mjs`、`handoff.md`。
+- 证据：在 `D:\Robot\backend` 执行 `..\.venv\Scripts\python -m pytest`，6 通过，退出码 0。完整输出见 `tmp/console-priority-backend.log`。
+- 证据：在 `D:\Robot\frontend` 执行 `npm run build && npm test`，构建成功且 14 通过，退出码 0。完整输出见 `tmp/console-priority-frontend.log`。
+- 证据：在根目录执行 `node --test backend/tests/console-settings.test.mjs backend/tests/web-answer.test.mjs backend/tests/http-access-log.test.mjs`，26 通过，退出码 0。完整输出见 `tmp/console-priority-focused.log`。
+- 影响：畸形部署配置会在启动时明确报出文件或字段。异常网关在触及预算时进入现有兜底。独立聊天服务将管理接口路径归为未匹配。按本条记录撤回对应增量可回滚，保留此轮之前的工作树改动。
+- 遗留：未在运行中的部署上验证启动与实际网关请求，未重启服务。预算覆盖 Node 回复模型请求，知识库内部向量检索沿用原有执行链路。
+
+### 2026-11-25 17:22 +08:00 · 接入 LangChain Agent 模型和工具循环
+
+- 分支及基线：`main`，`08e8c59` 上的既有未提交工作树。
+- 目标与结果：Web、QQ、微信共用模型路径改由 LangChain `createAgent` 调度；本地工具执行和结果回填由 Agent 图驱动。Node 普通聊天、知识库证据生成、审核模型请求和补充搜索也经过 Agent 模型节点。
+- 决策：复用 Responses 与 Chat Completions 客户端、预算、回执、确认和权限校验。工具按原顺序执行，保留供应商原始响应项及调用 ID。`beforeModel` 和 `wrapToolCall` 写入本地追踪，禁用 Node 进程的 LangSmith 外发追踪。Agent 模块延迟到首次模型请求加载，避免影响生产入口初始化。
+- 文件：`backend/{response-agent.mjs,web-answer.mjs,reply.mjs,package.json,package-lock.json,tests/agent-trace.test.mjs}`、`handoff.md`。
+- 证据：在 `D:\Robot\backend` 依次执行 `npm test`（110 通过）和 `..\.venv\Scripts\python.exe -m pytest`（6 通过），退出码均为 0。完整输出及尾部见 `tmp/langchain-agent-node.log`、`tmp/langchain-agent-backend.log`。验证包含模型和工具中间件的本地追踪、预设 LangSmith 开关、提醒审核写入和搜索兼容降级。
+- 影响及回滚：Node 后端新增锁定依赖。回滚时反向应用本轮源码、依赖和测试增量，保留此前未提交改动；根据回滚后的锁文件重装依赖。
+- 遗留：未连接真实上游或重启运行进程。审核分支和投递仍由 Node 业务代码编排；Python 独立 `/v1/ask` 未迁移，既有知识库方案工作流继续使用 Python LangGraph。

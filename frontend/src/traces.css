@@ -1,0 +1,67 @@
+.trace-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--space-md);
+  align-items: end;
+}
+
+.trace-filters label {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+
+.trace-filters input, .trace-filters select { width: 100%; }
+.trace-filters .form-actions { grid-column: 1 / -1; margin-block-start: 0; }
+
+.trace-results {
+  overflow-x: auto;
+  margin-block: var(--space-md);
+}
+
+.trace-results table {
+  width: 100%;
+  min-inline-size: 32rem;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.bounded-scroll.trace-results {
+  padding: 0;
+  scroll-padding-block-start: 4rem;
+}
+
+.trace-results th {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--bg-elevated);
+}
+
+.trace-results th, .trace-results td, .trace-events li {
+  padding: var(--space-md) var(--space-sm);
+  border-bottom: 1px solid var(--separator);
+}
+
+.trace-results a, .trace-results .mono { overflow-wrap: anywhere; }
+.trace-events { padding-inline-start: var(--space-lg); }
+.trace-events time, .trace-events small { display: block; color: var(--text-secondary); }
+.trace-events li { overflow-wrap: anywhere; }
+
+.trace-body {
+  margin-block-start: var(--space-xs);
+}
+
+.bounded-scroll.trace-body-reader {
+  margin-block-start: var(--space-xs);
+  max-block-size: calc(var(--data-scroll-limit) / 2);
+  padding: var(--space-sm);
+  background: var(--bg-base);
+  border-radius: var(--radius-lg);
+}
+
+.trace-body-reader pre {
+  margin: 0;
+  font-size: .875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

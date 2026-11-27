@@ -3,6 +3,7 @@ import test from 'node:test';
 import { ConsoleStore } from '../console-store.mjs';
 import { createHandler, responder } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
+import { replyFallback } from '../search-review.mjs';
 
 const base = 'https://api.nbility.ai/v1';
 const source = 'https://nodejs.org/en/download';
@@ -11,12 +12,54 @@ const settings = { LLM_BASE_URL: base, LLM_MODEL: 'configured' };
 const search = { webSearch: true };
 const chat = text => Response.json({ choices: [{ message: { content: text } }] });
 const rejected = (status, message) => Response.json({ error: { message } }, { status });
+
+test('拒绝搜索摘录参数的网关仍能接收后续取时结果', async t => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    requests.push(request);
+    if (request.include.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
+    const output = request.input.find(item => item.type === 'function_call_output');
+    if (!output) return completed('', [], [timeCall('clock')]);
+    const result = JSON.parse(output.output);
+    assert.equal(result.ok, true);
+    return completed(result.data.dateTime);
+  });
+  const response = await responder(config, settings)('现在几点？', [], undefined, {
+    ...search, onSearch() {}, now: () => new Date('2026-11-24T06:30:00Z'),
+  });
+  assert.match(response, /14:30:00/u);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[2].include, ['web_search_call.action.sources', 'reasoning.encrypted_content']);
+});
+
 function completed(text, annotations = [], calls = []) {
   return Response.json({ status: 'completed', output: [...calls, {
     type: 'message', content: [{ type: 'output_text', text, annotations }],
   }] });
 }
 const event = platform => ({ platform, account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend', text: '最新版本？', id: '1' });
+
+test('兼容重试耗尽生成预算时停止上游请求，下一条消息有新预算', async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
+    const body = JSON.parse(raw);
+    calls++;
+    if (calls > 6) return url.endsWith('/responses') ? completed('已回复。') : chat('ALLOW');
+    assert.ok(url.endsWith('/responses'));
+    if (body.include?.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
+    return body.tools ? rejected(400, 'unsupported tools') : rejected(404, 'responses unavailable');
+  });
+  const run = responder(config, settings);
+  const handle = createHandler(config, ':memory:', (text, _, ...args) => run(text, ...args), reviewReply);
+  const sent = [];
+  await handle(event('qq'), text => sent.push(text));
+  assert.equal(calls, 6);
+  assert.deepEqual(sent, [replyFallback.service]);
+  await handle({ ...event('qq'), id: '2' }, text => sent.push(text));
+  assert.equal(calls, 8);
+  assert.deepEqual(sent, [replyFallback.service, '已回复。']);
+});
 
 for (const platform of ['qq', 'wechat']) {
   test(platform + ' 普通问题可自动搜索，重写复审和最终发送都保留完整来源', async t => {
@@ -29,24 +72,115 @@ for (const platform of ['qq', 'wechat']) {
         assert.equal(body.tool_choice, undefined);
         assert.match(body.instructions, /客服/u);
         assert.equal(body.input.at(-1).content, '最新版本？');
-        const cite = { type: 'url_citation', url: source };
+        assert.ok(body.include.includes('web_search_call.results'));
+        const cite = { type: 'url_citation', url: source, content: '官方已发布新版本。', uncited: true };
         return completed('版本说明 '.repeat(500), [cite, cite], [{ type: 'web_search_call', status: 'completed' }]);
       }
       assert.equal(url, base + '/chat/completions');
       assert.equal(body.tools, undefined);
       const material = JSON.parse(body.messages.at(-1).content);
-      assert.ok(material.draft.endsWith(source));
-      if (body.messages[0].content.includes('只返回一个判定词')) return chat(reviews++ ? 'ALLOW' : 'POLICY_VIOLATION');
-      return chat('官方已发布。');
+      assert.equal(material.evidence[0].excerpt, '官方已发布新版本。');
+      if (body.messages[0].content.includes('审核草稿')) {
+        const final = reviews++ > 0;
+        return chat(JSON.stringify({ policy: 'PASS', evidence: final ? 'SUPPORTED' : 'MISSING_ANSWER',
+          issue: final ? '' : '漏答发布状态。', sourceIds: ['S1'], needsSearch: false, query: '' }));
+      }
+      assert.equal(material.issue, '漏答发布状态。');
+      return chat('官方已发布。[S1]');
     });
     const answer = responder(config, settings);
     const handle = createHandler(config, ':memory:', (text, cfg, ...args) => answer(text, ...args), reviewReply);
     const sent = [];
     await handle(event(platform), text => sent.push(text));
-    assert.deepEqual(sent, ['官方已发布。\n\n搜索来源\n[1] ' + source]);
+    assert.deepEqual(sent, ['官方已发布。[1]\n\n搜索来源\n[1] ' + source]);
     assert.equal(reviews, 2);
   });
 }
+
+for (const outcome of ['supported', 'contradicted', 'empty']) {
+  test(`补查只执行一次，处理 ${outcome} 并按复审结果发送`, async t => {
+    let searches = 0;
+    let audits = 0;
+    let rewrites = 0;
+    let signal;
+    let initial = 0;
+    let upstreamCalls = 0;
+    const fullBudget = outcome === 'supported';
+    const old = 'https://example.com/old';
+    const verdict = (evidence, sourceIds, needsSearch = false) => chat(JSON.stringify({ policy: 'PASS', evidence, sourceIds,
+      needsSearch, query: needsSearch ? '新版本发布时间' : '', issue: evidence === 'SUPPORTED' ? '' : '发布状态有误或缺证据' }));
+    t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
+      const body = JSON.parse(raw);
+      upstreamCalls++;
+      if (url.endsWith('/responses')) {
+        if (Array.isArray(body.input)) {
+          initial++;
+          if (fullBudget && initial === 1) return rejected(400, 'unsupported include web_search_call.results');
+          if (fullBudget && initial < 5) return completed('', [], [timeCall('clock_' + initial)]);
+          searches++;
+          return completed('尚未发布。', [{ type: 'url_citation', url: old }]);
+        }
+        assert.deepEqual(body.tools, [{ type: 'web_search' }]);
+        assert.equal(body.input, '新版本发布时间');
+        if (fullBudget && body.include.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
+        searches++;
+        const results = outcome === 'empty' ? [] : [{ url: source, title: '发布说明', snippet: '新版本已经发布。' }];
+        return completed('搜索完成。', [], [{ type: 'web_search_call', status: 'completed', results }]);
+      }
+      if (body.messages[0].content.startsWith('判断当前发言人')) return chat('{"op":"none"}');
+      const material = JSON.parse(body.messages.at(-1).content);
+      if (!body.messages[0].content.startsWith('审核草稿')) {
+        rewrites++;
+        assert.equal(material.evidence[0].excerpt, '新版本已经发布。');
+        assert.equal(material.draft, undefined);
+        return chat(outcome === 'supported' ? '新版本已经发布。[S1]' : '尚未发布。[S1]');
+      }
+      if (!audits++) return verdict('INSUFFICIENT_EVIDENCE', [], true);
+      assert.equal(material.evidence[0].url, source);
+      return verdict(outcome === 'supported' ? 'SUPPORTED' : 'CONTRADICTED', ['S1']);
+    });
+    const run = responder(config, settings);
+    const handler = createHandler(config, ':memory:', (text, _, history, instructions, options) => {
+      signal ??= options.signal;
+      assert.equal(signal, options.signal);
+      return run(text, history, instructions, options);
+    }, reviewReply);
+    const sent = [];
+    const message = fullBudget ? { ...event('qq'), text: '以后帮我查询最新版本？' } : event('qq');
+    await handler(message, text => sent.push(text));
+    assert.equal(searches, 2);
+    assert.equal(audits, outcome === 'empty' ? 1 : 2);
+    assert.equal(rewrites, outcome === 'empty' ? 0 : 1);
+    assert.equal(sent.length, 1);
+    if (fullBudget) assert.equal(upstreamCalls, 11);
+    assert.doesNotMatch(sent[0], /example\.com\/old|尚未发布/u);
+    assert.equal(sent[0], { supported: '新版本已经发布。[1]\n\n搜索来源\n[1] ' + source,
+      contradicted: '这次没能把查到的信息整理成可靠的答复。', empty: '这次没能核实你问的信息，暂时无法给出确定答案。' }[outcome]);
+  });
+}
+
+test('网关拒绝额外 results 字段时保留搜索，用注释证据直接通过审核', async t => {
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
+    const body = JSON.parse(raw);
+    requests++;
+    if (url.endsWith('/responses')) {
+      assert.ok(body.tools.some(tool => tool.type === 'web_search'));
+      if (requests === 1) return rejected(400, 'unsupported include web_search_call.results');
+      assert.ok(!body.include.includes('web_search_call.results'));
+      return completed('官方已发布。', [{ type: 'url_citation', url: source, content: '官方已发布新版本。' }]);
+    }
+    const material = JSON.parse(body.messages.at(-1).content);
+    assert.equal(material.evidence[0].url, source);
+    return chat(JSON.stringify({ policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '' }));
+  });
+  const run = responder(config, settings);
+  const handler = createHandler(config, ':memory:', (text, _, ...args) => run(text, ...args), reviewReply);
+  const sent = [];
+  await handler(event('qq'), text => sent.push(text));
+  assert.equal(requests, 3);
+  assert.deepEqual(sent, ['官方已发布。\n\n搜索来源\n[1] ' + source]);
+});
 
 test('无搜索直接回复；搜索后优先取正式引用，缺少引用时使用工具返回的网址', async t => {
   const answer = responder(config, settings);
@@ -132,10 +266,13 @@ for (const platform of ['qq', 'wechat']) {
       const isBeijing = results[0].call_id === 'beijing';
       assert.deepEqual(body.input.slice(-4, -2), [reasoning, isBeijing ? beijing : newYork]);
       const result = JSON.parse(results[0].output);
-      assert.deepEqual(result, isBeijing
-        ? { timeZone: 'Asia/Shanghai', dateTime: '2026年1月1日星期四 00:00:01' }
-        : { timeZone: 'America/New_York', dateTime: '2025年12月31日星期三 11:00:02' });
-      return completed(result.dateTime);
+      assert.deepEqual(result, {
+        tool: 'get_current_time', ok: true, error: null,
+        data: isBeijing
+          ? { timeZone: 'Asia/Shanghai', dateTime: '2026年1月1日星期四 00:00:01' }
+          : { timeZone: 'America/New_York', dateTime: '2025年12月31日星期三 11:00:02' },
+      });
+      return completed(result.data.dateTime);
     });
     const answer = responder(config, settings);
     const handle = createHandler(config, ':memory:', (text, cfg, history, instructions, options) =>
@@ -154,7 +291,7 @@ test('北京时间跨午夜后，同一会话再次询问会读到新日期', as
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const results = toolResults(JSON.parse(options.body));
     if (!results.length) return completed('', [], [timeCall('clock')]);
-    return completed(JSON.parse(results[0].output).dateTime);
+    return completed(JSON.parse(results[0].output).data.dateTime);
   });
   const answer = responder(dbConfig, settings);
   const handle = createHandler(dbConfig, ':memory:', (text, cfg, history, instructions, options) =>
@@ -190,7 +327,10 @@ test('无效时区通过原 call_id 回传且不发送模型猜测的时间', as
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     if (!count++) return completed('', [], [timeCall('bad_zone', { timeZone: 'Mars/Olympus' })]);
     assert.deepEqual(toolResults(JSON.parse(options.body)), [{
-      type: 'function_call_output', call_id: 'bad_zone', output: JSON.stringify({ error: '时区无效，请使用 IANA 时区名称。' }),
+      type: 'function_call_output', call_id: 'bad_zone', output: JSON.stringify({
+        tool: 'get_current_time', ok: false, data: null,
+        error: { code: 'INVALID_TIME_ZONE', message: '时区无效，请使用 IANA 时区名称。' },
+      }),
     }]);
     return completed('猜测日期');
   });
@@ -205,9 +345,9 @@ test('同轮部分取时成功时保留无效时区与未知参数的错误', as
     ]);
     const results = toolResults(JSON.parse(options.body));
     assert.deepEqual(results.map(item => item.call_id), ['valid', 'bad_zone', 'typo']);
-    assert.equal(JSON.parse(results[0].output).timeZone, 'Asia/Shanghai');
-    assert.match(JSON.parse(results[1].output).error, /时区无效/u);
-    assert.match(JSON.parse(results[2].output).error, /参数无效/u);
+    assert.equal(JSON.parse(results[0].output).data.timeZone, 'Asia/Shanghai');
+    assert.equal(JSON.parse(results[1].output).error.code, 'INVALID_TIME_ZONE');
+    assert.equal(JSON.parse(results[2].output).error.code, 'INVALID_ARGUMENTS');
     return completed('北京时间已确认。');
   });
   const answer = await responder(config, settings)('现在几点？', [], undefined, search);

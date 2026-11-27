@@ -22,8 +22,8 @@ test('多实例私聊创建的提醒按原实例投递，到期撤权或换号�
       if (instructions?.startsWith('你负责发送前审核')) return 'ALLOW';
       const tools = turnTools(question, options);
       const result = await tools.run('create_reminder', { text: '交材料', dueAt }, true);
-      assert.equal(result.pending, true);
-      return tools.confirmation('create_reminder', result.reminder);
+      assert.equal(result.data.pending, true);
+      return tools.confirmation('create_reminder', result.data.reminder);
     },
   };
   function connect(handle, { QQ_TOKEN: slot }) {

@@ -8,7 +8,8 @@ from alembic.config import Config
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 
-REVISION = "kb_0005"
+REVISION = "kb_0006"
+SECTION_REVISION = "kb_0005"
 EMBEDDING_REVISION = "kb_0004"
 LIBRARY_REVISION = "kb_0003"
 VECTOR_REVISION = "kb_0002"
@@ -100,7 +101,8 @@ def migrate(path: Path) -> None:
                         EMBEDDING_REVISION,
                         KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings"},
                     ),
-                    (REVISION, KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings"}),
+                    (SECTION_REVISION, KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings"}),
+                    (REVISION, KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings", "trace_cleanup"}),
                 ):
                     if tables == expected and connection.exec_driver_sql(
                         "SELECT version_num FROM alembic_version"

@@ -147,7 +147,8 @@ manage restart "$unit"
 stage=检查服务
 port=$(python3 -c 'import json; print(int(json.load(open(".qq-console/settings.json"))["port"]))')
 url="http://127.0.0.1:$port/"
-curl -fsS --max-time 4 --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null "$url"
+curl -fsS --max-time 4 --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null "${url}healthz"
+curl -fsS --max-time 4 -o /dev/null "$url"
 systemctl is-active --quiet "$unit" || die "后台未就绪，请执行 journalctl -u $unit -n 40 --no-pager"
 running=$("${dc[@]}" ps --status running --services)
 configured=$("${dc[@]}" config --services)

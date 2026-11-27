@@ -2,9 +2,10 @@ import { api, button, element as el } from './ui.js';
 import { robots } from './robots.js';
 import { directory } from './directory.js';
 import { model } from './model.js';
+import { traces } from './traces.js';
 
 const $ = selector => document.querySelector(selector);
-const pages = { robots: '机器人', directory: '回复名单', model: '模型设置' };
+const pages = { robots: '机器人', directory: '回复名单', model: '模型设置', traces: '请求追踪' };
 let selectedId, generation = 0, timer;
 const filter = { kind: 'friends', term: '' };
 function login(message = '') {
@@ -17,23 +18,26 @@ function login(message = '') {
 }
 function fail(error) {
   if (error.status === 401) return login();
-  $('#notice').textContent = error.message;
-  $('#notice').append(' ', button('重试', load));
+  $('#notice').textContent = error.status === 403 ? '当前会话无权访问此页面。' : error.message;
+  if (error.status !== 403) $('#notice').append(' ', button('重试', load));
 }
 async function load() {
-  const page = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : 'robots';
+  const [route, query] = location.hash.slice(1).split('?');
+  const page = Object.hasOwn(pages, route) ? route : 'robots';
   const token = ++generation;
   clearTimeout(timer);
   const fresh = () => token === generation;
   $('#notice').textContent = '';
+  const pageActions = $('#context-actions');
+  pageActions.replaceChildren();
   const view = $('#view');
   view.textContent = '正在加载…';
   try {
-    const bots = await api('bots');
+    const bots = page === 'traces' ? [] : await api('bots');
     if (!fresh()) return;
     $('#login').hidden = true;
     $('#shell').hidden = false;
-    $('#title').textContent = $('#crumb').textContent = pages[page];
+    $('#title').textContent = pages[page];
     for (const link of document.querySelectorAll('nav a')) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
@@ -45,8 +49,13 @@ async function load() {
       return;
     }
     const ui = {
-      selected, bots, view, fresh, reload: load, fail,
-      select(id) { selectedId = id; filter.term = ''; load(); },
+      selected, bots, view, pageActions, fresh, reload: load, fail,
+      async select(id) {
+        selectedId = id;
+        filter.term = '';
+        await load();
+        if (selectedId === id) $('#view .robot-detail h2')?.focus();
+      },
       async run(action) { try { await action(); } catch (error) { if (fresh()) fail(error); } },
       poll(ms, action) {
         const tick = async () => {
@@ -59,7 +68,8 @@ async function load() {
     };
     if (page === 'robots') robots(ui);
     else if (page === 'directory') await directory(ui, filter);
-    else await model(ui);
+    else if (page === 'model') await model(ui);
+    else await traces(ui, new URLSearchParams(query));
   } catch (error) {
     if (fresh()) {
       if ($('#shell').hidden && error.status !== 401) login(error.message);

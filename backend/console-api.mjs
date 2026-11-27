@@ -2,8 +2,10 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { problem } from './console-store.mjs';
+import { problem } from './http-errors.mjs';
 import { webChat } from './web-chat.mjs';
+import { withAccessLog } from './http-access-log.mjs';
+import { traceDetail, traceEventBody, traceList } from './trace-query.mjs';
 
 function digest(value) { return createHash('sha256').update(value).digest(); }
 
@@ -55,88 +57,159 @@ function sessions(password) {
 
 function instanceRoutes(fleet, store, provision) {
   const changing = new Set();
-  async function route(req, path, data, query) {
-    const [, , , slot, action] = path.split('/');
-    if (!fleet.ids.includes(slot)) throw problem(404, '机器人实例不存在');
-    if (action === 'qr' && req.method === 'GET') return fleet.qr(slot);
-    if (action === 'directory' && req.method === 'GET') return fleet.directoryList(slot, query.get('account'), query.get('kind'));
-    if (action === 'history' && req.method === 'GET') return fleet.transcript(slot, query.get('account'), query.get('kind'), query.get('target'));
-    if (req.method !== 'POST') throw problem(405, '操作方式无效');
-    if (action === 'login' && slot === fleet.wechat?.slot) { await fleet.wechat.login(); return { ok: true }; }
-    if (action === 'delete' && provision) return provision.remove(slot, data);
-    if (action === 'pause') {
-      await store.pause(slot, fleet.accountKey(slot, data.account));
-    } else if (action === 'authorize') {
+  const reads = new Map([
+    ['qr', slot => fleet.qr(slot)],
+    ['directory', (slot, query) => fleet.directoryList(slot, query.get('account'), query.get('kind'))],
+    ['history', (slot, query) => fleet.transcript(slot, query.get('account'), query.get('kind'), query.get('target'))],
+  ]);
+  const writes = new Map([
+    ['login', async slot => {
+      const wechat = fleet.wechat;
+      if (slot !== wechat?.slot) throw problem(404, '未找到操作');
+      await wechat.login();
+    }],
+    ['delete', (slot, data) => {
+      if (!provision) throw problem(404, '未找到操作');
+      return provision.remove(slot, data);
+    }],
+    ['pause', async (slot, data) => { await store.pause(slot, fleet.accountKey(slot, data.account)); }],
+    ['authorize', async (slot, data) => {
       if (!data.account || (await fleet.current(slot)).account !== data.account) throw problem(409, '登录账号已改变，请刷新');
       await store.authorize(slot, fleet.accountKey(slot, data.account));
-    } else if (action === 'toggle') {
+    }],
+    ['toggle', async (slot, data) => {
       if (typeof data.enabled !== 'boolean') throw problem(422, '请选择开启或关闭');
       await fleet.requireTarget(slot, data.account, data.kind, data.target);
       await store.toggle(fleet.accountKey(slot, data.account), data.kind, data.target, data.enabled);
-    } else if (action === 'clear-memory') {
+    }],
+    ['clear-memory', async (slot, data) => {
       if (data.confirmed !== true) throw problem(422, '请确认清理记忆');
       await fleet.clearMemory(slot, data.account, data.kind, data.target);
-    } else throw problem(404, '未找到操作');
-    return { ok: true };
-  }
-  return async (req, path, data, query) => {
-    if (req.method !== 'POST') return route(req, path, data, query);
-    const slot = path.split('/')[3];
+    }],
+  ]);
+  return async ({ req, params: [slot, action], data, query }) => {
+    if (!fleet.ids.includes(slot)) throw problem(404, '机器人实例不存在');
+    if (req.method === 'GET' && reads.has(action)) return reads.get(action)(slot, query);
+    if (req.method !== 'POST') throw problem(405, '操作方式无效');
     if (changing.has(slot)) throw problem(409, '此实例正在执行其他操作，请稍后重试');
+    const write = writes.get(action);
+    if (!write) throw problem(404, '未找到操作');
     changing.add(slot);
-    try { return await route(req, path, data, query); }
+    try { return await write(slot, data); }
     finally { changing.delete(slot); }
   };
 }
 
-export function consoleServer({ fleet, store, password, assets, provision, publicChat = false }) {
-  const auth = sessions(password);
-  const robot = instanceRoutes(fleet, store, provision);
-  const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
-  const chat = publicChat && webChat(store);
-  if (chat) Object.assign(files, { '/chat': ['chat.html', 'text/html'], '/chat.js': ['chat.js', 'text/javascript'], '/chat.css': ['chat.css', 'text/css'] });
-  return createServer(async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; img-src 'self' blob:");
-    try {
-      const url = new URL(req.url, 'http://localhost');
-      const path = url.pathname;
-      if (req.method === 'GET' && Object.hasOwn(files, path)) {
-        const [file, type] = files[path];
-        res.setHeader('Content-Type', type + '; charset=utf-8');
-        return res.end(await readFile(join(assets, file)));
-      }
-      if (!path.startsWith('/api/')) throw problem(404, '未找到页面');
-      const post = req.method === 'POST';
-      if (path === '/api/chat') {
-        if (!chat) throw problem(404, '网页问答尚未开启');
-        if (!post) throw problem(405, '请从网页提交问题');
-        if (!['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
-          throw problem(403, '请从同一站点打开聊天页面');
+function route(label, method, handle, options = {}) {
+  const segments = label.split('/').map(part => part.startsWith(':') ? '([^/]+)' : RegExp.escape(part));
+  return { label, pattern: new RegExp('^' + segments.join('/') + '$'), method, handle, ...options };
+}
+
+const healthMethods = ['GET', 'HEAD'];
+const healthRoute = route('/healthz', undefined, ({ req, res }) => {
+  if (!healthMethods.includes(req.method)) {
+    res.setHeader('Allow', healthMethods.join(', '));
+    throw problem(405, '健康检查仅支持 GET 和 HEAD');
+  }
+  return { status: 'ok' };
+}, { access: 'public', quiet: healthMethods });
+
+function invokeRoute(request) {
+  const { route: matched, req } = request;
+  if (!matched?.handle || (matched.method && matched.method !== req.method)) throw problem(404, '未找到接口');
+  return matched.handle(request);
+}
+
+function matchRoute(entries, path) {
+  for (const entry of entries) {
+    const match = entry.pattern.exec(path);
+    if (match) return { route: entry, params: match.slice(1) };
+  }
+  return {};
+}
+
+function httpServer(assets, files, routes, { server = createServer(), knowledge, dispatch = invokeRoute }) {
+  const entries = [healthRoute, ...routes, route('/v1/(知识库)', undefined,
+    knowledge && (({ req, res, url }) => knowledge.manage(req, res, url)), { pattern: /^\/v1\//, access: 'raw' })];
+  return server.on('request', (req, res) => {
+    const url = URL.parse(req.url, 'http://localhost');
+    const path = url?.pathname;
+    const { route: matched, params } = matchRoute(entries, path);
+    const file = req.method === 'GET' && Object.hasOwn(files, path) ? files[path] : undefined;
+    const label = file || matched?.quiet?.includes(req.method) ? undefined
+      : matched?.label ?? (path?.startsWith('/api/') ? '/api/(未匹配)' : '(未匹配)');
+    return withAccessLog(req, res, label, async () => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('Content-Security-Policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; img-src 'self' blob:");
+      try {
+        if (!url) throw new TypeError('无效的请求 URL');
+        if (file) {
+          const [name, type] = file;
+          res.setHeader('Content-Type', type + '; charset=utf-8');
+          return res.end(await readFile(join(assets, name)));
         }
-        const result = await chat(req, res, await input(req));
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        return res.end(JSON.stringify(result));
+        const request = { req, res, url, route: matched, query: url.searchParams, params };
+        if (matched?.access === 'raw' && matched.handle) return await invokeRoute(request);
+        if (!path.startsWith('/api/') && matched?.access !== 'public') throw problem(404, '未找到页面');
+        const value = await (matched?.access === 'public' ? invokeRoute(request) : dispatch(request));
+        res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
+        res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
+      } catch (error) {
+        res.writeHead(error.status || 500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ message: error.status ? error.message : '后台暂时无法完成操作，请检查数据库和服务状态' }));
       }
-      if (post && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
-      if (path !== '/api/login') auth.require(req);
-      const data = post ? await input(req) : {};
-      let value;
-      if (path === '/api/login' && post) auth.login(req, res, data.password);
-      else if (path === '/api/logout' && post) auth.logout(req, res);
-      else if (path === '/api/bots' && req.method === 'GET') value = await Promise.all(fleet.ids.map(fleet.describe));
-      else if (path === '/api/bots/add' && post && provision) value = await provision.add(data.platform);
-      else if (path === '/api/model' && req.method === 'GET') value = store.publicModel(await store.model());
-      else if (['/api/model/test', '/api/model/save'].includes(path) && post) value = await store.configure(data, path.endsWith('/save'));
-      else if (/^\/api\/bots\/[^/]+\/[^/]+$/.test(path)) value = await robot(req, path, data, url.searchParams);
-      else throw problem(404, '未找到接口');
-      res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
-      res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
-    } catch (error) {
-      res.writeHead(error.status || 500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ message: error.status ? error.message : '后台暂时无法完成操作，请检查数据库和服务状态' }));
-    }
+    });
   });
+}
+
+function chatRoute(store) {
+  const chat = store && webChat(store);
+  return route('/api/chat', undefined, chat && (async ({ req, res }) => {
+    if (req.method !== 'POST') throw problem(405, '请从网页提交问题');
+    if (!['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
+      throw problem(403, '请从同一站点打开聊天页面');
+    }
+    return chat(req, res, await input(req));
+  }), { access: 'public' });
+}
+
+export function chatServer({ store, assets, server }) {
+  const files = {
+    '/': ['chat.html', 'text/html'],
+    '/chat.js': ['chat.js', 'text/javascript'],
+    '/chat.css': ['chat.css', 'text/css'],
+    '/app.css': ['app.css', 'text/css'],
+  };
+  return httpServer(assets, files, [chatRoute(store)], { server });
+}
+
+export function consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat, knowledge }) {
+  const auth = sessions(password);
+  const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
+  const routes = [
+    chatRoute(includeChat ? store : undefined),
+    route('/api/login', 'POST', ({ req, res, data }) => auth.login(req, res, data.password), { access: 'login' }),
+    route('/api/logout', 'POST', ({ req, res }) => auth.logout(req, res)),
+    route('/api/bots', 'GET', () => Promise.all(fleet.ids.map(fleet.describe))),
+    route('/api/bots/add', 'POST', provision && (({ data }) => provision.add(data.platform))),
+    route('/api/bots/:slot/:action', undefined, instanceRoutes(fleet, store, provision)),
+    route('/api/traces', 'GET', tracePath && (({ query }) => traceList(tracePath, query))),
+    route('/api/traces/:traceId', 'GET', tracePath && (({ params: [traceId] }) => traceDetail(tracePath, traceId))),
+    route('/api/traces/:traceId/events/:eventId/body', 'GET', tracePath &&
+      (({ params: [traceId, id] }) => traceEventBody(tracePath, traceId, id))),
+    route('/api/model', 'GET', async () => store.publicModel(await store.model())),
+    route('/api/model/test', 'POST', ({ data }) => store.configure(data, false)),
+    route('/api/model/save', 'POST', ({ data }) => store.configure(data, true)),
+  ];
+  async function dispatch(request) {
+    const { req, route: matched } = request;
+    const post = req.method === 'POST';
+    if (post && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
+    if (matched?.access !== 'login') auth.require(req);
+    const data = post ? await input(req) : {};
+    return invokeRoute({ ...request, data });
+  }
+  return httpServer(assets, files, routes, { server, dispatch, knowledge });
 }

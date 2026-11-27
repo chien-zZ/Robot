@@ -2,21 +2,41 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>回声 · 机器人管理台</title><link rel="stylesheet" href="/app.css"><script type="module" src="/app.js"></script></head>
 <body>
-<section id="login" hidden>
-  <div class="login-box"><div class="brand"><b class="mark" aria-hidden="true">◒</b>回声</div>
-  <h1>登录管理台</h1><form id="credentials">
-    <label>管理员口令<input type="password" name="password" required autocomplete="current-password"></label>
-    <button class="primary">登录</button><p role="alert" id="login-error"></p>
-  </form></div>
+<section id="login" aria-labelledby="login-title" hidden>
+  <header class="login-header">
+    <div class="brand"><b class="mark" aria-hidden="true">∿</b>回声</div>
+  </header>
+  <div class="login-content">
+    <h1 id="login-title">登录管理台</h1>
+    <form id="credentials">
+      <div class="login-field">
+        <label for="admin-password">管理员口令</label>
+        <input id="admin-password" type="password" name="password" required
+          autocomplete="current-password" aria-describedby="login-error">
+        <p role="alert" id="login-error"></p>
+      </div>
+      <button class="primary" type="submit">登录</button>
+    </form>
+  </div>
 </section>
-<div id="shell" hidden><aside>
-  <div class="brand"><b class="mark" aria-hidden="true">◒</b>回声</div>
-  <p class="side-title">管理工作台</p>
-  <nav aria-label="主导航"><a href="#robots">机器人</a><a href="#directory">回复名单</a><a href="#model">模型设置</a></nav>
-  <button id="logout" class="quiet">退出管理台</button>
-</aside>
-<main><div class="breadcrumb">工作台 <span aria-hidden="true">/</span> <strong id="crumb"></strong></div>
-  <header><h1 id="title">机器人</h1><button class="secondary" id="refresh">刷新</button></header>
+<div id="shell" hidden><header class="masthead"><div class="masthead-inner glass">
+  <div class="shell-identity">
+    <div class="brand"><b class="mark" aria-hidden="true">∿</b>回声</div>
+    <button class="quiet" id="logout">退出</button>
+  </div>
+  <nav aria-label="主导航">
+    <a href="#robots">机器人</a><a href="#directory">回复名单</a><a href="#model">模型设置</a>
+    <a href="#traces">请求追踪</a>
+  </nav>
+</div></header>
+<main class="console">
+  <header class="page-heading">
+    <h1 id="title">机器人</h1>
+    <div class="actions">
+      <span id="context-actions"></span>
+      <button class="secondary" id="refresh">刷新</button>
+    </div>
+  </header>
   <p id="notice" role="status" aria-live="polite"></p><div id="view"></div>
 </main></div>
 <noscript>请启用 JavaScript 使用机器人管理台。</noscript></body></html>

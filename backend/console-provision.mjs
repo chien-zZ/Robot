@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { problem } from './console-store.mjs';
+import { problem } from './http-errors.mjs';
 import { wechatSlot } from './console-wechat.mjs';
 
 const run = promisify(execFile);

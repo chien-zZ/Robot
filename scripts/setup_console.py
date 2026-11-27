@@ -47,7 +47,7 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
     settings_path = STATE / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {
         "databasePassword": secrets.token_hex(24),
-        "key": secrets.token_hex(32), "slots": [], "wechat": False, "port": 16880, "databasePort": 25433,
+        "key": secrets.token_hex(32), "slots": [], "wechat": False, "port": 8080, "databasePort": 25433,
     }
     instances = settings["slots"]
     if slots is None:

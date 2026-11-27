@@ -71,9 +71,11 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const connection = once(server, 'connection');
-  const handle = createHandler(config, ':memory:', async () => '收到');
+  const modelConfig = { ...config, reply: { mode: 'model' } };
+  const draft = '# 收到\n\n3. **办理** [手册](https://example.org/manual)\n4. 使用 `a*b`\n\n资料来源\n[1] 手册.md';
+  const handle = createHandler(modelConfig, ':memory:', async () => draft);
   const completed = Promise.withResolvers();
-  const { close } = connectQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
+  const { close, sendReminder } = connectQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
     QQ_TOKEN: 'test-only', QQ_WS_PORT: String(server.address().port),
   });
   t.after(() => { close(); server.close(); });
@@ -83,9 +85,29 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   peer.send(JSON.stringify({ ...group, message: [mention('99'), segment('在吗')] }));
   const action = JSON.parse((await sent)[0].toString());
   assert.equal(action.action, 'send_group_msg');
-  assert.deepEqual(action.params, { group_id: '22', message: [segment('（该消息为机器人自动回复）\n收到')] });
+  const body = '收到\n\n3、办理 手册（https://example.org/manual）\n4、使用 a*b\n\n资料来源\n[1] 手册.md';
+  assert.deepEqual(action.params, { group_id: '22', message: [segment('（该消息为机器人自动回复）\n' + body)] });
   peer.send(JSON.stringify({ status: 'ok', retcode: 0, echo: action.echo }));
   await completed.promise;
+
+  const login = once(peer, 'message');
+  const reminder = sendReminder({ account: '99', chat: '11', text: '**按原样发送**' });
+  const [loginPacket] = await login;
+  const reminderSend = once(peer, 'message');
+  peer.send(JSON.stringify({ status: 'ok', retcode: 0, echo: JSON.parse(loginPacket).echo, data: { user_id: 99 } }));
+  const packet = JSON.parse((await reminderSend)[0]);
+  assert.equal(packet.action, 'send_private_msg');
+  assert.deepEqual(packet.params, { user_id: '11', message: [segment('（该消息为机器人自动回复）\n提醒：**按原样发送**')] });
+  peer.send(JSON.stringify({ status: 'ok', retcode: 0, echo: packet.echo }));
+  await reminder;
+});
+
+test('固定回复中的字面 Markdown 符号原样发送', async () => {
+  const fixed = { ...config, reply: { mode: 'fixed', text: '**按原样发送**' } };
+  const handle = createHandler(fixed, ':memory:', async () => fixed.reply.text);
+  const sent = [];
+  await handle(wxEvent({}), value => sent.push(value));
+  assert.deepEqual(sent, [fixed.reply.text]);
 });
 
 test('模型模式向兼容接口提交本条消息并取回文本', async t => {

@@ -1,0 +1,30 @@
+import { readFileSync } from 'node:fs';
+
+const validPort = value => Number.isInteger(value) && value >= 1 && value <= 65535;
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+
+export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
+  let settings;
+  try {
+    settings = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? 'JSON 格式无效'
+      : error.code === 'ENOENT' ? '文件不存在，请先执行部署准备' : '无法读取文件';
+    throw Error(`无法加载管理台配置 ${path}（${reason}）`);
+  }
+
+  const invalid = field => { throw Error(`管理台配置 ${path} 中的 ${field} 无效`); };
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) invalid('根对象');
+  const adminPort = developmentPort ?? settings.port;
+  const webChatPort = settings.webChatPort ?? 9090;
+  if (!validPort(adminPort)) invalid('port');
+  if (webChatEnabled && (!validPort(webChatPort) || webChatPort === adminPort)) invalid('webChatPort（需使用独立有效端口）');
+  if (!validPort(settings.databasePort)) invalid('databasePort');
+  if (!nonempty(settings.databasePassword)) invalid('databasePassword');
+  if (typeof settings.key !== 'string' || !/^[a-f\d]{64}$/iu.test(settings.key)) invalid('key');
+  if (!Array.isArray(settings.slots)) invalid('slots');
+  for (const [index, slot] of settings.slots.entries()) {
+    if (!slot || !nonempty(slot.id) || (!slot.removing && (!validPort(slot.port) || !nonempty(slot.token)))) invalid(`slots[${index}]`);
+  }
+  return { settings, adminPort, webChatPort };
+}

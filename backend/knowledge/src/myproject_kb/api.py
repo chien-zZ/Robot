@@ -4,10 +4,11 @@ import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from anyio import CapacityLimiter
+from anyio import CapacityLimiter, create_task_group, sleep, to_thread
 from fastapi import Depends, FastAPI, HTTPException, Request
 from myproject_model_settings import ModelSettingsError
 
+from .agent_trace import drain_trace_cleanup, trace_request
 from .db import require_current
 from .model_settings import MODEL_FIELDS, ModelKind, settings_store
 from .runs_store import RunStore, RunStoreUnavailable, run_engine
@@ -40,12 +41,35 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
-            yield
+            async with create_task_group() as tasks:
+                tasks.start_soon(retry_trace_cleanup)
+                try:
+                    yield
+                finally:
+                    tasks.cancel_scope.cancel()
         finally:
             if run_store is not None:
                 run_store.engine.dispose()
 
+    async def retry_trace_cleanup():
+        while True:
+            await to_thread.run_sync(drain_trace_cleanup, database)
+            await sleep(5)
+
     app = FastAPI(title="MyProject KB", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def agent_trace(request, call_next):
+        route = request.url.path
+        authorization = request.headers.get("authorization", "").encode("latin-1")
+        if route not in {"/v1/ask", "/v1/evidence", "/v1/admin/models/chat/test", "/v1/admin/models/embedding/test"}:
+            return await call_next(request)
+        if not hmac.compare_digest(authorization, expected):
+            return await call_next(request)
+        return await trace_request(
+            database.with_name("agent-trace.sqlite3"), request.headers.get("x-robot-trace-id"),
+            route, lambda: call_next(request),
+        )
 
     def authenticate(request: Request) -> Caller:
         authorization = request.headers.getlist("authorization")

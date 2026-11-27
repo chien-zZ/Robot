@@ -1,17 +1,18 @@
 .confirmation {
   width: min(440px, 90vw);
+  max-block-size: 85dvh;
   border: 1px solid var(--separator);
   border-radius: var(--radius-lg);
   padding: var(--space-xl);
   color: var(--text-primary);
   background: var(--bg-elevated);
   overflow-wrap: anywhere;
+  overflow: auto;
   box-shadow: var(--shadow-xl);
 }
 
 .confirmation::backdrop {
   background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(8px);
 }
 
 .confirmation .actions {

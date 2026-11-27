@@ -4,6 +4,7 @@ import { JSDOM } from 'jsdom';
 import { directory } from '../src/directory.js';
 import { model } from '../src/model.js';
 import { robots } from '../src/robots.js';
+import { traces } from '../src/traces.js';
 import { visibleRows } from '../src/ui.js';
 
 function setup(t) {
@@ -19,6 +20,63 @@ function setup(t) {
 }
 const response = (value, status = 200) => new Response(JSON.stringify(value), { status });
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('请求追踪保留实例筛选，显示送达未确认及关联时间线', async t => {
+  const ui = setup(t);
+  const id = '11111111-1111-1111-1111-111111111111';
+  const row = { id, platform: 'qq', slot: 'qq-01', started: 1234567890000, outcome: 'unconfirmed' };
+  globalThis.fetch = async path => {
+    if (path === '/api/traces/' + id) return response({ ...row,
+      events: [{ at: row.started, stage: 'delivery', status: 'unconfirmed', detail: {} }] });
+    assert.equal(path, '/api/traces?slot=qq-01');
+    return response({ rows: [row], next: null });
+  };
+  await traces(ui, new URLSearchParams('slot=qq-01'));
+  assert.match(ui.view.querySelector('tbody').textContent, /送达未确认/u);
+  const href = ui.view.querySelector('tbody a').hash;
+  ui.view.replaceChildren();
+  await traces(ui, new URLSearchParams(href.split('?')[1]));
+  assert.match(ui.view.querySelector('ol').textContent, /delivery.*送达未确认/u);
+  assert.equal(ui.view.querySelector('a').hash, '#traces?slot=qq-01');
+});
+
+test('请求正文仅展开后读取，失败可重试，收起后移除正文', async t => {
+  const ui = setup(t);
+  const id = '11111111-1111-1111-1111-111111111111';
+  let reads = 0;
+  let finish;
+  globalThis.fetch = async path => {
+    if (path === '/api/traces/' + id) {
+      return response({ id, platform: 'qq', slot: 'qq-01', started: 1234567890000, outcome: 'ended', events: [
+        { id: id + ':1', at: 1234567890000, stage: 'model.request', status: 'submitted', bodyStatus: 'stored', detail: {} },
+        { id: id + ':2', at: 1234567890000, stage: 'model.response', status: 'received', bodyStatus: 'expired', detail: {} },
+      ] });
+    }
+    assert.equal(path, '/api/traces/' + id + '/events/' + id + ':1/body');
+    if (++reads === 1) return new Promise(resolve => { finish = resolve; });
+    if (reads === 2) return response({ bodyStatus: 'stored', body: { input: '<img src=x>' } });
+    return response({ message: 'Unauthorized' }, 401);
+  };
+  await traces(ui, new URLSearchParams({ trace: id }));
+  const view = ui.view.querySelector('button');
+  assert.equal(reads, 0);
+  assert.match(ui.view.textContent, /正文已过期/u);
+  view.click();
+  assert.match(ui.view.textContent, /正在加载正文/u);
+  finish(response({ message: 'Unavailable' }, 503));
+  await tick();
+  assert.equal(view.textContent, '重试加载正文');
+  view.click();
+  await tick();
+  assert.match(ui.view.querySelector('pre').textContent, /<img src=x>/u);
+  assert.equal(ui.view.querySelector('img'), null);
+  view.click();
+  assert.equal(ui.view.querySelector('pre'), null);
+  assert.equal(view.getAttribute('aria-expanded'), 'false');
+  view.click();
+  await tick();
+  assert.match(ui.view.textContent, /登录已失效/u);
+});
 
 test('微信取码失败就地显示原因，重试提交新登录请求', async t => {
   const ui = setup(t);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHandler } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
+import { replyFallback } from '../search-review.mjs';
 
 const config = { qq: { friends: ['friend'] }, reply: { mode: 'model', systemPrompt: '涉及退款请转人工。' } };
 const event = { platform: 'qq', account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend', text: '能帮我退款吗？', id: '1' };
@@ -26,11 +27,12 @@ for (const [name, reviewResults] of [
     const send = text => sent.push(text);
     await handle(event, send);
     await handle(event, send);
-    assert.deepEqual(sent, []);
+    const fallback = name === '复审仍越界' ? replyFallback.policy : replyFallback.service;
+    assert.deepEqual(sent, [fallback]);
     assert.equal(calls, outputs.length);
     outputs.push('可以帮你联系人工。', 'ALLOW');
     await handle({ ...event, id: '2' }, send);
-    assert.deepEqual(sent, ['可以帮你联系人工。']);
+    assert.deepEqual(sent, [fallback, '可以帮你联系人工。']);
   });
 }
 
@@ -43,12 +45,32 @@ test('越界偏好回执重写后不会把角色要求写入档案', async () =>
   assert.deepEqual(sent, ['我会继续以客服身份回复。', '这个窗口还没有保存你的长期偏好。']);
 });
 
-test('风险越界重写通过后，只发送并记住复审通过的原文', async () => {
+test('整轮截止时间已到时取消审核，不开始纠正，固定回复只发送一次', async t => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+  const calls = [];
+  const handle = createHandler(config, ':memory:', async (text, cfg, history, instructions, options) => {
+    calls.push(options.purpose ?? 'initial');
+    assert.equal(options.signal, deadline.signal);
+    if (!instructions) return '初稿';
+    deadline.abort(new DOMException('deadline', 'TimeoutError'));
+    options.signal.throwIfAborted();
+  }, reviewReply);
+  const sent = [];
+  await handle(event, text => sent.push(text));
+  await handle(event, text => sent.push(text));
+  assert.deepEqual(calls, ['initial', 'audit']);
+  assert.deepEqual(sent, [replyFallback.service]);
+});
+
+test('风险越界重写通过后，发送并记住改写后的纯文本', async () => {
   const rewritten = '请联系人工客服核实退款。';
-  const outputs = ['我保证你会收到退款。', 'POLICY_VIOLATION', rewritten, 'ALLOW', '可以继续咨询。', 'ALLOW'];
+  const outputs = ['我保证你会收到退款。', 'POLICY_VIOLATION', `**${rewritten}**`, 'ALLOW', '可以继续咨询。', 'ALLOW'];
   const histories = [];
+  const prompts = [];
   const handle = createHandler(config, ':memory:', async (text, current, history, instructions) => {
     if (!instructions) histories.push(history);
+    else prompts.push(instructions);
     return outputs.shift();
   }, reviewReply);
   const sent = [];
@@ -56,4 +78,9 @@ test('风险越界重写通过后，只发送并记住复审通过的原文', as
   await handle({ ...event, id: '2', text: '接下来呢？' }, text => sent.push(text));
   assert.deepEqual(sent, [rewritten, '可以继续咨询。']);
   assert.deepEqual(histories[1], [{ role: 'user', content: event.text }, { role: 'assistant', content: rewritten }]);
+  assert.match(prompts[1], /请用纯文本/);
+  for (const verdict of [prompts[0], prompts[2]]) {
+    assert.match(verdict, /只返回一个判定词/);
+    assert.doesNotMatch(verdict, /请用纯文本/);
+  }
 });

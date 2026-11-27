@@ -1,5 +1,7 @@
+import { record, traced } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { ToolError, toolFailure, toolSuccess } from './tool-result.mjs';
 
 const code = { type: 'string', description: '查看提醒返回的 R- 开头提醒编号' };
 const text = { type: 'string', description: '用户要求到时提醒的内容' };
@@ -19,8 +21,8 @@ const isoTime = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\
 function parseTime(value, now) {
   const date = typeof value === 'string' && value.match(isoTime)?.[1];
   const ms = Date.parse(value);
-  if (!date || !Number.isFinite(ms) || new Date(date).toISOString().slice(0, 10) !== date) throw Error('请输入有效的日期时间，包含时区偏移。');
-  if (ms <= now) throw Error('提醒时间必须晚于现在。');
+  if (!date || !Number.isFinite(ms) || new Date(date).toISOString().slice(0, 10) !== date) throw new ToolError('INVALID_REMINDER_TIME', '请输入有效的日期时间，包含时区偏移。');
+  if (ms <= now) throw new ToolError('REMINDER_TIME_IN_PAST', '提醒时间必须晚于现在。');
   return ms;
 }
 
@@ -47,21 +49,25 @@ export class ReminderService {
     const allowed = event.kind === 'friend' && event.account && event.chat === event.sender && event.sender;
     const owner = [slot, event.platform, event.account, event.chat];
     let save;
+    let code;
     return {
+      get code() { return code; },
       get pending() { return Boolean(save); },
       run: (name, args) => {
-        if (!allowed) return { error: '一次性提醒只支持本人私聊。' };
+        if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人私聊。');
         try {
           if (name === 'list_reminders') {
             const rows = this.db.prepare(`SELECT * FROM private_reminders WHERE ${ownerWhere} AND state IN ('pending','unconfirmed') ORDER BY due`);
-            return { reminders: rows.all(...owner).map(summary) };
+            return toolSuccess(name, { reminders: rows.all(...owner).map(summary) });
           }
-          if (save) return { error: '每条消息只可变更一条提醒。' };
+          if (save) return toolFailure(name, 'REMINDER_CHANGE_LIMIT', '每条消息只可变更一条提醒。');
           const plan = this.plan(owner, name, args);
           save = plan.save;
-          return { pending: true, reminder: summary(plan.row) };
+          code = plan.row.code;
+          return toolSuccess(name, { pending: true, reminder: summary(plan.row) });
         } catch (error) {
-          return { error: error.message };
+          if (error instanceof ToolError) return toolFailure(name, error.code, error.message);
+          return toolFailure(name, 'REMINDER_OPERATION_FAILED', '提醒操作失败，请重试。');
         }
       },
       commit() {
@@ -73,10 +79,10 @@ export class ReminderService {
 
   plan(owner, name, args) {
     const db = this.db;
-    if (!['create_reminder', 'cancel_reminder', 'reschedule_reminder'].includes(name)) throw Error('未知提醒操作。');
+    if (!['create_reminder', 'cancel_reminder', 'reschedule_reminder'].includes(name)) throw new ToolError('UNKNOWN_TOOL', '未知提醒操作。');
     const due = name === 'cancel_reminder' ? undefined : parseTime(args?.dueAt, this.now());
     if (name === 'create_reminder') {
-      if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > 500) throw Error('提醒内容应为 1 至 500 字。');
+      if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 500) throw new ToolError('INVALID_REMINDER_TEXT', '提醒内容应为 1 至 500 字。');
       const row = { code: 'R-' + randomUUID(), due, text: args.text.trim(), state: 'pending' };
       return { row, save: () => {
         if (due <= this.now()) throw Error('提醒时间已过，请重新设置。');
@@ -85,7 +91,7 @@ export class ReminderService {
       } };
     }
     const row = db.prepare(`SELECT * FROM private_reminders WHERE ${ownerWhere} AND code=? AND state='pending'`).get(...owner, args?.code ?? '');
-    if (!row) throw Error('本私聊中找不到这条待办提醒。');
+    if (!row) throw new ToolError('REMINDER_NOT_FOUND', '本私聊中找不到这条待办提醒。');
     const updated = { ...row, due: due ?? row.due, state: due == null ? 'cancelled' : 'pending' };
     return { row: updated, save: () => {
       if (due != null && due <= this.now()) throw Error('新的提醒时间已过，请重新设置。');
@@ -103,15 +109,26 @@ export class ReminderService {
     const claim = this.db.prepare("UPDATE private_reminders SET state=? WHERE code=? AND version=? AND state='pending'");
     for (const row of rows) {
       const item = { ...summary(row), slot: row.slot, platform: row.platform, account: row.account, kind: 'friend', chat: row.chat, sender: row.chat };
-      let send;
-      try { send = await prepare(item); } catch { continue; }
-      if (send === false) claim.run('revoked', row.code, row.version);
-      if (typeof send !== 'function' || !claim.run('unconfirmed', row.code, row.version).changes) continue;
-      // A disconnected client may already have accepted the send. Keep the claim across restarts.
-      try {
-        await send();
-        this.db.prepare("UPDATE private_reminders SET state='sent' WHERE code=?").run(row.code);
-      } catch { console.warn('提醒提交后未获确认，请查看提醒状态'); }
+      await traced(item.platform, item.slot, null, () => this.deliverItem(item, row, claim, prepare), { capture: false });
+    }
+  }
+
+  async deliverItem(item, row, claim, prepare) {
+    const detail = { code: item.code };
+    let send;
+    try { send = await prepare(item); }
+    catch { record('reminder.delivery', 'prepare_failed', detail); return; }
+    if (send === false && claim.run('revoked', row.code, row.version).changes) record('reminder.delivery', 'revoked', detail);
+    if (typeof send !== 'function' || !claim.run('unconfirmed', row.code, row.version).changes) return;
+    // A disconnected client may already have accepted the send. Keep the claim across restarts.
+    try {
+      record('reminder.delivery', 'submitting', detail);
+      await send();
+      this.db.prepare("UPDATE private_reminders SET state='sent' WHERE code=?").run(row.code);
+      record('reminder.delivery', 'sent', detail);
+    } catch {
+      record('reminder.delivery', 'unconfirmed', detail);
+      console.warn('提醒提交后未获确认，请查看提醒状态');
     }
   }
 

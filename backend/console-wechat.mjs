@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseEnv, promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { problem } from './console-store.mjs';
+import { problem } from './http-errors.mjs';
 import { startWindowsWechat } from './wechat-windows.mjs';
 
 const root = '/accounts/robot';

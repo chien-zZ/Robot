@@ -14,6 +14,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from myproject_model_settings import ModelConfiguration
 
+from .agent_trace import record
+
 BATCH_SIZE = 64
 MAX_DIMENSIONS = 8192
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -99,6 +101,9 @@ class EmbeddingClient:
             remaining = deadline - monotonic()
             if remaining <= 0:
                 break
+            started = monotonic()
+            detail = {"attempt": attempt + 1, "count": len(texts)}
+            record("embedding.request", "submitted", **detail)
             try:
                 with opener.open(request, timeout=min(30, remaining)) as response:
                     payload = bytearray()
@@ -108,14 +113,19 @@ class EmbeddingClient:
                             raise ValueError("Embedding response limit exceeded")
                     if monotonic() >= deadline:
                         break
-                    return parse_vectors(payload, len(texts))
+                    vectors = parse_vectors(payload, len(texts))
+                    record("embedding.response", "received", **detail, dimensions=vector_dimensions(vectors[0]),
+                           ms=round((monotonic() - started) * 1000))
+                    return vectors
             except HTTPError as exc:
+                record("embedding.response", "http_error", **detail, http=exc.code)
                 exc.close()
                 if exc.code not in RETRYABLE_STATUS:
                     break
             except (URLError, OSError, HTTPException):
-                pass
+                record("embedding.response", "network_error", **detail)
             except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                record("embedding.response", "invalid_response", **detail)
                 break
             if attempt == 0 and deadline - monotonic() > 0.25:
                 sleep(0.25)

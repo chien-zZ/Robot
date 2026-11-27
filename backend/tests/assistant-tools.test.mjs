@@ -19,7 +19,9 @@ function scriptedModel(t, name, args, afterTool) {
       return Response.json({ status: 'completed', output: [call] });
     }
     assert.equal(result.call_id, 'operation');
-    const text = afterTool(JSON.parse(result.output));
+    const payload = JSON.parse(result.output);
+    assert.equal(payload.tool, name);
+    const text = afterTool(payload);
     const message = { type: 'message', content: [{ type: 'output_text', text }] };
     return Response.json({ status: 'completed', output: [message] });
   });
@@ -64,7 +66,13 @@ test('提醒内容可以包含网址，读取网页时只开放读取权限', ()
 
 for (const platform of ['qq', 'wechat']) {
   test(platform + ' 普通消息计算分摊金额并仅发送结果', async t => {
-    scriptedModel(t, 'calculate', { expression: '268*85%/3', decimalPlaces: 2 }, result => '每人 ' + result.result + ' 元');
+    const expression = '268*85%/3';
+    scriptedModel(t, 'calculate', { expression, decimalPlaces: 2 }, result => {
+      assert.deepEqual(result, {
+        tool: 'calculate', ok: true, data: { expression, result: 75.93, rounded: true }, error: null,
+      });
+      return '每人 ' + result.data.result + ' 元';
+    });
     const sent = [];
     const handle = conversation(replyRuntime(':memory:'));
     await handle(event(platform, '268 元打八五折，三人平摊到分是多少？'), text => sent.push(text));
@@ -76,12 +84,12 @@ test('读取本轮给出的链接并保留实际读到的最终网址', async t 
   const url = 'https://example.org/notice';
   const finalUrl = 'https://example.org/news/7';
   scriptedModel(t, 'read_url', { url }, page => {
-    assert.equal(page.url, finalUrl);
+    assert.equal(page.data.url, finalUrl);
     return '报名在周五截止。';
   });
   const readUrl = async args => {
     assert.equal(args.url, url);
-    return { title: '报名公告', url: finalUrl, text: '本周五截止报名。' };
+    return { tool: 'read_url', ok: true, data: { title: '报名公告', url: finalUrl, text: '本周五截止报名。' }, error: null };
   };
   const handle = conversation(replyRuntime(':memory:'), undefined, { readUrl });
   const sent = [];
@@ -98,7 +106,8 @@ test('历史中同主机的链接须在本轮再次给出才能读取', async t 
   const seed = runtime.handler(config, async () => '收到');
   await seed({ ...event('wechat', '之前的公告 ' + previous), id: 'earlier' }, () => true);
   scriptedModel(t, 'read_url', { url: previous }, result => {
-    assert.ok(result.error);
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'URL_NOT_PROVIDED');
     return '需要你提供该页的链接。';
   });
   const readUrl = async () => { reads++; throw Error('不应读取'); };
@@ -124,7 +133,7 @@ for (const verdict of ['allow', 'reject', 'rewrite']) {
     const handle = conversation(runtime, review);
     const sent = [];
     await handle(current, text => sent.push(text), async () => true);
-    const rows = runtime.reminders.session(current).run('list_reminders', {}).reminders;
+    const rows = runtime.reminders.session(current).run('list_reminders', {}).data.reminders;
     if (verdict === 'allow') {
       assert.equal(rows.length, 1);
       assert.equal(rows[0].text, '交作业');
@@ -134,7 +143,7 @@ for (const verdict of ['allow', 'reject', 'rewrite']) {
       assert.ok(sent[0].includes('交作业'));
     } else {
       assert.equal(rows.length, 0);
-      if (verdict === 'reject') assert.equal(sent.length, 0);
+      if (verdict === 'reject') assert.deepEqual(sent, ['这次没能完成查询，请稍后再试。']);
       assert.ok(sent.every(text => !text.includes('R-')));
     }
   });

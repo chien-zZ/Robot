@@ -3,11 +3,15 @@
 import json
 import re
 from dataclasses import dataclass, field
+from time import monotonic
+from uuid import uuid4
 
 from anyio import fail_after
 from httpx import AsyncClient, HTTPError, InvalidURL
 from myproject_model_settings import ModelConfiguration
 from pydantic import BaseModel, ConfigDict, Field
+
+from .agent_trace import record
 
 CHAT_DEADLINE_SECONDS = 45
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -78,6 +82,13 @@ class ChatClient:
         headers = {"Accept-Encoding": "identity"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        attempt = str(uuid4())
+        started = monotonic()
+        detail = {"attempt": attempt, "purpose": "connection_test" if timeout == 8 else "knowledge_answer"}
+        model = self.model if not self.api_key else self.model.replace(self.api_key, "[redacted]")
+        detail.update(model=model, path="/chat/completions")
+        record("model.request", "submitted", payload=data, secret=self.api_key, **detail)
+        http = None
         try:
             raw = bytearray()
             # 限制请求总时长和正文大小。证据和凭证只发往配置的地址。
@@ -86,6 +97,7 @@ class ChatClient:
                     AsyncClient(trust_env=False, follow_redirects=False, timeout=None) as client,
                     client.stream("POST", self.url, json=data, headers=headers) as response,
                 ):
+                    http = response.status_code
                     response.raise_for_status()
                     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                         raise ValueError
@@ -93,9 +105,23 @@ class ChatClient:
                         if len(raw) + len(block) > MAX_RESPONSE_BYTES:
                             raise ValueError
                         raw.extend(block)
-            choice = json.loads(raw)["choices"][0]
+            result = json.loads(raw)
+            choice = result["choices"][0]
             if not isinstance(choice, dict):
                 raise TypeError
+            usage = result.get("usage")
+            tokens = {
+                name: usage[name] for name in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if isinstance(usage, dict) and type(usage.get(name)) is int
+            }
+            response_id = result.get("id")
+            if not isinstance(response_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", response_id):
+                response_id = None
+            if self.api_key and response_id and self.api_key in response_id:
+                response_id = None
+            record("model.response", "received", payload=result, secret=self.api_key,
+                   **detail, http=http, ms=round((monotonic() - started) * 1000), tokens=tokens,
+                   providerResponse=response_id)
             return choice
         except (
             HTTPError,
@@ -106,7 +132,9 @@ class ChatClient:
             TypeError,
             ValueError,
             RecursionError,
-        ):
+        ) as exc:
+            record("model.response", "timeout" if isinstance(exc, TimeoutError) else "failed",
+                   **detail, http=http, ms=round((monotonic() - started) * 1000))
             # 上游错误可能包含资料和凭证，统一替换为无上下文的异常。
             raise ChatUnavailable from None
 

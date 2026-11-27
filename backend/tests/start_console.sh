@@ -36,7 +36,9 @@ case "$(basename "$0")" in
         "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
       *'up -d') test -e migration.applied; touch qq.started ;;
     esac ;;
-  curl) test -e service.active && test -e qq.started ;;
+  curl)
+    test -e service.active && test -e qq.started
+    printf '%s\n' "${@: -1}" >> web.probes ;;
   python3)
     if [[ "$1 ${2:-}" == '-c import venv, ensurepip' && -f missing.ensurepip ]]; then exit 1; fi
     if [[ "$1 ${2:-}" == '-m venv' ]]; then
@@ -59,6 +61,7 @@ bash start.sh
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
+printf '%s\n' 'http://127.0.0.1:8080/healthz' 'http://127.0.0.1:8080/' | diff - web.probes
 python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
 cp .qq-console/settings.json original.json
 cp .qq-console/admin-password.txt original-password

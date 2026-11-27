@@ -1,4 +1,7 @@
+import { attemptId, record, safeIdentifier } from './agent-trace.mjs';
 import { turnTools } from './assistant-tools.mjs';
+import { toolFailure, toolSuccess } from './tool-result.mjs';
+import { ModelBudgetExceeded } from './model-budget.mjs';
 
 const limit = 1500;
 const offline = '本轮无法访问网络。涉及最新或需查证的信息，请说明无法核实，不要声称已经搜索。';
@@ -26,16 +29,12 @@ const yearCorrection = /(?:今年|现在)[\s，、：]*(?:不是|已经是|已�
 const hypothetical = /(?:假如|假设|如果|设想|虚构|历史上)/u;
 const chatOnly = /only supports? (?:the )?chat|responses.{0,50}(?:not supported|unsupported)|(?:unsupported|does not support).{0,50}responses/iu;
 const toolRejected = /web_search|function_call|get_current_time|\bfunctions?\b|\btools?\b|invalid JSON body|\binclude\b/iu;
+const searchResults = 'web_search_call.results';
 
-function currentTime(args, now) {
-  let parsed;
-  try {
-    parsed = JSON.parse(args);
-  } catch {
-    return { error: '取时参数无效。' };
+function currentTime(parsed, now) {
+  if (Object.keys(parsed).some(key => key !== 'timeZone')) {
+    return toolFailure(timeTool.name, 'INVALID_ARGUMENTS', '取时参数无效。');
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
-      Object.keys(parsed).some(key => key !== 'timeZone')) return { error: '取时参数无效。' };
   const timeZone = Object.hasOwn(parsed, 'timeZone') ? parsed.timeZone : defaultTimeZone;
   let formatter;
   try {
@@ -45,12 +44,12 @@ function currentTime(args, now) {
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
     });
   } catch {
-    return { error: '时区无效，请使用 IANA 时区名称。' };
+    return toolFailure(timeTool.name, 'INVALID_TIME_ZONE', '时区无效，请使用 IANA 时区名称。');
   }
   try {
-    return { timeZone, dateTime: formatter.format(now()) };
+    return toolSuccess(timeTool.name, { timeZone, dateTime: formatter.format(now()) });
   } catch {
-    return { error: clockUnavailable };
+    return toolFailure(timeTool.name, 'CLOCK_UNAVAILABLE', clockUnavailable);
   }
 }
 
@@ -60,7 +59,7 @@ function isSearchCall(item) {
 
 function citationLinks(parts) {
   return parts.flatMap(part => part.annotations ?? [])
-    .filter(annotation => annotation.type === 'url_citation').map(annotation => annotation.url).filter(publicLink);
+    .filter(annotation => annotation.type === 'url_citation' && !annotation.uncited).map(annotation => annotation.url).filter(publicLink);
 }
 
 function textParts(output) {
@@ -93,13 +92,31 @@ export function withSources(text, links, label = '搜索来源') {
   return body.trim().slice(0, limit - footer.length).trimEnd() + footer;
 }
 
-function readAnswer(data, onSources, earlierOutput = [], notices = [], readLinks = []) {
+function searchMaterial(output) {
+  const calls = output.filter(isSearchCall);
+  const annotations = textParts(output).flatMap(part => part.annotations ?? []).filter(item => item.type === 'url_citation');
+  const entries = [...calls.flatMap(call => call.results ?? []), ...annotations];
+  const excerpts = entries.filter(item => publicLink(item.url) && typeof (item.snippet ?? item.content) === 'string')
+    .map(item => ({ url: item.url, title: typeof item.title === 'string' ? item.title.slice(0, 240) : '',
+      excerpt: (item.snippet ?? item.content).trim().slice(0, 2400) })).filter(item => item.excerpt);
+  return { searched: calls.length > 0 || annotations.length > 0, excerpts };
+}
+
+function readAnswer(data, options, earlierOutput = [], notices = [], readLinks = []) {
   if (data.status !== 'completed' || !Array.isArray(data.output)) throw Error('模型回答未完成');
   const texts = textParts(data.output);
   const message = texts.map(part => part.text).join('\n').trim();
   const text = [...notices.filter(notice => !message.includes(notice)), message].join('\n').trim();
   if (!text) throw Error('模型回复为空');
   const calls = [...earlierOutput, ...data.output].filter(isSearchCall);
+  if (options.onSearch) {
+    const { searched, excerpts } = searchMaterial([...earlierOutput, ...data.output]);
+    if (searched) {
+      record('search.evidence', 'collected', { count: excerpts.length });
+      options.onSearch(excerpts);
+      return text.slice(0, limit);
+    }
+  }
   const citations = citationLinks(texts);
   if (!citations.length) citations.push(...citationLinks(textParts(earlierOutput)));
   if (!calls.length && !citations.length && !readLinks.length) return text.slice(0, limit);
@@ -109,7 +126,7 @@ function readAnswer(data, onSources, earlierOutput = [], notices = [], readLinks
   for (const url of readLinks) if (!links.includes(url)) links.push(url);
   if (!links.length) return '本次搜索未返回可核对的来源链接，暂时无法核实答案。';
   const label = readLinks.length ? '网页来源' : '搜索来源';
-  onSources?.(links, label);
+  options.onSources?.(links, label);
   return withSources(text, links, label);
 }
 
@@ -125,30 +142,95 @@ export function unavailableToolReply(text, options) {
   if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
 }
 
-async function toolResult(call, local, now, clockRead) {
-  if (call.name === timeTool.name) return currentTime(call.arguments, now);
-  let args;
-  try { args = JSON.parse(call.arguments); } catch { return { error: '工具参数格式无效。' }; }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return { error: '工具参数格式无效。' };
-  return local.run(call.name, args, clockRead);
+function toolArguments(call) {
+  try {
+    const args = JSON.parse(call.arguments);
+    if (args && typeof args === 'object' && !Array.isArray(args)) return args;
+  } catch { return undefined; }
 }
 
-async function finishAnswer(post, body, response, options, needsClock, local) {
+async function toolResult(call, local, now, clockRead, details) {
+  const clock = call.name === timeTool.name;
+  const args = toolArguments(call);
+  if (!args) return toolFailure(call.name, 'INVALID_ARGUMENTS', clock ? '取时参数无效。' : '工具参数格式无效。');
+  record('tool.admission', 'validated', details, args);
+  return clock ? currentTime(args, now) : local.run(call.name, args, clockRead);
+}
+
+async function executeWebTool(call, local, now, timeRead, details) {
+  const start = performance.now();
+  let result;
+  try { result = await toolResult(call, local, now, timeRead, details); }
+  catch (error) { record('tool.result', 'exception', details); throw error; }
+  record('tool.result', result.ok ? 'ok' : 'rejected', {
+    ...details, code: result.error?.code, ms: Math.round(performance.now() - start),
+  }, result);
+  if (result.ok && local.intent === 'list_reminders' && Array.isArray(result.data.reminders)) {
+    record('tool.destination', 'direct_reply', details);
+    return { answer: local.list(result.data.reminders) };
+  }
+  if (result.ok && result.data.pending) {
+    record('tool.destination', 'pending_commit', { ...details, code: result.data.reminder.code });
+    return { answer: local.confirmation(call.name, result.data.reminder) };
+  }
+  const output = JSON.stringify(result);
+  record('tool.destination', 'model_input', { ...details, nextAttempt: details.attempt && details.attempt + 1 }, {
+    type: 'function_call_output', call_id: call.call_id, output,
+  });
+  return { output, result };
+}
+
+function rejectToolBatch(calls, tools, round) {
+  if (round === 3) return 'round_limit';
+  if (calls.length > 12) return 'call_limit';
+  if (calls.some(call => !call.call_id || !tools?.some(tool => tool.name === call.name))) return 'invalid_call_or_tool';
+  const writes = ['create_reminder', 'cancel_reminder', 'reschedule_reminder'];
+  if (calls.length !== 1 && calls.some(call => writes.includes(call.name))) return 'multiple_with_write';
+}
+
+async function runWebAgent(post, input, firstResponse, options, needsClock, local) {
   const earlierOutput = [];
-  let input = body.input;
+  let body;
+  let attempt;
+  let calls = [];
+  let round = -1;
   let errors = [];
   let timeRead = false;
   let failedOperation = false;
   const failure = () => errors.join('\n') || (needsClock ? clockUnavailable : local.intent
     ? noConfirmation(local.intent) : local.requiresPage ? '本轮未能读取该网页。' : '本轮工具调用未完成，请重试。');
-  for (let round = 0; round <= 3; round++) {
+  const details = call => ({ tool: safeIdentifier(call.name), callId: safeIdentifier(call.call_id), attempt, round });
+
+  async function generate(messages) {
+    round++;
+    let response;
+    if (round === 0) {
+      const initial = await firstResponse();
+      if (typeof initial === 'string') return initial;
+      ({ response, body } = initial);
+    } else {
+      const toolMessages = new Map(messages.slice(-calls.length).map(message => [message.tool_call_id, message.content]));
+      const results = calls.map((call, index) => ({
+        type: 'function_call_output', call_id: call.call_id, output: toolMessages.get(`${round - 1}:${index}`),
+      }));
+      body = { ...body, input: [...body.input, ...earlierOutput.at(-1), ...results] };
+      errors = [...new Set(errors)];
+      try { response = await post('/responses', body); }
+      catch (error) {
+        if (error instanceof ModelBudgetExceeded) throw error;
+        return failure();
+      }
+    }
     if (!response.ok) return failure();
     const data = await response.json();
-    if (data.status !== 'completed' || !Array.isArray(data.output)) {
+    attempt = attemptId(response);
+    calls = Array.isArray(data?.output) ? data.output.filter(item => item?.type === 'function_call') : [];
+    for (const call of calls) record('tool.request', 'requested', details(call), call);
+    if (data?.status !== 'completed' || !Array.isArray(data.output)) {
+      for (const call of calls) record('tool.admission', 'incomplete_response', details(call));
       if (round || needsClock) return failure();
       throw Error('模型回答未完成');
     }
-    const calls = data.output.filter(item => item.type === 'function_call');
     if (!calls.length) {
       if ((needsClock && !timeRead) || (errors.length && !timeRead) || failedOperation ||
           (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return failure();
@@ -156,31 +238,35 @@ async function finishAnswer(post, body, response, options, needsClock, local) {
         const draft = textParts(data.output).map(part => part.text).join(' ').trim();
         return draft.length <= 250 && /[？?]$/u.test(draft) ? '本轮没有更改提醒。\n' + draft : noConfirmation(local.intent);
       }
-      return readAnswer(data, options.onSources, earlierOutput, errors, [...local.links]);
+      return readAnswer(data, options, earlierOutput.flat(), errors, [...local.links]);
     }
-    if (round === 3 || calls.length > 12 || calls.some(call => !call.call_id || !body.tools?.some(t => t.name === call.name))) return failure();
-    const writes = calls.filter(call => ['create_reminder', 'cancel_reminder', 'reschedule_reminder'].includes(call.name));
-    if (writes.length && calls.length !== 1) return noConfirmation(local.intent);
-    earlierOutput.push(...data.output);
-    const results = [];
+    const rejected = rejectToolBatch(calls, body.tools, round);
+    if (rejected) {
+      for (const call of calls) record('tool.admission', rejected, details(call));
+      return rejected === 'multiple_with_write' ? noConfirmation(local.intent) : failure();
+    }
+    earlierOutput.push(data.output);
     errors = [];
     failedOperation = false;
-    for (const call of calls) {
-      const result = await toolResult(call, local, options.now, timeRead);
-      if (result.error) errors.push(result.error);
-      if (result.error && call.name !== timeTool.name) failedOperation = true;
-      if (call.name === timeTool.name && !result.error) timeRead = true;
-      if (local.intent === 'list_reminders' && Array.isArray(result.reminders)) return local.list(result.reminders);
-      if (result.pending) return local.confirmation(call.name, result.reminder);
-      results.push({ type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) });
-    }
-    errors = [...new Set(errors)];
-    input = [...input, ...data.output, ...results];
-    try { response = await post('/responses', { ...body, input }); } catch { return failure(); }
+    return calls.map((call, index) => ({ name: call.name, id: `${round}:${index}`, args: toolArguments(call) ?? {} }));
   }
+
+  async function runTool(id) {
+    const call = calls[Number(id.split(':')[1])];
+    const execution = await executeWebTool(call, local, options.now, timeRead, details(call));
+    if (execution.result?.ok && call.name === timeTool.name) timeRead = true;
+    if (execution.result?.error) {
+      errors.push(execution.result.error.message);
+      failedOperation ||= call.name !== timeTool.name;
+    }
+    return execution;
+  }
+
+  const { runResponseAgent } = await import('./response-agent.mjs');
+  return runResponseAgent({ messages: input, generate, runTool, signal: options.signal });
 }
 
-function responseBody(model, input, rules, search, clock, local) {
+function responseBody(model, input, rules, search, clock, local, excerpts = false) {
   const instructions = [rules, search
     ? '需要查证时可搜索公开信息。检索词仅包含必要的公开信息，保护聊天中的私人资料。'
     : clock && local.requiresPage ? '调用 read_url 读取用户提供的网页后再回答。' : offline];
@@ -189,6 +275,7 @@ function responseBody(model, input, rules, search, clock, local) {
   if (search) {
     tools.push({ type: 'web_search' });
     include.push('web_search_call.action.sources');
+    if (excerpts) include.push(searchResults);
   }
   if (clock) {
     instructions.push(timeRules, local.instructions);
@@ -201,26 +288,57 @@ function responseBody(model, input, rules, search, clock, local) {
   };
 }
 
+async function postSearch(post, body, purpose) {
+  const response = await post('/responses', body, purpose);
+  if (!body.include?.includes(searchResults) || ![400, 422].includes(response.status)) return { response, body };
+  const { error } = await response.clone().json().catch(() => ({}));
+  if (error?.param !== 'include' && !String(error?.message ?? '').includes(searchResults)) return { response, body };
+  record('model.route', 'search_results_include_rejected');
+  const compatible = { ...body, include: body.include.filter(item => item !== searchResults) };
+  return { response: await post('/responses', compatible, purpose), body: compatible };
+}
+
+export async function supplementSearch(post, model, query, signal) {
+  const { runResponseAgent } = await import('./response-agent.mjs');
+  const result = await runResponseAgent({ messages: [{ role: 'user', content: query }], signal, async generate() {
+    const { response } = await postSearch(post, { model, store: false, input: query, tools: [{ type: 'web_search' }],
+      include: ['web_search_call.action.sources', searchResults], instructions: '搜索这个公开事实并给出有出处的结论。' }, 'search_supplement');
+    if (!response.ok) throw Error('补充搜索失败 HTTP ' + response.status);
+    const data = await response.json();
+    if (data.status !== 'completed' || !Array.isArray(data.output)) throw Error('补充搜索未完成');
+    return JSON.stringify(searchMaterial(data.output).excerpts);
+  } });
+  return JSON.parse(result);
+}
+
 export async function webAnswer(post, model, input, rules, options = {}) {
   const question = input.at(-1)?.content ?? '';
   const needsClock = !hypothetical.test(question) &&
     (yearCorrection.test(question) || dateQuestion.test(question) || clockQuestion.test(question));
   const local = turnTools(question, options);
   if (local.reminderUnavailable) return local.reminderUnavailable;
+  return runWebAgent(post, input, () => firstWebResponse(post, model, input, rules, options, needsClock, local),
+    { ...options, now: options.now ?? Date.now }, needsClock, local);
+}
+
+async function firstWebResponse(post, model, input, rules, options, needsClock, local) {
   const routes = local.intent || local.requiresPage ? [[false, true], [false, false]] : [[true, true], [false, true], [true, false], [false, false]];
   for (const [search, clock] of routes) {
     if (!clock && local.intent) return noConfirmation(local.intent);
     if (!clock && local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
     if (!clock && needsClock) return clockUnavailable;
-    const body = responseBody(model, input, rules, search, clock, local);
-    const response = await post('/responses', body);
-    if (response.ok) return finishAnswer(post, body, response, { ...options, now: options.now ?? Date.now }, needsClock, local);
-    if ([404, 405].includes(response.status)) break;
+    const { response, body } = await postSearch(post, responseBody(model, input, rules, search, clock, local, Boolean(options.onSearch)));
+    if (response.ok) return { response, body };
+    const attempt = attemptId(response);
+    if ([404, 405].includes(response.status)) {
+      record('model.route', 'responses_unavailable', { attempt });
+      break;
+    }
     const details = await response.json().catch(() => ({}));
     const error = [details.error?.code, details.error?.param, details.error?.message].join(' ');
     if ([400, 422].includes(response.status)) {
-      if (chatOnly.test(error)) break;
-      if (body.tools && toolRejected.test(error)) continue;
+      if (chatOnly.test(error)) { record('model.route', 'chat_only', { attempt }); break; }
+      if (body.tools && toolRejected.test(error)) { record('model.route', 'tools_rejected', { attempt, search, clock }); continue; }
     }
     throw Error('模型请求失败 HTTP ' + response.status);
   }
@@ -228,6 +346,7 @@ export async function webAnswer(post, model, input, rules, options = {}) {
   if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
   if (needsClock) return clockUnavailable;
   const { instructions } = responseBody(model, input, rules, false, false, local);
+  record('model.route', 'chat_fallback');
   const chat = await post('/chat/completions', { model, messages: [{ role: 'system', content: instructions }, ...input] });
   return chatText(chat);
 }

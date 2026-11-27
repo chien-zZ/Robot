@@ -1,8 +1,10 @@
-import { api, button, element as el, status } from './ui.js';
+import { api, button, element as el, scrollRegion, status } from './ui.js';
 import { removeControl } from './remove.js';
 
-function accountCards(ui) {
-  const { bots, selected, select, run, view } = ui;
+function accountList(ui) {
+  const { bots, selected, select, run } = ui;
+  const list = el('section', null, 'account-list');
+  list.setAttribute('aria-labelledby', 'account-list-title');
   const bar = el('div', null, 'section-label');
   const platform = el('select');
   platform.setAttribute('aria-label', '实例平台');
@@ -22,20 +24,26 @@ function accountCards(ui) {
   platform.onchange = () => { add.textContent = addLabel(); };
   const actions = el('div', null, 'actions');
   actions.append(platform, add);
-  bar.append(el('h2', '账号实例 · ' + bots.length), actions);
-  view.append(bar);
-  const cards = el('div', null, 'cards');
-  view.append(cards);
+  const title = el('h2', '账号实例 · ' + bots.length);
+  title.id = 'account-list-title';
+  bar.append(title, actions);
+  list.append(bar);
+  if (!bots.length) return list;
+  const rows = scrollRegion('机器人账号列表', 'account-rows');
   for (const bot of bots) {
     const card = button('', () => select(bot.slot), 'robot-card');
     card.setAttribute('aria-pressed', String(bot.slot === selected.slot));
-    const label = el('div', null, 'card-heading');
     const wx = bot.platform === 'wechat';
-    label.append(el('b', wx ? '微信' : 'QQ', 'avatar'), el('span', status(bot), bot.enabled ? 'tag active' : 'tag'));
-    card.append(label, el('strong', bot.nickname || (wx ? '个人微信' : bot.slot.toUpperCase())));
-    if (!wx || bot.account) card.append(el('small', bot.account || (bot.awaitingScan ? '等待手机 QQ 登录' : '等待连接恢复')));
-    cards.append(card);
+    const name = bot.nickname || (wx ? '个人微信' : bot.slot.toUpperCase());
+    const account = bot.account || '';
+    const description = status(bot);
+    card.title = [name, description, account].filter(Boolean).join(' · ');
+    card.append(el('b', wx ? '微信' : 'QQ', 'avatar'), el('strong', name));
+    card.append(el('small', description, bot.enabled ? 'tag active' : 'tag'), el('small', account, 'account-number'));
+    rows.append(card);
   }
+  list.append(rows);
+  return list;
 }
 
 function scanPanel(ui, panel, path, wx) {
@@ -90,21 +98,38 @@ function scanPanel(ui, panel, path, wx) {
 }
 
 export function robots(ui) {
-  const { bots, selected, run, view } = ui;
-  accountCards(ui);
+  const { bots, selected, run, view, pageActions } = ui;
+  const workspace = el('div', null, 'robot-workspace');
+  const accounts = accountList(ui);
+  view.append(workspace);
   if (!selected) {
-    view.append(el('p', '还没有机器人实例。选择 QQ 或微信并添加后，即可扫码登录。'));
+    const empty = el('section', null, 'panel');
+    empty.append(el('h2', '还没有机器人实例'), el('p', '选择 QQ 或微信并添加第一个实例，再用手机扫码登录。'));
+    workspace.append(empty, accounts);
     return;
   }
-  const panel = el('section', null, 'panel');
+  if (bots.length > 1) {
+    pageActions?.append(button('切换账号', () => accounts.querySelector('[aria-pressed=true]')?.focus(), 'quiet'));
+  }
+  const panel = el('section', null, 'panel robot-detail');
   const title = selected.removing ? '删除实例' : selected.nickname || (selected.online ? '账号设置' : '扫码登录');
-  panel.append(el('span', selected.slot.toUpperCase(), 'mono'), el('h2', title));
-  view.append(panel);
+  const heading = el('h2', title);
+  heading.tabIndex = -1;
+  const identity = el('div', null, 'robot-identity');
+  const state = el('small', status(selected), selected.online && selected.enabled && !selected.removing ? 'tag active' : 'tag');
+  identity.append(el('span', selected.slot.toUpperCase(), 'mono'), heading, state);
+  const footer = el('footer', null, 'robot-detail-footer');
+  const traceLink = el('a', '查看此实例的请求追踪');
+  traceLink.href = '#traces?' + new URLSearchParams({ slot: selected.slot });
+  const links = el('div', null, 'robot-links');
+  links.append(traceLink);
+  footer.append(links, removeControl(ui));
+  panel.append(identity);
+  workspace.append(panel, accounts);
   const path = 'bots/' + selected.slot;
   const wx = selected.platform === 'wechat';
-  panel.append(removeControl(ui));
   if (selected.removing) {
-    panel.append(el('p', '此实例已停止回复。请选择继续删除以完成清理。'));
+    panel.append(el('p', '此实例已停止回复。请选择继续删除以完成清理。'), footer);
     ui.poll(8000, async () => {
       if (JSON.stringify(await api('bots')) !== JSON.stringify(bots)) await ui.reload();
     });
@@ -113,14 +138,17 @@ export function robots(ui) {
   if (!selected.online) {
     scanPanel(ui, panel, path, wx);
   } else {
-    panel.append(el('p', (wx ? '微信 ' : 'QQ ') + selected.account + ' · 已登录'));
-    const operations = el('div', null, 'actions');
+    const access = el('div', null, 'robot-access');
+    access.append(el('p', (wx ? '微信 ' : 'QQ ') + selected.account + ' · 已登录'));
     const action = selected.enabled ? 'pause' : 'authorize';
-    operations.append(button(selected.enabled ? '暂停自动回复' : '授权此账号回复', () => run(async () => {
+    access.append(button(selected.enabled ? '暂停自动回复' : '授权此账号回复', () => run(async () => {
       await api(path + '/' + action, { account: selected.account });
       await ui.reload();
-    }), 'primary'), button('管理回复名单', () => { location.hash = 'directory'; }));
-    panel.append(operations);
+    }), 'primary'));
+    panel.append(access);
+    const directoryLink = el('a', '管理回复名单');
+    directoryLink.href = '#directory';
+    links.prepend(directoryLink);
     ui.poll(10000, async () => {
       if (JSON.stringify(await api('bots')) !== JSON.stringify(bots)) await ui.reload();
     });
@@ -131,4 +159,5 @@ export function robots(ui) {
       await ui.reload();
     })));
   }
+  panel.append(footer);
 }

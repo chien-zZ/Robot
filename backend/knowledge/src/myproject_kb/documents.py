@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from .agent_trace import enqueue_trace_cleanup
 from .db import check_revision, connect, write_transaction
 from .embedding import (
     EmbeddingClient,
@@ -269,6 +270,7 @@ def remove_document(db: sqlite3.Connection, document_id: str) -> None:
     # 稠密索引用外键级联清除，包括非当前模型的索引行。
     db.execute("DELETE FROM chunks WHERE document_id = ?", (document_id,))
     db.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+    enqueue_trace_cleanup(db)
 
 
 def insert_folder(path: Path, caller: Caller, parent_id: str | None, name: str) -> dict:

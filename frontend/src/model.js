@@ -49,7 +49,7 @@ export async function model(ui) {
   const prompt = promptField(field, current);
   const feedback = el('p');
   feedback.setAttribute('role', 'status');
-  const actions = el('div', null, 'actions');
+  const actions = el('footer', null, 'actions form-actions');
   const save = el('button', '保存设置', 'primary');
   save.type = 'submit';
   const test = button('测试连接', () => submit(false));
@@ -80,7 +80,7 @@ export async function model(ui) {
   }
   mode.onchange = showMode;
   form.onsubmit = event => { event.preventDefault(); submit(true); };
-  actions.append(save, test);
+  actions.append(test, save);
   form.append(actions, feedback);
   ui.view.append(form);
   showMode();

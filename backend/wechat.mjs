@@ -1,3 +1,4 @@
+import { record } from './agent-trace.mjs';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -37,13 +38,21 @@ async function retainedCursor(page, cursor) {
 async function sendWechatText(api, event, key, text) {
   const current = await api(path);
   if (!current.authenticated || current.connection !== 'online' || current.ownUsername !== event.account) throw Error('微信登录已变更');
+  const body = outgoingReply(text);
+  record('delivery', 'submitted', {}, body);
   const receipt = await api(path + '/sends', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-    body: JSON.stringify({ kind: 'text', threadId: event.chat, text: outgoingReply(text) }),
+    body: JSON.stringify({ kind: 'text', threadId: event.chat, text: body }),
+  }).catch(error => {
+    const status = [400, 401, 403, 404, 422].includes(error.status) ? 'rejected' : 'unconfirmed';
+    record('delivery', status, { http: error.status });
+    throw error;
   });
   if (receipt.accountId !== current.id || receipt.destination !== event.chat || !['queued', 'submitting', 'accepted'].includes(receipt.state)) {
+    record('delivery', 'unconfirmed');
     throw Error('微信回复未获受理，请检查原会话');
   }
+  record('delivery', receipt.state);
   console.log('微信回复已提交：' + receipt.state);
 }
 

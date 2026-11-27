@@ -12,8 +12,8 @@ import { startWechat } from '../wechat.mjs';
 test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'robot-wx-'));
   const database = join(dir, 'test.sqlite3');
-  const config = { wechat: { groups: ['room'], friends: ['alice'] } };
-  const handle = createHandler(config, ':memory:', async () => '（该消息为机器人自动回复）收到');
+  const config = { wechat: { groups: ['room'], friends: ['alice'] }, reply: { mode: 'model' } };
+  const handle = createHandler(config, ':memory:', async () => '（该消息为机器人自动回复）\n# 收到\n\n```js\n  a * b\n```');
   const events = [], messages = new Map(), sent = [];
   let drained = '0', failOnce = true;
   function add(chat, mentions, extra = {}, origin = 'live') {
@@ -70,7 +70,7 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   add('alice');
   stop = await startWechat(handle, options);
   await t.waitFor(() => assert.equal(drained, '7'), { timeout: 4000 });
-  const expected = '（该消息为机器人自动回复）\n收到';
+  const expected = '（该消息为机器人自动回复）\n收到\n\n  a * b';
   assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', expected], ['room', expected], ['alice', expected]]);
   assert.equal(new Set(sent.map(x => x.key)).size, 3);
   assert.ok(sent.every(x => x.kind === 'text' && /^[0-9a-f]{64}$/.test(x.key)));

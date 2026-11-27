@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { record } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { outgoingReply } from './reply.mjs';
@@ -26,17 +28,25 @@ export function qqEvent(packet) {
 function attach(socket, handle) {
   const pending = new Map();
   function request(action, params = {}) {
-    if (socket.readyState !== WebSocket.OPEN) return Promise.reject(Error('QQ 连接不可用'));
+    if (socket.readyState !== WebSocket.OPEN) {
+      record('channel', 'offline');
+      return Promise.reject(Error('QQ 连接不可用'));
+    }
     const echo = randomUUID();
     return new Promise((resolve, reject) => {
-      const done = packet => {
+      const done = AsyncLocalStorage.bind(packet => {
         clearTimeout(timer);
         pending.delete(echo);
+        if (action === 'send_group_msg' || action === 'send_private_msg') {
+          record('delivery', packet ? packet.status === 'ok' && packet.retcode === 0 ? 'confirmed' : 'rejected' : 'unconfirmed',
+            { action, retcode: Number.isInteger(packet?.retcode) ? packet.retcode : undefined });
+        }
         if (packet?.status === 'ok' && packet.retcode === 0) resolve(packet.data);
         else reject(Error('QQ 接口未确认操作'));
-      };
+      });
       const timer = setTimeout(() => done(null), 10000);
       pending.set(echo, done);
+      if (action === 'send_group_msg' || action === 'send_private_msg') record('delivery', 'submitted', { action }, params.message);
       socket.send(JSON.stringify({ action, params, echo }), error => { if (error) done(null); });
     });
   }

@@ -1,5 +1,6 @@
+import { record, traced, traceScope } from './agent-trace.mjs';
 import { randomBytes } from 'node:crypto';
-import { problem } from './console-store.mjs';
+import { problem } from './http-errors.mjs';
 
 export function webChat(store) {
   const sessions = new Map();
@@ -39,21 +40,33 @@ export function webChat(store) {
     attempts.set(address, count + 1);
     total += 1;
     active += 1;
+    return traced('web', 'web', traceScope(id), async () => {
+      try {
+        const result = await answer(session, mode, question);
+        record('delivery', 'http_response', {}, result);
+        return result;
+      } finally {
+        session.pending = false;
+        active -= 1;
+      }
+    });
+  };
+
+  async function answer(session, mode, question) {
     try {
       const settings = await store.model();
       if (settings.mode === 'fixed') throw problem(503, '网页问答需要管理员先启用大模型。');
       const content = question.trim();
       const history = session.history.filter(turn => turn.mode === mode).flatMap(turn => turn.messages);
-      const answer = await store.answer({ ...settings, mode }, content, history, undefined, { includeKnowledge: true });
+      const answer = await store.answer({ ...settings, mode }, content, history, undefined, {
+        includeKnowledge: true, outputFormat: 'markdown',
+      });
       session.history.push({ mode, messages: [{ role: 'user', content }, { role: 'assistant', content: answer }] });
       session.history = session.history.slice(-6);
       return { answer };
     } catch (error) {
       if (error.status === 503) throw error;
       throw problem(502, '模型暂时无法回答，请保留问题并重试。');
-    } finally {
-      session.pending = false;
-      active -= 1;
     }
-  };
+  }
 }

@@ -1,9 +1,12 @@
 .chat-history {
-  width: min(42rem, calc(100% - 2 * var(--space-md)));
-  max-height: 86dvh;
+  width: calc(100% - 2 * var(--space-md));
+  max-width: 64rem;
+  height: calc(100dvh - 2 * var(--space-md));
+  max-height: none;
+  overflow: hidden;
   padding: 0;
-  border: 1px solid var(--separator);
-  border-radius: var(--radius-lg);
+  border: var(--panel-border) solid var(--separator);
+  border-radius: calc(var(--control-radius) + var(--space-md) + var(--panel-border));
   background: var(--bg-elevated);
   color: var(--text-primary);
   box-shadow: var(--shadow-xl);
@@ -20,7 +23,8 @@
 
 .chat-heading {
   display: flex;
-  align-items: center;
+  flex: none;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-md);
   padding: var(--space-md);
@@ -37,10 +41,15 @@
 }
 
 .chat-feed {
-  height: min(62dvh, 36rem);
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   padding: var(--space-md);
+}
+
+.chat-feed:focus-visible {
+  outline-offset: -3px;
 }
 
 .chat-status {
@@ -58,7 +67,7 @@
 
 .chat-message {
   align-self: flex-start;
-  max-width: min(82%, 54ch);
+  max-width: min(90%, 68ch);
 }
 
 .chat-message.outgoing {

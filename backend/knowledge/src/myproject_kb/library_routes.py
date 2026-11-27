@@ -4,6 +4,7 @@ from anyio import to_thread
 from fastapi import HTTPException, Request, Response
 from pydantic import ValidationError
 
+from .agent_trace import drain_trace_cleanup, enqueue_trace_cleanup
 from .db import write_transaction
 from .embedding import (
     EmbeddingClient,
@@ -85,8 +86,11 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
 
 
 def register_edits(app, caller_dependency, database, load_models, ingestion_limit) -> None:
+    def cleanup_status(response):
+        response.headers["X-KB-Trace-Cleanup"] = "complete" if drain_trace_cleanup(database) else "pending"
+
     @app.patch("/v1/documents/{document_id}")
-    async def edit(document_id: str, request: Request, caller: Caller = caller_dependency) -> dict:
+    async def edit(document_id: str, request: Request, response: Response, caller: Caller = caller_dependency) -> dict:
         require_writer(caller)
         data = await read_body(request, 8192)
         try:
@@ -115,15 +119,20 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                         """,
                         (name, folder_id, document_id),
                     ).fetchone()
+                    if "folder_id" in payload.model_fields_set:
+                        enqueue_trace_cleanup(db)
                     return library_document(row, caller)
             except (OSError, RuntimeError, sqlite3.Error) as exc:
                 raise HTTPException(503, "Knowledge base unavailable") from exc
 
-        return await to_thread.run_sync(update_metadata)
+        result = await to_thread.run_sync(update_metadata)
+        if "folder_id" in payload.model_fields_set:
+            await to_thread.run_sync(cleanup_status, response)
+        return result
 
     @app.put("/v1/documents/{document_id}")
     async def replace(
-        document_id: str, request: Request, caller: Caller = caller_dependency, filename: str = ""
+        document_id: str, request: Request, response: Response, caller: Caller = caller_dependency, filename: str = ""
     ) -> dict:
         require_writer(caller)
         valid_file_type(filename)
@@ -133,9 +142,11 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
         async with ingestion_limit:
             data = await read_document_body(request, filename)
             try:
-                return await to_thread.run_sync(
+                result = await to_thread.run_sync(
                     replace_document, database, caller, document_id, filename, data, embedding
                 )
+                await to_thread.run_sync(cleanup_status, response)
+                return result
             except ParseFailure as exc:
                 raise HTTPException(422, str(exc)) from exc
             except EmbeddingUnavailable as exc:
@@ -152,4 +163,6 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                 remove_document(db, document_id)
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
-        return Response(status_code=204)
+        response = Response(status_code=204)
+        cleanup_status(response)
+        return response

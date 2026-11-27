@@ -25,7 +25,10 @@ test('公开网页读取固定已校验的地址，跟随跳转并提取标题�
     },
   });
   assert.deepEqual(hosts, ['public.example.org', 'notice.example.org']);
-  assert.deepEqual(result, { url: 'https://notice.example.org/end', title: '公告 & 指南', text: '报名截止\n11 月 21 日', truncated: false });
+  assert.deepEqual(result, {
+    tool: 'read_url', ok: true, error: null,
+    data: { url: 'https://notice.example.org/end', title: '公告 & 指南', text: '报名截止\n11 月 21 日', truncated: false },
+  });
 });
 
 test('本机、特殊地址、用户凭据、非网络协议及混合 DNS 地址均被拒绝', async () => {
@@ -52,7 +55,8 @@ test('每一跳重新验证目的地址，混入私网地址时只发送初始�
     requestPage: async () => { requests++; return response(301, { location: 'https://other.example.org/' }); },
   });
   assert.equal(requests, 1);
-  assert.match(result.error, /公网地址/u);
+  assert.equal(result.error.code, 'NON_PUBLIC_URL');
+  assert.match(result.error.message, /公网地址/u);
 });
 
 test('系统 DNS 仅返回代理占位地址时通过公网重新解析，仍校验最终 IP', async () => {
@@ -62,17 +66,17 @@ test('系统 DNS 仅返回代理占位地址时通过公网重新解析，仍校
     return response(200, { 'content-type': 'text/plain' }, '公告');
   };
   const ok = await readPublicUrl({ url }, { resolve: placeholders, publicResolve: resolve, requestPage });
-  assert.equal(ok.text, '公告');
+  assert.equal(ok.data.text, '公告');
   const refusal = await readPublicUrl({ url }, { resolve: placeholders, publicResolve: async () => [{ address: '::1', family: 6 }], requestPage });
-  assert.match(refusal.error, /公网地址/u);
+  assert.match(refusal.error.message, /公网地址/u);
 });
 
 test('超长正文截短并标注；未授权、二进制或超过体积上限均返回错误', async () => {
   const run = page => readPublicUrl({ url }, { resolve, requestPage: async () => page });
-  assert.equal((await run(response(200, { 'content-type': 'text/plain' }, 'x'.repeat(16000)))).truncated, true);
-  assert.match((await run(response(403, {}))).error, /403/u);
-  assert.match((await run(response(200, { 'content-type': 'application/pdf' }))).error, /HTML/u);
-  assert.match((await run(response(200, { 'content-type': 'text/plain' }, Buffer.alloc(2 * 1024 * 1024 + 1)))).error, /大小/u);
+  assert.equal((await run(response(200, { 'content-type': 'text/plain' }, 'x'.repeat(16000)))).data.truncated, true);
+  assert.match((await run(response(403, {}))).error.message, /403/u);
+  assert.match((await run(response(200, { 'content-type': 'application/pdf' }))).error.message, /HTML/u);
+  assert.match((await run(response(200, { 'content-type': 'text/plain' }, Buffer.alloc(2 * 1024 * 1024 + 1)))).error.message, /大小/u);
 });
 
 test('未完成的 DNS 解析可取消，不再请求网页', async () => {
@@ -80,6 +84,22 @@ test('未完成的 DNS 解析可取消，不再请求网页', async () => {
   let requests = 0;
   const result = readPublicUrl({ url }, { signal: controller.signal, resolve: () => new Promise(() => {}), requestPage: () => requests++ });
   controller.abort();
-  assert.match((await result).error, /取消/u);
+  assert.deepEqual(await result, {
+    tool: 'read_url', ok: false, data: null,
+    error: { code: 'CANCELLED', message: '网页读取已取消。' },
+  });
+  assert.equal(requests, 0);
+});
+
+test('网页读取超过既有时限时返回 TIMEOUT', async t => {
+  const timeout = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', () => timeout.signal);
+  let requests = 0;
+  const result = readPublicUrl({ url }, { resolve: () => new Promise(() => {}), requestPage: () => requests++ });
+  timeout.abort(new DOMException('Timed out', 'TimeoutError'));
+  assert.deepEqual(await result, {
+    tool: 'read_url', ok: false, data: null,
+    error: { code: 'TIMEOUT', message: '网页读取已超时。' },
+  });
   assert.equal(requests, 0);
 });

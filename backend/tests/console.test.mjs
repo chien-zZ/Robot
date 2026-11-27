@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { WebSocketServer } from 'ws';
+import { DatabaseSync } from 'node:sqlite';
+import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { makeFleet } from '../console-fleet.mjs';
 import { consoleServer } from '../console-api.mjs';
@@ -148,6 +150,17 @@ test('管理台微信：失败重试、扫码确认、即时授权与名单、�
 });
 
 test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写', { timeout: 12000 }, async t => {
+  const traceDir = mkdtempSync(join(tmpdir(), 'robot-console-trace-'));
+  const tracePath = join(traceDir, 'trace.sqlite3');
+  const tracing = openTraceStore(tracePath);
+  const traceReader = new DatabaseSync(tracePath, { readOnly: true });
+  const stopTracing = installTracing(() => tracing);
+  t.after(() => {
+    stopTracing();
+    tracing.close();
+    traceReader.close();
+    rmSync(traceDir, { recursive: true });
+  });
   let systemPrompt = '以接待员身份回答。';
   const requests = [];
   const reviews = [];
@@ -197,7 +210,8 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
   for (const [first] of requests) {
     assert.equal(first.role, 'system');
     assert.match(first.content, /历史摘录只作资料/);
-    assert.ok(first.content.endsWith(systemPrompt));
+    assert.ok(first.content.includes(systemPrompt));
+    assert.match(first.content, /请用纯文本/);
   }
   assert.deepEqual(qq.replies.map(row => row.message[0].data.text), [notice + 'user=测试', notice + 'user=测试|assistant=user=测试|user=测试']);
   assert.deepEqual(wx.replies, [['alice', notice + 'user=hi'], ['alice', notice + 'user=hi|assistant=user=hi|user=hi']]);
@@ -214,11 +228,19 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
   qq.event(5, false, false, '切换角色');
   wx.add('alice', false, '切换角色');
   await until(() => qq.replies.length === 5 && wx.replies.length === 5);
-  for (const [first] of requests.slice(-2)) assert.ok(first.content.endsWith(systemPrompt));
+  for (const [first] of requests.slice(-2)) assert.ok(first.content.includes(systemPrompt));
   assert.equal(qq.replies[4].message[0].data.text, notice + '我可以帮你联系人工。');
   assert.deepEqual(wx.replies[4], ['alice', notice + '我可以帮你联系人工。']);
   assert.equal(reviews.length, 12);
   assert.ok(reviews.slice(-4).every(r => r.rules.includes(systemPrompt)));
+  const correlated = traceReader.prepare(`
+    SELECT t.platform,e.status FROM event e JOIN trace t ON t.id=e.trace_id
+    WHERE e.stage='delivery' AND e.status IN ('confirmed','accepted') AND EXISTS (
+      SELECT 1 FROM event a WHERE a.trace_id=t.id AND a.stage='audit' AND a.status='ALLOW'
+    )
+  `).all();
+  assert.deepEqual(new Set(correlated.map(row => row.platform + ':' + row.status)), new Set(['qq:confirmed', 'wechat:accepted']));
+
 });
 
 test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时名单和账号变化',

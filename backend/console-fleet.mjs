@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { connectQQ } from './qq.mjs';
 import { replyRuntime } from './reply.mjs';
 import { reviewReply } from './reply-review.mjs';
-import { problem } from './console-store.mjs';
+import { problem } from './http-errors.mjs';
 import { startWechat } from './wechat.mjs';
 
 async function qrAge(directory, slot) {

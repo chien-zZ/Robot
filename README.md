@@ -4,8 +4,8 @@
 
 首次安装时，管理台的实例列表为空。在「机器人」选择 QQ 或微信并添加实例，扫码并授权后，到「回复名单」选择好友和群，在「模型设置」配置回复方式。
 
-- [本地管理台启动和配置](docs/local-console.md)
-- [Linux 服务器部署](docs/deploy-console.md)
+- [Windows 本地首次启动](docs/local-console.md#首次启动) · [本地日常启动](docs/local-console.md#后续启动)
+- [Linux 服务器首次部署](docs/deploy-console.md#2-首次部署与后续启动) · [服务器日常启动](docs/deploy-console.md#后续启动与停止) · [服务器更新](docs/deploy-console.md#6-更新与备份)
 - [接入个人微信](docs/deploy-wechat.md)
 
 ## 验收与运行记录

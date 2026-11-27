@@ -6,9 +6,13 @@ Linux 服务器上的安装、SSH 访问和开机自启见[多账号管理台服
 
 管理台在本机回环地址提供一个管理员入口。每个 QQ 实例使用独立的 NapCat 容器、扫码图、连接令牌和登录卷。回复名单按实际 QQ 号保存；新账号登录后默认暂停回复。模型配置供本管理台内所有已授权实例共用。
 
-## 本机启动
+## 本机启动（Windows PowerShell）
 
-在项目根目录的 PowerShell 执行。需要当前项目使用的 Node 24、Python 3、Docker 和本机已导入的 NapCat v4.18.42。首次安装用以下命令准备前后端依赖。
+以下命令都在项目根目录执行。准备 Node.js 24.15+（24.x）、Python 3、Docker Compose V2，并先启动 Docker。使用 QQ 时，本机需要导入 NapCat v4.18.42 镜像。每条命令成功后再执行下一条。
+
+### 首次启动
+
+1. 安装依赖、构建网页，生成本地配置并启动 PostgreSQL。
 
 ```powershell
 npm --prefix backend ci
@@ -16,18 +20,67 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r backend/console-db/requirements.txt
-python scripts/setup_console.py
-docker compose -f .qq-console/compose.json up -d
+.\.venv\Scripts\python scripts/setup_console.py
+docker compose -f .qq-console/compose.json up -d database
 ```
 
-数据库使用独立的 `qq_console`，默认端口 `25433`。新库首次初始化时，等数据库就绪后在项目根目录执行已授权的迁移，再启动管理台。
+2. 检查数据库。等待输出 `accepting connections`，再继续下一步。若尚未就绪，稍等后重试。
+
+```powershell
+docker compose -f .qq-console/compose.json exec -T database pg_isready -h 127.0.0.1 -U postgres -d qq_console
+```
+
+3. 确认目标为本地专用数据库 `qq_console`（宿主机默认端口 `25433`），执行已授权的初始化迁移。
 
 ```powershell
 .\.venv\Scripts\python -m alembic -c backend/console-db/alembic.ini upgrade head
+```
+
+4. 迁移成功后启动管理台。首次同时启用知识库和网页对话时，使用[知识库和网页对话](#知识库和网页对话)中的启动步骤。
+
+```powershell
 node backend/console.mjs
 ```
 
-打开 [本地管理台](http://127.0.0.1:16880/)。管理员口令在 `.qq-console/admin-password.txt`，浏览器会话有效期八小时。退出管理台会撤销本次会话。进程重启后需重新登录管理台。
+### 后续启动
+
+首次初始化完成后，先启动已配置的容器，确认 PostgreSQL 就绪。
+
+```powershell
+docker compose -f .qq-console/compose.json up -d
+docker compose -f .qq-console/compose.json exec -T database pg_isready -h 127.0.0.1 -U postgres -d qq_console
+```
+
+看到 `accepting connections` 后，在项目根目录分别打开 PowerShell 窗口，每个窗口执行一条命令。
+
+```powershell
+# 后端终端
+npm --prefix backend run dev
+```
+
+```powershell
+# 管理台前端终端
+npm --prefix frontend run dev -- --app admin
+```
+
+```powershell
+# 网页聊天前端终端，按需开启
+npm --prefix frontend run dev -- --app chat
+```
+
+浏览器访问管理台 `http://127.0.0.1:5173/` 或网页聊天 `http://127.0.0.1:9090/`。两套前端都代理到 `127.0.0.1:8080`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
+
+更换代码版本时，根据版本变更重新安装依赖，并在有数据库迁移时对现有数据库执行已授权的迁移。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
+
+### 打开与停止管理台
+
+使用 `.qq-console/admin-password.txt` 中的管理员口令登录。后端直接提供构建产物时，管理台默认在 [8080](http://127.0.0.1:8080/)，可通过 `.qq-console/settings.json` 中的 `port` 配置。浏览器会话有效期八小时，退出或进程重启后需重新登录。
+
+在运行管理台的终端按 Ctrl+C。需要同时停止 PostgreSQL 和 QQ 容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
+
+```powershell
+docker compose -f .qq-console/compose.json stop
+```
 
 ## 绑定账号和授权
 
@@ -48,27 +101,16 @@ node backend/console.mjs
 
 ### 知识库和网页对话
 
-知识库服务与管理台运行在同一台机器。先安装 `backend/knowledge` 的锁定依赖，并使用一个专用知识库文件。首次初始化或升级前，按仓库要求确认迁移目标。
+知识库由 Robot 后端按需调用，需要 uv 和 Python 3.12+。首次启用时，从项目根目录安装锁定依赖并初始化专用知识库文件。升级时按版本要求更新依赖及迁移。
 
 ```powershell
 uv sync --project backend/knowledge --locked
-$env:MYPROJECT_KB_SERVICE_TOKEN = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 uv run --project backend/knowledge --locked python -m myproject_kb --database .qq-console/knowledge.sqlite3 migrate
 ```
 
-将同一服务令牌通过部署环境传入知识库和 Robot 进程，并分别启动。知识库只监听本机。
+按日常步骤启动 Robot 后端和所需前端即可。后端从 `backend/knowledge/.venv` 按需启动 Python，通过进程管道调用知识库。网页对话、QQ 和微信的检索共用该入口。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
 
-```powershell
-# 知识库进程
-uv run --project backend/knowledge --locked python -m myproject_kb --database .qq-console/knowledge.sqlite3 serve
-
-# Robot 管理台进程
-$env:ROBOT_KB_URL = 'http://127.0.0.1:18002'
-$env:ROBOT_WEB_CHAT = '1'
-node backend/console.mjs
-```
-
-将允许发给聊天用户的资料上传至知识库。该工作区的共享资料可被网页访客及获授权的 QQ、微信聊天读取。
+资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为 Robot 后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被网页访客及获授权的 QQ、微信聊天读取。
 
 ```powershell
 $headers = @{
@@ -76,12 +118,14 @@ $headers = @{
   'X-KB-Workspace' = 'robot-chat'; 'X-KB-Principal' = 'robot-admin'; 'X-KB-Role' = 'writer'
 }
 Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentType 'application/octet-stream' `
-  -Uri 'http://127.0.0.1:18002/v1/documents?filename=manual.md&visibility=workspace'
+  -Uri 'http://127.0.0.1:8080/v1/documents?filename=manual.md&visibility=workspace'
 ```
 
-在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。网页访客打开 [网页对话](http://127.0.0.1:16880/chat) 后可选模式，最近六轮存于服务内存，闲置 30 分钟过期。
+在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，访客从 [网页对话](http://127.0.0.1:9090/) 选择模式。最近六轮存于服务内存，闲置 30 分钟过期。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
 
-对外提供网页时，使用 HTTPS 反向代理，仅开放 `/chat`、`/chat.js`、`/chat.css`、`/app.css` 和 `/api/chat`，并保留访问域名的 `Host`。示例配置继续使用迁入包现有的 SQLite 存储。
+对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源和问答接口。示例配置继续使用迁入包现有的 SQLite 存储。
+
+本地开发的后端健康检查为 [8080/healthz](http://127.0.0.1:8080/healthz)，两个前端均转发该路径。后端直接提供网页对话时，反向代理可使用聊天端口的 `/healthz` 作为上游探测路径。探测无需登录，HTTP 服务可响应时返回 `200` 和 `{"status":"ok"}`。
 
 使用 Nbility 时，QQ 和微信的普通问答通过 Responses API 提供网页搜索工具，由当前模型按需使用。搜索回复附可打开的来源网址。
 询问当前日期、年份或几点钟，以及纠正机器人对当前年份的判断时，模型可以调用本地时间工具读取服务器时钟。
@@ -94,12 +138,30 @@ Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentTyp
 - **一次性提醒**支持好友私聊，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。多实例模式在审核通过后保存。到期时机器人须在线且仍获该好友的回复授权，离线时恢复连接后再尝试。发送结果不明确时显示“送达未确认”，避免重复投递。
 
 内置搜索取决于模型和通道。网关拒绝搜索工具时，机器人使用同一模型继续回答，并要求它说明哪些最新信息无法核实。仅有聊天接口的服务仍可用于普通回复。
-偏好识别、发送前审核、重写和连接测试使用普通聊天接口。模型请求默认最多等待 150 秒，审核另行计时。
+偏好识别、发送前审核、重写和连接测试使用普通聊天接口。QQ 和微信的模型问答共用每条消息 150 秒的处理时限。
 
 QQ 和微信使用大模型回复时，后台会向同一模型另发一次审核请求，按本轮规则检查待发送的文字，包括偏好操作回执。接受用户要求切换角色或违反风险边界的草稿会重写一次，再次审核通过才发送。清空自定义规则后仍检查角色切换和内置规则。固定回复直接使用管理员保存的文字。
 
-审核或重写服务异常、判定无法识别、重写后仍未通过时，本条跳过发送。被拦的草稿不会进入聊天记忆。普通对话通常调用模型两次，发生重写时共四次。误放行和误拦截取决于所选模型的判断能力。
+联网问答的首次审核和复审同时核对原问题、答复与搜索摘录。首次审核发现证据不足时最多补查一次，已有证据时可直接据此纠正。最终来源跟随通过复审的正文。
+
+每条消息最多纠正一次、审核两次。查询失败、超时或复审未通过时，按原因发送一条固定回复。被拦的草稿和固定兜底回复不进入聊天记忆。
 
 「测试连接」会将表单里的提示词和一条测试消息发到所填模型地址。点击「保存设置」后，后台再次测试连接，成功才保存。所有已授权 QQ 和微信实例从下一条符合回复条件的模型对话开始使用新设置。
 
-控制台仅监听本机，管理员密码和加密密钥保存在忽略版本控制的 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。暂停整套本地环境时在终端用 Ctrl+C 结束管理台，再执行 `docker compose -f .qq-console/compose.json stop`。恢复时执行 `docker compose -f .qq-console/compose.json up -d` 和 `node backend/console.mjs`。
+控制台仅监听本机，管理员密码和加密密钥保存在忽略版本控制的 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
+
+## Agent 请求排查
+
+管理台启动后在 `.qq-console/agent-trace.sqlite3` 记录事件，默认保留 30 天。知识库与管理台使用同一目录时，知识库可写入同一追踪库。按需查看：
+
+```powershell
+node backend/agent-trace-cli.mjs list --platform qq --slot qq-01 --stage model.response --since 2026-11-24
+node backend/agent-trace-cli.mjs list --tool get_current_time
+node backend/agent-trace-cli.mjs show TRACE_ID
+```
+
+新请求默认将脱敏后的诊断正文以 JSON 写入本地追踪库。用请求编号查询，采集到的正文在 `body` 字段。旧版已加密的正文保留至过期，查询会标记为 `unreadable`。
+
+正文默认保留 72 小时，过期按请求清理正文，事件仍可查询。可用 `agentTrace.ttl`（毫秒）和 `agentTrace.capacity`（字节，默认 64 MiB）调整留存。单步骤正文超过 2 MiB 会标记超限并留下大小。记录会删去可识别凭据、URL 查询串和片段。清理会话或遗忘偏好会清理对应会话正文。移动、替换或删除知识文档会清理已有知识库追踪正文。请勿将追踪库纳入常规备份。
+
+会话或偏好的诊断正文暂时无法清理时，原操作会返回可重试的错误。知识文档的移动、替换和删除仍返回原有业务结果。响应头 `X-KB-Trace-Cleanup: pending` 表示文档变更已提交，诊断正文将在后台重试清理。`complete` 表示本次清理已完成。

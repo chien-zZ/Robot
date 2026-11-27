@@ -1,9 +1,7 @@
+import { traced } from './agent-trace.mjs';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { responder } from './reply.mjs';
-
-export function problem(status, message) {
-  return Object.assign(new Error(message), { status });
-}
+import { problem } from './http-errors.mjs';
 
 function seal(key, value) {
   if (!value) return '';
@@ -31,10 +29,11 @@ function urlFor(value) {
 }
 
 export class ConsoleStore {
-  constructor(pool, key, legacy) {
+  constructor(pool, key, legacy, knowledge) {
     this.pool = pool;
     this.key = key;
     this.legacy = legacy;
+    this.knowledge = knowledge;
   }
 
   async binding(slot) {
@@ -126,7 +125,7 @@ export class ConsoleStore {
   answer(settings, text, ...args) {
     return responder({ reply: settings }, {
       LLM_BASE_URL: settings.base, LLM_MODEL: settings.model, LLM_API_KEY: unseal(this.key, settings.secret),
-      ROBOT_KB_URL: process.env.ROBOT_KB_URL, MYPROJECT_KB_SERVICE_TOKEN: process.env.MYPROJECT_KB_SERVICE_TOKEN,
+      knowledge: this.knowledge,
     })(text, ...args);
   }
 
@@ -150,7 +149,10 @@ export class ConsoleStore {
       if (!next.model || next.model.length > 160) throw problem(422, '请输入有效的模型名称');
       if (previous.secret && next.base !== previous.base && !input.apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
       if (input.apiKey) next.secret = seal(this.key, input.apiKey);
-      try { await this.answer({ ...next, mode: 'model' }, '连接测试，请回复 OK'); }
+      try {
+        await traced('console', 'console', null, () =>
+          this.answer({ ...next, mode: 'model' }, '连接测试，请回复 OK', [], undefined, { purpose: 'connection_test' }));
+      }
       catch { throw problem(502, '模型连接测试失败，请检查地址、模型名称和 API Key'); }
     }
     if (save) {
