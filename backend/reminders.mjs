@@ -116,6 +116,11 @@ export class ReminderService {
     this.db.prepare("UPDATE private_reminders SET state='revoked',version=version+1 WHERE slot=? AND state='pending'").run(slot);
   }
 
+  delivered(slot, platform, account, chat) {
+    return this.db.prepare(`SELECT code, text FROM private_reminders WHERE ${ownerWhere}
+      AND state='sent' ORDER BY due DESC, code DESC LIMIT 100`).all(slot, platform, account, chat).reverse();
+  }
+
   async deliverDue(prepare) {
     const rows = this.db.prepare("SELECT * FROM private_reminders WHERE state='pending' AND due<=? ORDER BY due").all(this.now());
     const claim = this.db.prepare("UPDATE private_reminders SET state=? WHERE code=? AND version=? AND state='pending'");

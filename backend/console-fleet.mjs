@@ -6,6 +6,23 @@ import { reviewReply } from './reply-review.mjs';
 import { problem } from './http-errors.mjs';
 import { startWechat } from './wechat.mjs';
 
+const webAccount = 'web-chat';
+
+function webChannel(replies, store) {
+  const handle = replies.handler(event => ({ web: { friends: [event.chat] }, reply: event.settings }),
+    (text, cfg, ...args) => store.answer(cfg.reply, text, ...args), reviewReply, webAccount);
+  return {
+    async answer(id, messageId, text, settings) {
+      let answer;
+      await handle({ platform: 'web', account: webAccount, kind: 'friend', chat: id, sender: id, id: messageId, text, settings },
+        reply => { answer = reply; });
+      if (typeof answer !== 'string') throw problem(502, '网页未收到回复，请重试。');
+      return answer;
+    },
+    reminders: id => replies.reminders.delivered(webAccount, 'web', webAccount, id),
+  };
+}
+
 async function qrAge(directory, slot) {
   return stat(join(directory, slot, 'cache', 'qrcode.png'))
     .then(info => Date.now() - info.mtimeMs, () => Infinity);
@@ -99,6 +116,7 @@ async function readDirectory({ current, clientFor, wechat, store, accountKey }, 
 
 function fleetDelivery({ clients, wx, current, store, accountKey }) {
   return async item => {
+    if (item.platform === 'web' && item.slot === webAccount && item.account === webAccount) return () => {};
     const isWechat = item.slot === wx.adapter?.slot;
     if (item.platform !== (isWechat ? 'wechat' : 'qq') || (isWechat ? !wx.worker : !clients.get(item.slot))) return false;
     if (!await store.allowed(item.slot, { ...item, account: accountKey(item.slot, item.account) })) return false;
@@ -202,7 +220,7 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat, 
     clients.get(slot)?.close();
     clients.set(slot, null);
   }
-  return { current, describe, directoryList, ...directoryActions(directoryList, replies, isWechat),
+  return { current, describe, directoryList, web: webChannel(replies, store), ...directoryActions(directoryList, replies, isWechat),
     qr, add, accountKey, disconnect, forget: id => clients.delete(id), attachWechat: wx.attach,
     get wechat() { return wx.removing ? undefined : wx.adapter; },
     get ids() { return wx.adapter ? [...clients.keys(), wx.adapter.slot] : [...clients.keys()]; },

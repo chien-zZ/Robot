@@ -2,7 +2,6 @@ import MarkdownIt from 'markdown-it';
 
 const form = document.querySelector('#composer');
 const question = document.querySelector('#question');
-const mode = document.querySelector('#chat-mode');
 const messages = document.querySelector('#messages');
 const status = document.querySelector('#chat-status');
 const error = document.querySelector('#chat-error');
@@ -43,30 +42,71 @@ function append(speaker, text, assistant = false) {
   messages.append(turn);
 }
 
+async function showReply(answer) {
+  const chars = [...answer];
+  if (window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches && chars.length > 24) {
+    append('回声', '', true);
+    const preview = messages.lastElementChild;
+    preview.setAttribute('aria-hidden', 'true');
+    const content = preview.querySelector('.chat-answer');
+    content.setAttribute('aria-hidden', 'true');
+    const size = Math.max(12, Math.ceil(chars.length / 24));
+    for (let index = 0; index < chars.length; index += size) {
+      content.textContent += chars.slice(index, index + size).join('');
+      messages.scrollTop = messages.scrollHeight;
+      await new Promise(resolve => setTimeout(resolve, 24));
+    }
+    preview.remove();
+  }
+  append('回声', answer, true);
+}
+
+const shownReminders = new Set();
+async function checkReminders() {
+  try {
+    const response = await fetch('/api/chat');
+    if (!response.ok) return;
+    const { reminders = [] } = await response.json();
+    for (const reminder of reminders) {
+      if (shownReminders.has(reminder.code)) continue;
+      shownReminders.add(reminder.code);
+      const following = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
+      document.querySelector('#empty')?.remove();
+      append('提醒', reminder.text, true);
+      if (following) messages.scrollTop = messages.scrollHeight;
+    }
+  } catch {
+    // The next poll also retrieves deliveries received while this page was disconnected.
+  }
+}
+
+setInterval(checkReminders, 2000);
+
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const text = question.value.trim();
   if (!text || send.disabled) return;
-  send.disabled = mode.disabled = question.readOnly = true;
+  send.disabled = question.readOnly = true;
   error.textContent = '';
   status.textContent = '正在生成回答…';
   try {
     const response = await fetch('/api/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question: text, mode: mode.value }),
+      body: JSON.stringify({ question: text }),
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.message || '服务暂时不可用。问题已保留，请重试。');
     if (typeof result.answer !== 'string') throw Error('未收到回答。问题已保留，请重试。');
     document.querySelector('#empty')?.remove();
     append('你', text);
-    append('回声', result.answer, true);
     question.value = '';
+    status.textContent = '';
+    await showReply(result.answer);
   } catch (failure) {
     error.textContent = failure instanceof TypeError || failure instanceof SyntaxError
       ? '连接失败。问题已保留，请重试。' : failure.message;
   } finally {
-    send.disabled = mode.disabled = question.readOnly = false;
+    send.disabled = question.readOnly = false;
     status.textContent = '';
     question.focus();
     if (!error.textContent) messages.lastElementChild?.scrollIntoView?.({ block: 'start' });

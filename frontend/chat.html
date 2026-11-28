@@ -12,19 +12,12 @@
   <main class="chat">
     <header class="chat-title"><b class="mark" aria-hidden="true">∿</b><h1>和回声对话</h1></header>
     <div id="messages" role="log" aria-label="对话记录" aria-live="polite" tabindex="0">
-      <p id="empty">知识库问答会查找已共享的资料，并在回答中标出来源。</p>
+      <p id="empty">发条消息开始对话。</p>
     </div>
     <form id="composer" class="glass">
       <label for="question">你的问题</label>
       <textarea id="question" rows="2" maxlength="500" required aria-describedby="chat-status chat-error"></textarea>
       <div class="composer-actions">
-        <label class="composer-mode">
-          <span>问答模式</span>
-          <select id="chat-mode">
-            <option value="knowledge">知识库问答</option>
-            <option value="model">普通对话</option>
-          </select>
-        </label>
         <button type="submit" class="primary">发送</button>
       </div>
       <p role="status" id="chat-status"></p>

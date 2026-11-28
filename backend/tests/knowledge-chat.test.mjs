@@ -120,7 +120,9 @@ test('QQ、微信和网页复用知识库检索，缺少证据时跳过模型', 
       assert.doesNotMatch(value, /\*\*/);
     });
   }
-  assert.match(await (await fetch(origin)).text(), /id="chat-mode"/);
+  const page = await (await fetch(origin)).text();
+  assert.match(page, /id="composer"/);
+  assert.doesNotMatch(page, /id="chat-mode"/);
   assert.equal((await fetch(origin + '/chat')).status, 404);
   assert.equal((await fetch(admin + '/chat')).status, 404);
   assert.equal((await fetch(admin + '/api/chat')).status, 404);

@@ -62,7 +62,7 @@ server.off('request', starting);
 consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat: localDev, knowledge });
 if (chat) {
   chat.off('request', starting);
-  chatServer({ store, assets, server: chat });
+  chatServer({ store, assets, server: chat, channel: fleet.web });
 }
 shellLog('INFO', '后端', `${localDev ? '管理台与聊天 API' : '管理台'}已启动 http://${host}:${adminPort}/`);
 if (chat) shellLog('INFO', '后端', `网页聊天已启动 http://${host}:${webChatPort}/`);

@@ -1511,3 +1511,27 @@ tests\test_console_slots.py .                                            [100%]
 - Evidence: from `D:\Robot\backend`, `npm test` passed 111 tests and `..\.venv\Scripts\python -m pytest` passed 6 tests. Both returned 0. Output tails are in `tmp/reminder-follow-up-node.log` and `tmp/reminder-follow-up-pytest.log`.
 - Impact and rollback: reverting the scoped implementation commit disables follow-ups. Older code ignores the additive SQLite context table. Existing reminders and delivery rules are preserved.
 - Remaining: live QQ and WeChat were not exercised. A crash after sending a receipt and before persisting its reference can cause the next short request to ask for confirmation.
+
+## 2026-11-27 20:59 +08:00 · 移除已删除的前端技能引用
+
+- 时间：2026-11-27 20:59 +08:00。分支：`main`。基线：`ec54f05dc156381c5ba080a1c22123ab42d8c71d`。
+- 目标：按用户要求移除已删除的前端技能引用。
+- 关键决策：前端设计和验收以 taste 为基线，Apple HIG 作为补充参考。
+- 结果：从 `AGENTS.md` 的 7.1 和 B4 移除旧引用。
+- 改动文件：`AGENTS.md`、`handoff.md`。
+- 证据：在 `D:\Robot` 运行 `python scripts/check_agents.py` 和 `git diff --check`，退出码均为 0。旧引用在 `AGENTS.md` 中无匹配。
+- 影响：只调整仓库说明。反向应用本条记录对应的文档增量即可回滚。
+- 遗留：网页流式输出和提醒接入由后续功能改动完成。
+
+## 2026-11-28 12:11 +08:00 · 网页聊天提醒投递验收
+
+- 时间：2026-11-28 12:11 +08:00。分支：`main`。基线：`ec54f05dc156381c5ba080a1c22123ab42d8c71d` 及先前的文档增量。
+- 目标：通过网页使用共用回复和提醒业务，实际等待到期消息出现在本会话。
+- 关键决策：复用 `replyRuntime`、审核和 `ReminderService`，浏览器以会话 Cookie 读取 SQLite 中已投递的提醒。网页沿用管理端回复模式，审核完成的回复在界面逐段展开。
+- 结果：真实网页创建 12:11:05 的提醒，用「改到12:10」保持编号改期，12:10:02 首次看到提醒。到 12:11:11 页面仍只有一条提醒，无会话请求读到 0 条。
+- 改动文件：`backend/{console-api,console-fleet,console,reminders,web-chat}.mjs`、`backend/tests/knowledge-chat.test.mjs`、`frontend/chat.html`、`frontend/src/{chat.js,chat.css}`、`frontend/tests/chat.test.mjs`、`handoff.md`。
+- 证据：从 `D:\Robot\backend` 运行 `..\.venv\Scripts\python -m pytest`，6 通过，退出码 0，见 `tmp/web-reminders-pytest.log`。从 `D:\Robot\frontend` 运行 `npm run build && npm test`，构建成功且 14 通过，退出码 0。
+- 证据：浏览器到期与窄屏复核命令为 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/web-reminder-final.mjs')"`，见 `tmp/web-reminder-browser.log`。
+- 证据：按 taste 的 Visual Hierarchy、Responsive Awareness 和 Buttons 检查网页。1908px 与 375px 均无横向溢出，消息区独立滚动，单一发送按钮高 47px，输入后可用 Tab 和 Enter 发送。窄屏复用现有消息样式，输入容器圆角为 28px，见 `tmp/web-reminder-delivered.png`。
+- 影响：按本条记录反向应用代码和测试增量即可回滚。网页提醒条目沿用现有 SQLite 表。
+- 遗留：逐段显示在审核完成后开始。关闭页面时没有系统通知，回到同一浏览器会话可读取已投递提醒。错误和重试由网页测试覆盖，浏览器现场验收主要覆盖成功链路。

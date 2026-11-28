@@ -164,9 +164,10 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
   });
 }
 
-function chatRoute(store) {
-  const chat = store && webChat(store);
+function chatRoute(store, channel) {
+  const chat = store && webChat(store, channel);
   return route('/api/chat', undefined, chat && (async ({ req, res }) => {
+    if (req.method === 'GET' && channel) return chat(req, res);
     if (req.method !== 'POST') throw problem(405, '请从网页提交问题');
     if (!['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
       throw problem(403, '请从同一站点打开聊天页面');
@@ -175,21 +176,21 @@ function chatRoute(store) {
   }), { access: 'public' });
 }
 
-export function chatServer({ store, assets, server }) {
+export function chatServer({ store, assets, server, channel }) {
   const files = {
     '/': ['chat.html', 'text/html'],
     '/chat.js': ['chat.js', 'text/javascript'],
     '/chat.css': ['chat.css', 'text/css'],
     '/app.css': ['app.css', 'text/css'],
   };
-  return httpServer(assets, files, [chatRoute(store)], { server });
+  return httpServer(assets, files, [chatRoute(store, channel)], { server });
 }
 
 export function consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat, knowledge }) {
   const auth = sessions(password);
   const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
   const routes = [
-    chatRoute(includeChat ? store : undefined),
+    chatRoute(includeChat ? store : undefined, fleet?.web),
     route('/api/login', 'POST', ({ req, res, data }) => auth.login(req, res, data.password), { access: 'login' }),
     route('/api/logout', 'POST', ({ req, res }) => auth.logout(req, res)),
     route('/api/bots', 'GET', () => Promise.all(fleet.ids.map(fleet.describe))),

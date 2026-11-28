@@ -16,7 +16,7 @@ test('网页对话显示等待和来源，出错保留原问题并可重试', as
   try {
     let respond;
     window.fetch = (_url, { body }) => {
-      assert.deepEqual(JSON.parse(body), { question: '审批期限', mode: 'knowledge' });
+      assert.deepEqual(JSON.parse(body), { question: '审批期限' });
       return new Promise(resolve => { respond = resolve; });
     };
     window.eval('"use strict";\n' + bundle.text);

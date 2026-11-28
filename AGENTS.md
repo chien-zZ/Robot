@@ -61,7 +61,7 @@
 
 ## §7 前端与技能
 
-- 7.1 「终于前端」与 taste 是前端设计和验收的权威基线。前端 UI 变更 MUST 在设计前完整阅读 B4 所列技能并执行适用规则，组件改动另读 taste 的 `component-taste.md`。每项前端设计决策 MUST 在实现前找到 taste 的具体章节，记录对应原则及其如何支持该决策。找不到依据时 MUST 调整设计。用户明确要求或业务契约导致例外时 MUST 记录原因；两套基线冲突时以「终于前端」为准。Apple HIG 用于补充 Web 设计判断。技能路径缺失 MUST 停下询问。〔执行：A+R〕
+- 7.1 taste 是前端设计和验收的权威基线，Apple HIG 用于补充 Web 设计判断。前端 UI 变更 MUST 在设计前完整阅读 B4 所列前端技能并执行适用规则，组件改动另读 taste 的 `component-taste.md`。每项前端设计决策 MUST 在实现前找到 taste 的具体章节，记录对应原则及其如何支持该决策。找不到依据时 MUST 调整设计。用户明确要求或业务契约导致例外时 MUST 记录原因。技能路径缺失 MUST 停下询问。〔执行：A+R〕
 - 7.2 前端 UI 变更 MUST 在实现前列出适用规则及其验收方式，交付前逐项验证并记录「taste 章节与其他适用规则 / 页面或组件 / 检查条件 / 结果与证据」。浏览器检查 MUST 覆盖受影响的布局、按钮分组与顺序、滚动、圆角和重复组件一致性，并用代表性数据、状态及视口验证。未通过或无法验证的项目 MUST 按 4.1 如实记录，MUST NOT 标记为通过。设计审阅后 MUST 按 4.5 构建与测试，构建及功能测试 MUST NOT 代替设计验收。〔执行：S+T+R〕
 - 7.3 新增或调整布局 MUST 先定义页面主任务、视觉焦点、区域职责及宽窄屏阅读顺序，再确定标题栏、导航、工具栏和内容区的实际位置。按钮 MUST 按作用对象与范围分组，页面级操作归页面，列表级操作归列表，对象级操作靠近对应对象。同一任务区有主操作时 MUST 明确视觉优先级，次要操作降级，破坏性操作与常用动作区分。宽窄屏 MUST 验证分组、阅读顺序和键盘可达。依据参照 taste 的 Visual Hierarchy、Spacing Rhythm、Responsive Awareness、Fighting CTAs 及组件指南的 Navigation、Buttons。〔执行：T+R〕
 
@@ -93,8 +93,7 @@
 
   | 何时必须读 | 文档 |
   | --- | --- |
-  | 改前端 UI / 样式（独立项目基线，相对本文件） | `../finally-frontend/.agents/skills/finally-frontend/SKILL.md` |
   | 改前端 UI / 样式 | `~/.codex/skills/taste/SKILL.md` |
-  | 改前端 UI / 样式（并列参考） | `~/.codex/skills/apple-hig-web-design/SKILL.md` |
+  | 改前端 UI / 样式（补充参考） | `~/.codex/skills/apple-hig-web-design/SKILL.md` |
   | 改业务范围、字段、表单、JD 或匹配 | `docs/学员岗位匹配助手-开发计划.md` |
   | 改模型或迁移 | `backend/app/models.py` + `backend/alembic/versions/` |
