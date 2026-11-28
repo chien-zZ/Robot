@@ -9,6 +9,7 @@ from .checklist import READABLE_FORMATS, TITLE
 
 RUN_DATABASE_ENV = "MYPROJECT_KB_RUN_DATABASE_URL"
 REVISION = "kb_runs_0001"
+TRAVEL_REVISION = "kb_runs_0002"
 VERSION_TABLE = "kb_runs_alembic_version"
 SCHEMA = "public"
 metadata = sa.MetaData(schema=SCHEMA)
@@ -47,6 +48,40 @@ run_steps = sa.Table(
     ),
 )
 
+travel_drafts = sa.Table(
+    "travel_drafts", metadata,
+    sa.Column("number", sa.String(40), primary_key=True),
+    sa.Column("workspace", sa.String(128), nullable=False),
+    sa.Column("subject", sa.String(128), nullable=False),
+    sa.Column("snapshot", sa.JSON, nullable=False),
+    sa.Column("digest", sa.String(64), nullable=False),
+    sa.Column("status", sa.String(24), nullable=False),
+    sa.Column("operation_key", sa.String(32), unique=True, nullable=False),
+    sa.Column("ticket_number", sa.String(40)),
+    sa.CheckConstraint("status IN ('draft', 'confirmed', 'pending', 'delivered', 'cancelled')"),
+    sa.CheckConstraint("(status = 'delivered') = (ticket_number IS NOT NULL)"),
+)
+travel_tickets = sa.Table(
+    "travel_sandbox_tickets", metadata,
+    sa.Column("operation_key", sa.String(32), primary_key=True),
+    sa.Column("number", sa.String(40), unique=True, nullable=False),
+    sa.Column("workspace", sa.String(128), nullable=False),
+    sa.Column("subject", sa.String(128), nullable=False),
+    sa.Column("digest", sa.String(64), nullable=False),
+)
+travel_audit = sa.Table(
+    "travel_audit", metadata,
+    sa.Column("id", sa.BigInteger, sa.Identity(), primary_key=True),
+    sa.Column("draft_number", sa.String(40)),
+    sa.Column("request_id", sa.String(36), nullable=False),
+    sa.Column("workspace", sa.String(128), nullable=False),
+    sa.Column("actor", sa.String(128), nullable=False),
+    sa.Column("subject", sa.String(128)),
+    sa.Column("decision", sa.String(24), nullable=False),
+    sa.Column("outcome", sa.String(24), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
 
 class RunStoreUnavailable(RuntimeError):
     pass
@@ -70,14 +105,16 @@ def run_engine() -> Engine:
     )
 
 
-def require_revision(connection: sa.Connection) -> None:
+def require_revision(connection: sa.Connection, *, travel: bool = False) -> str:
     revisions = (
         connection.exec_driver_sql(f"SELECT version_num FROM {SCHEMA}.{VERSION_TABLE}")
         .scalars()
         .all()
     )
-    if revisions != [REVISION]:
+    supported = (TRAVEL_REVISION,) if travel else (REVISION, TRAVEL_REVISION)
+    if len(revisions) != 1 or revisions[0] not in supported:
         raise RunStoreUnavailable("Apply workflow database migrations")
+    return revisions[0]
 
 
 class RunStore:

@@ -17,6 +17,7 @@ from . import library_routes
 from . import library_read_routes
 from . import ask_routes
 from . import workflow_routes
+from . import travel_ticket
 from .http_contract import (
     IDENTIFIER,
 )
@@ -30,6 +31,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     if not re.fullmatch(r"[!-~]{24,256}", service_token):
         raise ValueError("Configure a service token containing 24–256 printable ASCII characters")
     expected = f"Bearer {service_token}".encode("ascii")
+    travel_tokens = travel_ticket.credentials(service_token)
     require_current(database)
     model_store = settings_store()
     ingestion_limit = CapacityLimiter(2)
@@ -62,6 +64,15 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     async def agent_trace(request, call_next):
         route = request.url.path
         authorization = request.headers.get("authorization", "").encode("latin-1")
+        if route == travel_ticket.PREFIX or route.startswith(travel_ticket.PREFIX + "/"):
+            if any(hmac.compare_digest(authorization, token) for token in travel_tokens.values()):
+                response = await trace_request(
+                    database.with_name("agent-trace.sqlite3"), None, travel_ticket.PREFIX, lambda: call_next(request),
+                )
+            else:
+                response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            return response
         if route not in {"/v1/ask", "/v1/evidence", "/v1/admin/models/chat/test", "/v1/admin/models/embedding/test"}:
             return await call_next(request)
         if not hmac.compare_digest(authorization, expected):
@@ -116,4 +127,5 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     library_read_routes.register(app, caller_dependency, database)
     ask_routes.register(app, caller_dependency, database, load_models)
     workflow_routes.register(app, caller_dependency, database, run_store)
+    travel_ticket.register(app, database, run_store, travel_tokens)
     return app

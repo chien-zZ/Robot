@@ -1550,3 +1550,25 @@ tests\test_console_slots.py .                                            [100%]
 - 证据：从 `D:\Robot\frontend` 运行 `npm run build && npm test`，均退出 0，15 项测试通过。完整输出见 `tmp/echo-visual-consistency/compact-frontend-final.log`。
 - 影响：变更集中在前端展示和实例切换。反向应用列出的改动即可回滚。
 - 遗留：真实 QQ、微信和模型服务未做本轮端到端验收，真实接入仍依赖基线服务正常运行。
+
+### 2026-11-28 · Travel reimbursement Agent planning
+
+- Branch and baseline — main, cbc6c95c9910cbea315d19a10fc3ad02f165da61.
+- Goal — plan a grounded travel reimbursement workflow, recoverable sandbox ticket, and reproducible evaluation.
+- Decisions — reuse the knowledge and workflow services and the synthetic travel policy. Use a command-line API demonstration with server-verified test identities.
+- Result — BMad Build draft awaits the design checkpoint.
+- Files — `_bmad-output/implementation-artifacts/spec-travel-reimbursement-agent.md`, `handoff.md`.
+- Evidence — inspected the travel policy tests, knowledge runtime, workflow routes, run store and diagnostic trace code. No runtime verification in the planning checkpoint.
+- Impact, rollback and outstanding work — planning documents only. Revert the draft addition and this entry to roll back. Code, migration and evaluation are pending.
+
+### 2026-11-28 · Travel reimbursement Agent delivery
+
+- Branch and baseline — main, cbc6c95c9910cbea315d19a10fc3ad02f165da61.
+- Goal — a cited lost-receipt checklist, employee confirmation, separate approval, and recoverable sandbox ticket with evaluation and interview demo.
+- Reuse and decisions — reuse strict policy extraction, citation fingerprints, PostgreSQL workflow storage and existing trace events. Sandbox delivery uses its own commit and operation key. The final authorization and sandbox write serialize against changes in the knowledge database.
+- Result — the API demo returned a TRV business number. Concurrent retry, missing response, service restart, approval access revocation and read-only reconciliation passed. Metadata-only audit and diagnostics correlate by request ID.
+- Files — travel_ticket.py, api.py, agent_trace.py, policy_answers.py, runs_store.py, runs_migrate.py, 0002_travel_ticket.py, test_travel_ticket.py, docs/travel-agent-demo.md, the Build spec and this record.
+- Evidence — from backend/knowledge with MYPROJECT_KB_TRAVEL_TEST_DATABASE_URL pointing to the disposable container, run uv run --locked --extra dev pytest -v -s tests/test_travel_ticket.py --basetemp D:/Robot/tmp/travel-final-eval and uv run --locked --extra dev pytest --basetemp D:/Robot/tmp/travel-final-suite. Exit codes 0 and 0. Results 10 and 174 passed. Full output and final lines in tmp/travel-final-eval.log and tmp/travel-final-suite.log.
+- Evidence — from backend, ..\.venv\Scripts\python -m pytest and the logged verbose run ..\.venv\Scripts\python -m pytest -v both exited 0 with 6 passed. See tmp/travel-root-backend.log. From backend/knowledge on the disposable database, .\.venv\Scripts\python ../../tmp/travel-legacy-verification.py exited 0 and retained legacy list, detail and step records through upgrade and repeat. See tmp/travel-legacy-verification.log. The documented Python API snippet exited 0. See tmp/travel-api-demo.log.
+- Impact and rollback — the additive migration ran only in disposable databases. Remove demo credentials to disable the routes. An already upgraded deployment needs the new reader or a pre-upgrade database backup before restoring the old binary.
+- Residual scope — synthetic identities and tickets, no live provider, no organization identity integration, and no verified production throughput. Sampled timings describe local test cases only.

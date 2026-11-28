@@ -11,8 +11,13 @@ from uuid import uuid4
 from .db import connect, write_transaction
 
 _active = ContextVar("agent_trace", default=None)
+_request_id = ContextVar("agent_trace_request_id", default=None)
 _SECRET = re.compile(r'authorization|cookie|api.?key|secret|password|qr.?code|token$', re.I)
 _URL = re.compile(r"""https?://[^\s"'<>\\]+""", re.I)
+
+
+def current_trace_id():
+    return _request_id.get()
 
 
 def _connect(path):
@@ -99,6 +104,14 @@ def _capacity(path):
 async def trace_request(path, parent, route, work):
     linked = re.fullmatch(r"[0-9a-f-]{36}", parent or "") is not None and route == "/v1/evidence"
     trace_id = parent if linked else str(uuid4())
+    request_token = _request_id.set(trace_id)
+    try:
+        return await _trace_request(path, route, work, linked, trace_id)
+    finally:
+        _request_id.reset(request_token)
+
+
+async def _trace_request(path, route, work, linked, trace_id):
     try:
         with closing(_connect(path)) as db:
             if not linked:

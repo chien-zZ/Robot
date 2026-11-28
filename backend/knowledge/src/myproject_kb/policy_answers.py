@@ -333,12 +333,17 @@ def answer_policy_question(
     document_id: str | None,
     folder_id: str | None,
     chunk_ordinal: int | None,
+    *,
+    require_receipt_rule: bool = False,
 ) -> tuple[str, list[dict]] | None:
     """在同一可读文档内组织证据，不跨制度拼接专门规则。"""
     focus = question_focus(question)
     if focus is None or (chunk_ordinal is not None and chunk_ordinal > (1 << 63) - 1):
         return None
     visible, params = document_scope(acl, document_id, folder_id, chunk_ordinal)
+    match_terms = '"报销" OR ("公务" AND "务卡") OR "请单" OR ("流水" AND "水单")'
+    if require_receipt_rule:
+        match_terms += ' OR "遗失" OR "丢失" OR "灭失"'
     with connect(path, readonly=True) as db:
         db.execute("BEGIN")
         # 原文续页可能没有命中检索词。选定文档后读取范围内的正文，交给共用分句。
@@ -348,8 +353,7 @@ def answer_policy_question(
                 SELECT DISTINCT d.id
                 FROM chunk_index JOIN chunks c ON c.id = chunk_index.rowid
                 JOIN documents d ON d.id = c.document_id
-                WHERE {visible} AND chunk_index MATCH
-                    '"报销" OR ("公务" AND "务卡") OR "请单" OR ("流水" AND "水单")'
+                WHERE {visible} AND chunk_index MATCH ?
             )
             SELECT c.id AS chunk_id, {CITATION_FIELDS}
             FROM chunks c JOIN documents d ON d.id = c.document_id
@@ -357,14 +361,23 @@ def answer_policy_question(
             WHERE {visible}
             ORDER BY c.document_id, c.ordinal
             """,
-            (*params, *params),
+            (*params, match_terms, *params),
         )
         by_document: dict[str, list[sqlite3.Row]] = defaultdict(list)
         for row in candidates:
             by_document[row["document_id"]].append(row)
         answer: tuple[str, list[dict]] | None = None
         for rows in by_document.values():
-            lines, used = render_policy_answer(question, focus, evidence_by_topic(rows), rows)
+            found = evidence_by_topic(rows)
+            if require_receipt_rule:
+                if len(focus.subjects) != 1 or focus.subjects[0] not in RECEIPT_TOPICS:
+                    return None
+                rules = {passage.sentence for passage in found.get(focus.subjects[0], [])}
+                if len(rules) > 1:
+                    return None
+                if not rules:
+                    continue
+            lines, used = render_policy_answer(question, focus, found, rows)
             if not used:
                 continue
             # 多份制度都能回答时，保留常规检索，避免系统替用户判定文件效力。

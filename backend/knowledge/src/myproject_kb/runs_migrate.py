@@ -7,10 +7,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from .runs_store import (
     REVISION,
     SCHEMA,
+    TRAVEL_REVISION,
     VERSION_TABLE,
     RunStoreUnavailable,
     require_revision,
     run_engine,
+    travel_audit,
+    travel_drafts,
+    travel_tickets,
 )
 
 
@@ -21,6 +25,8 @@ def migrate() -> None:
         "script_location", str(Path(__file__).with_name("runs_migrations")).replace("%", "%%")
     )
     allowed = {(SCHEMA, VERSION_TABLE), (SCHEMA, "runs"), (SCHEMA, "run_steps")}
+    travel = {(SCHEMA, table.name) for table in (travel_audit, travel_drafts, travel_tickets)}
+    travel.add((SCHEMA, f"{travel_audit.name}_id_seq"))
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql("SELECT pg_advisory_xact_lock(71204351)")
@@ -35,11 +41,14 @@ def migrate() -> None:
             )
             objects.discard((SCHEMA, "test_run_guard"))
             if objects == allowed:
-                require_revision(connection)
+                if require_revision(connection) != REVISION:
+                    raise RunStoreUnavailable("Workflow database schema and revision disagree")
+            elif objects == allowed | travel:
+                require_revision(connection, travel=True)
             elif objects:
                 raise RunStoreUnavailable("Migration requires a dedicated workflow database")
             config.attributes["connection"] = connection
-            command.upgrade(config, REVISION)
+            command.upgrade(config, TRAVEL_REVISION)
     finally:
         engine.dispose()
 
