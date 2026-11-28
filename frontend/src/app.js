@@ -21,7 +21,7 @@ function fail(error) {
   $('#notice').textContent = error.status === 403 ? '当前会话无权访问此页面。' : error.message;
   if (error.status !== 403) $('#notice').append(' ', button('重试', load));
 }
-async function load() {
+async function load({ keepRobotList = false } = {}) {
   const [route, query] = location.hash.slice(1).split('?');
   const page = Object.hasOwn(pages, route) ? route : 'robots';
   const token = ++generation;
@@ -31,7 +31,14 @@ async function load() {
   const pageActions = $('#context-actions');
   pageActions.replaceChildren();
   const view = $('#view');
-  view.textContent = '正在加载…';
+  const scrollTop = page === 'robots' ? view.querySelector('.account-rows')?.scrollTop : undefined;
+  if (keepRobotList) {
+    view.querySelector('.robot-detail')?.setAttribute('inert', '');
+    view.setAttribute('aria-busy', 'true');
+  } else {
+    view.removeAttribute('aria-busy');
+    view.textContent = '正在加载…';
+  }
   try {
     const bots = page === 'traces' ? [] : await api('bots');
     if (!fresh()) return;
@@ -51,10 +58,11 @@ async function load() {
     const ui = {
       selected, bots, view, pageActions, fresh, reload: load, fail,
       async select(id) {
+        const keepRobotList = page === 'robots' && bots.some(bot => bot.slot === id);
         selectedId = id;
         filter.term = '';
-        await load();
-        if (selectedId === id) $('#view .robot-detail h2')?.focus();
+        const loaded = await load({ keepRobotList });
+        if (loaded && selectedId === id) view.querySelector('.robot-detail h2')?.focus();
       },
       async run(action) { try { await action(); } catch (error) { if (fresh()) fail(error); } },
       poll(ms, action) {
@@ -66,15 +74,22 @@ async function load() {
         timer = setTimeout(tick, ms);
       },
     };
-    if (page === 'robots') robots(ui);
+    if (page === 'robots') {
+      robots(ui);
+      const rows = view.querySelector('.account-rows');
+      if (rows && scrollTop !== undefined) rows.scrollTop = scrollTop;
+    }
     else if (page === 'directory') await directory(ui, filter);
     else if (page === 'model') await model(ui);
     else await traces(ui, new URLSearchParams(query));
+    return fresh();
   } catch (error) {
     if (fresh()) {
       if ($('#shell').hidden && error.status !== 401) login(error.message);
-      else { if (view.textContent === '正在加载…') view.replaceChildren(); fail(error); }
+      else { if (keepRobotList || view.textContent === '正在加载…') view.replaceChildren(); fail(error); }
     }
+  } finally {
+    if (keepRobotList && fresh()) view.removeAttribute('aria-busy');
   }
 }
 $('#credentials').onsubmit = async event => {

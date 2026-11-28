@@ -152,13 +152,38 @@ test('删除对话框绑定选中实例，取消不提交，失败可重试，�
   assert.equal(ui.view.querySelector('dialog'), null);
 });
 
-test('机器人卡片明确区分两个账号，当前账号提供暂停授权', t => {
+test('机器人列表按名称、平台和状态区分账号，选中账号在详情中提供操作', t => {
   const ui = setup(t);
   robots(ui);
-  assert.equal(document.querySelectorAll('.robot-card').length, 2);
-  assert.equal(document.querySelector('.robot-card[aria-pressed=true] strong').textContent, '测试甲');
-  assert.match(ui.view.textContent, /暂停自动回复/);
-  assert.match(ui.view.textContent, /添加 QQ 实例/);
+  const table = document.querySelector('.account-table');
+  assert.deepEqual(Array.from(table.tHead.rows[0].cells, cell => cell.textContent), ['实例名称', '平台', '状态']);
+  assert.equal(table.tBodies[0].rows.length, 2);
+  const selected = table.querySelector('[aria-pressed=true]');
+  assert.equal(selected.querySelector('strong').textContent, '测试甲');
+  assert.equal(selected.closest('tr').cells[1].textContent, 'QQ');
+  assert.equal(selected.closest('tr').cells[2].textContent, '回复已授权');
+  assert.match(ui.view.querySelector('.robot-detail').textContent, /暂停自动回复/);
+  assert.match(ui.view.querySelector('.account-list').textContent, /添加 QQ 实例/);
+});
+
+test('离开实例后，旧轮询的响应不会刷新当前视图', async t => {
+  const ui = setup(t);
+  let current = true;
+  let reloads = 0;
+  let refreshStatus;
+  let finish;
+  ui.fresh = () => current;
+  ui.poll = (_, action) => { refreshStatus = action; };
+  ui.reload = () => { reloads++; };
+  globalThis.fetch = () => new Promise(resolve => { finish = resolve; });
+  robots(ui);
+
+  const pending = refreshStatus();
+  current = false;
+  finish(response([{ ...ui.selected, enabled: false }, ui.bots[1]]));
+  await pending;
+
+  assert.equal(reloads, 0);
 });
 
 test('联系人按备注、昵称与号码搜索，失败时恢复已保存的开关', async t => {

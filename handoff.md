@@ -1535,3 +1535,18 @@ tests\test_console_slots.py .                                            [100%]
 - 证据：按 taste 的 Visual Hierarchy、Responsive Awareness 和 Buttons 检查网页。1908px 与 375px 均无横向溢出，消息区独立滚动，单一发送按钮高 47px，输入后可用 Tab 和 Enter 发送。窄屏复用现有消息样式，输入容器圆角为 28px，见 `tmp/web-reminder-delivered.png`。
 - 影响：按本条记录反向应用代码和测试增量即可回滚。网页提醒条目沿用现有 SQLite 表。
 - 遗留：逐段显示在审核完成后开始。关闭页面时没有系统通知，回到同一浏览器会话可读取已投递提醒。错误和重试由网页测试覆盖，浏览器现场验收主要覆盖成功链路。
+
+## 2026-11-28 13:29 +08:00 · 管理台与网页对话界面改版
+
+- 时间：2026-11-28 13:29 +08:00。分支：`main`。基线：`277a17aa3338e220dfebebb35b1fa9c578ae3e84`。
+- 目标：落实紧凑管理台与轻松的网页对话。
+- 关键决策：复用现有管理路由、状态文字、实例操作、品牌主题变量及对话渲染逻辑。管理台使用平面导航、语义表格及右侧详情。65rem 及以下将详情移至列表下方，48rem 及以下将菜单移至工作区上方。
+- 结果：实例切换期间保留列表，详情操作等待最新响应。切换、刷新保留列表滚动位置，过期的轮询响应不会影响当前视图。对话区独立滚动，底部输入框采用较大的圆角与独立实色表面。
+- 改动文件：`frontend/{index,chat}.html`、`frontend/src/{app.css,app.js,chat.css,robots.js}`、`frontend/tests/console.test.mjs`、本文件与 `_bmad-output/implementation-artifacts/spec-compact-admin-and-chat.md`。
+- Visual Hierarchy、Navigation、Tables、Buttons 与 HIG Components。1366px 下通过左侧导航、列表在前、右侧详情、80 条实例、长名称、平台和状态对齐及四级操作位置检查。管理台截图为 `tmp/echo-visual-consistency/compact-admin-desktop.png`。
+- Responsive Awareness、States Reminder 与 HIG Verification。1366、768、375、320px 回流，44px 行按钮，键盘切换与焦点，慢响应与滚动，加载、空、错误重试、无权限均通过。强制颜色下键盘焦点和选择轮廓可区分。
+- Typography、Spacing Rhythm、Consistency & Systems 与 HIG Foundations。1366、375px 下通过长回复换行和独立滚动、正常高度发送按钮可见、按钮与输入框圆角一致。另检查 667×375 横屏和系统深色。对话截图为 `tmp/echo-visual-consistency/compact-chat-mobile.png`。
+- 证据：从 `D:\Robot` 启动 `node tmp/echo-visual-consistency/preview.mjs`，运行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-visual-consistency/qa-compact-20261128-final.mjs')"` 和 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/echo-visual-consistency/qa-compact-20261128-access-keyboard.mjs')"`，均退出 0。输出见同目录 `compact-browser-final.log` 与 `compact-browser-access-keyboard.log`。
+- 证据：从 `D:\Robot\frontend` 运行 `npm run build && npm test`，均退出 0，15 项测试通过。完整输出见 `tmp/echo-visual-consistency/compact-frontend-final.log`。
+- 影响：变更集中在前端展示和实例切换。反向应用列出的改动即可回滚。
+- 遗留：真实 QQ、微信和模型服务未做本轮端到端验收，真实接入仍依赖基线服务正常运行。

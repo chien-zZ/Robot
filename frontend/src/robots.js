@@ -20,7 +20,7 @@ function accountList(ui) {
     add.textContent = '正在启动…';
     try { const result = await api('bots/add', { platform: platform.value }); select(result.slot); }
     finally { add.disabled = platform.disabled = false; add.textContent = addLabel(); }
-  }));
+  }), 'primary');
   platform.onchange = () => { add.textContent = addLabel(); };
   const actions = el('div', null, 'actions');
   actions.append(platform, add);
@@ -30,18 +30,28 @@ function accountList(ui) {
   list.append(bar);
   if (!bots.length) return list;
   const rows = scrollRegion('机器人账号列表', 'account-rows');
+  const table = el('table', null, 'account-table');
+  table.setAttribute('aria-labelledby', title.id);
+  const header = table.createTHead().insertRow();
+  for (const label of ['实例名称', '平台', '状态']) {
+    const cell = el('th', label);
+    cell.scope = 'col';
+    header.append(cell);
+  }
+  const body = table.createTBody();
   for (const bot of bots) {
-    const card = button('', () => select(bot.slot), 'robot-card');
-    card.setAttribute('aria-pressed', String(bot.slot === selected.slot));
+    const row = body.insertRow();
     const wx = bot.platform === 'wechat';
     const name = bot.nickname || (wx ? '个人微信' : bot.slot.toUpperCase());
-    const account = bot.account || '';
-    const description = status(bot);
-    card.title = [name, description, account].filter(Boolean).join(' · ');
-    card.append(el('b', wx ? '微信' : 'QQ', 'avatar'), el('strong', name));
-    card.append(el('small', description, bot.enabled ? 'tag active' : 'tag'), el('small', account, 'account-number'));
-    rows.append(card);
+    const choose = button('', () => select(bot.slot), 'robot-select');
+    choose.setAttribute('aria-pressed', String(bot.slot === selected?.slot));
+    choose.append(el('strong', name));
+    if (bot.account) choose.append(el('small', bot.account));
+    row.insertCell().append(choose);
+    row.insertCell().textContent = wx ? '微信' : 'QQ';
+    row.insertCell().append(el('span', status(bot), bot.online && bot.enabled && !bot.removing ? 'tag active' : 'tag'));
   }
+  rows.append(table);
   list.append(rows);
   return list;
 }
@@ -92,24 +102,22 @@ function scanPanel(ui, panel, path, wx) {
   }
   ui.poll(wx ? 2500 : 8000, async () => {
     const updated = await api('bots');
+    if (!fresh()) return;
     if (JSON.stringify(updated) !== JSON.stringify(bots)) await ui.reload();
     else if (!wx || selected.awaitingScan) await refreshQr();
   });
 }
 
 export function robots(ui) {
-  const { bots, selected, run, view, pageActions } = ui;
+  const { bots, selected, run, view } = ui;
   const workspace = el('div', null, 'robot-workspace');
   const accounts = accountList(ui);
   view.append(workspace);
   if (!selected) {
     const empty = el('section', null, 'panel');
     empty.append(el('h2', '还没有机器人实例'), el('p', '选择 QQ 或微信并添加第一个实例，再用手机扫码登录。'));
-    workspace.append(empty, accounts);
+    workspace.append(accounts, empty);
     return;
-  }
-  if (bots.length > 1) {
-    pageActions?.append(button('切换账号', () => accounts.querySelector('[aria-pressed=true]')?.focus(), 'quiet'));
   }
   const panel = el('section', null, 'panel robot-detail');
   const title = selected.removing ? '删除实例' : selected.nickname || (selected.online ? '账号设置' : '扫码登录');
@@ -125,13 +133,14 @@ export function robots(ui) {
   links.append(traceLink);
   footer.append(links, removeControl(ui));
   panel.append(identity);
-  workspace.append(panel, accounts);
+  workspace.append(accounts, panel);
   const path = 'bots/' + selected.slot;
   const wx = selected.platform === 'wechat';
   if (selected.removing) {
     panel.append(el('p', '此实例已停止回复。请选择继续删除以完成清理。'), footer);
     ui.poll(8000, async () => {
-      if (JSON.stringify(await api('bots')) !== JSON.stringify(bots)) await ui.reload();
+      const updated = await api('bots');
+      if (ui.fresh() && JSON.stringify(updated) !== JSON.stringify(bots)) await ui.reload();
     });
     return;
   }
@@ -144,13 +153,14 @@ export function robots(ui) {
     access.append(button(selected.enabled ? '暂停自动回复' : '授权此账号回复', () => run(async () => {
       await api(path + '/' + action, { account: selected.account });
       await ui.reload();
-    }), 'primary'));
+    })));
     panel.append(access);
     const directoryLink = el('a', '管理回复名单');
     directoryLink.href = '#directory';
     links.prepend(directoryLink);
     ui.poll(10000, async () => {
-      if (JSON.stringify(await api('bots')) !== JSON.stringify(bots)) await ui.reload();
+      const updated = await api('bots');
+      if (ui.fresh() && JSON.stringify(updated) !== JSON.stringify(bots)) await ui.reload();
     });
   }
   if (selected.bound.enabled && selected.bound.account !== selected.account) {
