@@ -8,6 +8,11 @@ const error = document.querySelector('#chat-error');
 const send = form.querySelector('button');
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 markdown.validateLink = url => /^https?:\/\//i.test(url);
+markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
+  tokens[index].attrSet('target', '_blank');
+  tokens[index].attrSet('rel', 'noopener');
+  return renderer.renderToken(tokens, index, options);
+};
 markdown.renderer.rules.image = (tokens, index, options, env, renderer) =>
   markdown.utils.escapeHtml(renderer.renderInlineAsText(tokens[index].children, options, env));
 for (const rule of ['heading_open', 'heading_close']) {

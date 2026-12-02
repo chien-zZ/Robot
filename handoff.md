@@ -1681,3 +1681,25 @@ tests\test_console_slots.py .                                            [100%]
   2. `ego-browser` 渲染 `1280×800`（浅色/深色）、`768×800`、`375×812` 四页展开态并目视审阅 7 张截图，确认零折行挤压与对比度异常；`python scripts/check_agents.py` 退出码 0。
 - 影响：仅前端表现层与下拉交互，无后端接口或数据结构变更；移除 `select.js`/`select.css` 并还原上述视图导入即可回滚。
 - 遗留：浏览器审阅基于本地模拟 API 数据完成；工作区含既有未提交改动，本轮均未提交。
+
+### 2026-12-02 15:53（上海）｜网页对话来源链接
+- 分支 `main`，基线 `8041e52c7485f8b43848ecec65ad7c6c75b50fe2`。目标是查阅来源时保留当前聊天页。
+- 复用助手 Markdown 的 `link_open` 渲染入口，正文引用和自动识别的网址统一设置 `target="_blank"` 与 `rel="noopener"`。
+- 改动 `frontend/src/chat.js`、`frontend/tests/chat.test.mjs`、`handoff.md`。回滚本条对应的链接渲染和测试差异即可恢复原行为。
+- 前端验证 `cd D:\Robot\frontend && npm run build && npm test`，退出码 0。输出尾部：
+  ~~~text
+  ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (17.0219ms)
+  ✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (26.5661ms)
+  ℹ tests 16
+  ℹ suites 0
+  ℹ pass 16
+  ℹ fail 0
+  ℹ cancelled 0
+  ℹ skipped 0
+  ℹ todo 0
+  ℹ duration_ms 1298.1208
+  ~~~
+- 浏览器验证：在仓库根运行 `python tmp/chat-source-tabs/server.py`，另一个终端运行 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/chat-source-tabs/browser.mjs')"`，浏览器脚本退出码 0。
+- 使用本地模拟回答，1280×800 与 375×812 均实际点击两种来源，确认目标页独立打开、opener 为空，原页地址、消息和草稿均保留。
+- 目视检查 `tmp/chat-source-tabs/visual.png`（欢迎、错误、回复六图）：中文标签和按钮无意外折行挤压，无生硬边框或死板内滚框，控件尺寸与圆角协调，页面层次清晰。
+- 影响仅限网页聊天链接。刷新或关闭聊天页后的历史恢复仍取决于单独的会话保存功能。

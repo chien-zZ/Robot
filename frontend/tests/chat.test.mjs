@@ -61,7 +61,12 @@ test('网页只渲染助手 Markdown，保留来源和代码，并限制链接�
     assert.equal(reply.querySelector('strong').textContent, '提交');
     assert.equal(reply.querySelector('pre code').textContent, 'const result = a * b;\n');
     assert.equal(reply.querySelector('[aria-label="代码块"]').tabIndex, 0);
-    assert.deepEqual([...reply.querySelectorAll('a')].map(link => link.href), ['https://example.org/manual', 'https://example.org/source']);
+    const links = [...reply.querySelectorAll('a')];
+    assert.deepEqual(links.map(link => link.href), ['https://example.org/manual', 'https://example.org/source']);
+    for (const link of links) {
+      assert.equal(link.target, '_blank');
+      assert.ok(link.relList.contains('noopener'));
+    }
     assert.ok([...reply.querySelectorAll('br')].some(br => br.nextSibling.textContent.includes('[1]')));
     assert.equal(reply.querySelector('img, i, b'), null);
     assert.match(reply.textContent, /<i>原始 HTML<\/i>/);
