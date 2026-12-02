@@ -82,6 +82,27 @@ async function checkReminders() {
 
 setInterval(checkReminders, 2000);
 
+function resizeQuestion() {
+  question.style.height = 'auto';
+  if (question.scrollHeight > 0) question.style.height = Math.min(question.scrollHeight, 176) + 'px';
+}
+question.addEventListener('input', resizeQuestion);
+question.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true }));
+  }
+});
+
+for (const chip of document.querySelectorAll('.suggestion-chip')) {
+  chip.addEventListener('click', () => {
+    if (send.disabled) return;
+    question.value = chip.dataset.prompt || chip.textContent.trim();
+    resizeQuestion();
+    question.focus();
+  });
+}
+
 form.addEventListener('submit', async event => {
   event.preventDefault();
   const text = question.value.trim();
@@ -100,6 +121,7 @@ form.addEventListener('submit', async event => {
     document.querySelector('#empty')?.remove();
     append('你', text);
     question.value = '';
+    question.style.height = '';
     status.textContent = '';
     await showReply(result.answer);
   } catch (failure) {

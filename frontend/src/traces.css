@@ -1,67 +1,158 @@
 .trace-filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-  gap: var(--space-md);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .875rem var(--space-md);
   align-items: end;
+  margin-block-end: var(--space-lg);
 }
 
 .trace-filters label {
   display: grid;
-  gap: var(--space-xs);
+  gap: .35rem;
   min-width: 0;
+  font-size: .8125rem;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
-.trace-filters input, .trace-filters select { width: 100%; }
-.trace-filters .form-actions { grid-column: 1 / -1; margin-block-start: 0; }
+.trace-filters label:has(input[type=datetime-local]) {
+  grid-column: span 2;
+}
+
+.trace-filters input, .trace-filters .select-box {
+  width: 100%;
+}
+
+.trace-filters input, .trace-filters .select-trigger {
+  font-size: .875rem;
+  font-weight: 400;
+}
+
+.trace-filters .form-actions {
+  grid-column: 1 / -1;
+  margin-block-start: var(--space-xs);
+  padding-block-start: var(--space-md);
+}
+
+.trace-results + .actions {
+  justify-content: flex-end;
+  margin-block-start: var(--space-md);
+}
+
+.trace-results + .actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding: .35rem .875rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: .875rem;
+  font-weight: 500;
+  text-decoration: none;
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.04);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.trace-results + .actions a:hover {
+  background: var(--hover-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+@media (max-width: 58rem) {
+  .trace-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trace-filters label:has(input[type=datetime-local]) { grid-column: span 2; }
+}
+
+@media (max-width: 36rem) {
+  .trace-filters { grid-template-columns: minmax(0, 1fr); }
+  .trace-filters label:has(input[type=datetime-local]) { grid-column: auto; }
+}
+
+.console #view > [role=status] {
+  margin-block-end: var(--space-sm);
+  font-size: .84rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
 
 .trace-results {
   overflow-x: auto;
-  margin-block: var(--space-md);
+  margin-block: var(--space-sm) var(--space-md);
 }
 
 .trace-results table {
   width: 100%;
-  min-inline-size: 32rem;
+  min-inline-size: 34rem;
   border-collapse: collapse;
   text-align: left;
+  font-size: .875rem;
 }
 
 .bounded-scroll.trace-results {
   padding: 0;
-  scroll-padding-block-start: 4rem;
+  scroll-padding-block-start: 3rem;
 }
 
 .trace-results th {
   position: sticky;
   inset-block-start: 0;
-  background: var(--bg-elevated);
-}
-
-.trace-results th, .trace-results td, .trace-events li {
-  padding: var(--space-md) var(--space-sm);
+  z-index: 1;
+  padding: .75rem 1rem;
+  background: var(--bg-subtle);
   border-bottom: 1px solid var(--separator);
+  color: var(--text-secondary);
+  font-size: .78rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
-.trace-results a, .trace-results .mono { overflow-wrap: anywhere; }
-.trace-events { padding-inline-start: var(--space-lg); }
+.trace-results td {
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--separator);
+  vertical-align: middle;
+}
+
+.trace-results tbody tr:last-child td { border-bottom: 0; }
+.trace-results tbody tr:hover { background: var(--hover-bg); }
+
+.trace-results a, .trace-results .mono {
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: .8125rem;
+}
+
+.trace-events {
+  margin: var(--space-md) 0 0;
+  padding-inline-start: 1.25rem;
+}
+.trace-events li {
+  padding: .75rem .25rem;
+  border-bottom: 1px solid var(--separator);
+  overflow-wrap: anywhere;
+}
+.trace-events li:last-child { border-bottom: 0; }
 .trace-events time, .trace-events small { display: block; color: var(--text-secondary); }
-.trace-events li { overflow-wrap: anywhere; }
+.trace-events time { font-size: .78rem; margin-block-end: .15rem; }
 
-.trace-body {
-  margin-block-start: var(--space-xs);
-}
+.trace-body { margin-block-start: var(--space-xs); }
+.trace-body > button { min-height: 2rem; padding: .25rem .625rem; font-size: .8125rem; }
 
 .bounded-scroll.trace-body-reader {
   margin-block-start: var(--space-xs);
   max-block-size: calc(var(--data-scroll-limit) / 2);
-  padding: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
   background: var(--bg-base);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-md);
 }
 
 .trace-body-reader pre {
   margin: 0;
-  font-size: .875rem;
+  font-size: .8125rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

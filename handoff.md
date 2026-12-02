@@ -1572,3 +1572,112 @@ tests\test_console_slots.py .                                            [100%]
 - Evidence — from backend, ..\.venv\Scripts\python -m pytest and the logged verbose run ..\.venv\Scripts\python -m pytest -v both exited 0 with 6 passed. See tmp/travel-root-backend.log. From backend/knowledge on the disposable database, .\.venv\Scripts\python ../../tmp/travel-legacy-verification.py exited 0 and retained legacy list, detail and step records through upgrade and repeat. See tmp/travel-legacy-verification.log. The documented Python API snippet exited 0. See tmp/travel-api-demo.log.
 - Impact and rollback — the additive migration ran only in disposable databases. Remove demo credentials to disable the routes. An already upgraded deployment needs the new reader or a pre-upgrade database backup before restoring the old binary.
 - Residual scope — synthetic identities and tickets, no live provider, no organization identity integration, and no verified production throughput. Sampled timings describe local test cases only.
+
+## 2026-11-30 · 修订 AGENTS.md §7 前端审美与视觉验收约束
+
+- 时间：2026-11-30 +08:00
+- 分支：`main`
+- 基线：`1eec8ec879634364f0c918ab6d7238125e69a82d`
+- 目标：消除 §7 诱导 AI 机械凑指标与堆砌简陋原生控件的条款，补齐真实审美与截图目视审阅硬约束。
+- 关键决策：保留 7.1–7.3 三条结构与执行预算占比；明确柔和阴影与表面层次优于密集 1px 框、定制控件优于原生裸控件、字段按内容设宽、样式超限时按模块拆文件而非删细节；要求交付前亲自目视审阅真实浏览器截图（禁仅靠 DOM 几何脚本过检），杜绝侧栏中文挤压折行与多层表单式对话输入区；按 §5.2 声明 2026-11-24 关于“多层卡片”的否决仅禁盲目模仿原生 Apple 外观，不排斥现代 Web 柔和阴影与表面层次。
+- 结果：`AGENTS.md` §7 已更新并通过 `check_agents.py` 全部静态校验。
+- 改动文件：`AGENTS.md`、`handoff.md`。
+- 证据：在 `D:\Robot` 执行 `python -X utf8 scripts/check_agents.py`，退出码 0，输出如下：
+  ~~~text
+  AGENTS.md self-check
+  - lines: 99/120
+  - bytes: 10660/12288
+  - rules: 29/40
+  - S+T share: 20/29 = 69.0% (min 60%)
+  - A+R share: 9/29 = 31.0% (max 40%)
+  - appendix A: 14/14 filled
+  - baseline: 0 files within limits
+  - handoff: 55 record(s), latest complete
+  - taste skill: found
+  - result: PASS
+  ~~~
+- 影响：后续前端改版须同时满足 `taste` 现代表面质感与真实截图目视验收；反向应用本轮文档 diff 即可回滚。
+- 遗留：管理台与聊天网页的实际前端布局与样式重做尚未执行，待下一步按新规实施。
+
+## 2026-11-30 · 重做管理后台与网页聊天前端布局和视觉体系
+
+- 时间：2026-11-30 +08:00
+- 分支：`main`
+- 基线：`1eec8ec879634364f0c918ab6d7238125e69a82d`（含上一轮 `AGENTS.md` §7 修订）
+- 目标：依据修订后的 `AGENTS.md` §7、`taste` 与 `apple-hig-web-design`，重构管理台与网页聊天的整体布局、控件质感和深浅色表面层次。
+- 关键决策：保留全部既有路由、API 契约与键盘语义，不改后端。将原单文件 `app.css` 拆分为共享壳层 `app.css` 与各业务视图 `views.css`（每文件均远低于 600 行、单行 ≤160 字符）。侧栏定宽 14.5rem 并单行展示品牌，退出登录沉底；导航选中态改实心反色；机器人主从卡片改柔和阴影表面，62rem 以下顺滑堆叠；回复名单工具栏改为统一水平基线与胶囊分段器、定制胶囊 Switch；模型设置字段按预期内容定宽；网页聊天采用暖微光底色、欢迎引导态、气泡式对话流与一体化自适应高度输入壳（Enter 发送 / Shift+Enter 换行）。
+- 结果：管理台 5 个视图、聊天记录弹窗、网页聊天空态与对话流在浅色、深色及 1280/1024/768/375px 视口均已完成真实浏览器目视审阅，首轮审阅发现的 768px 顶栏下方灰带、375px 占位符截断与 960px 按钮折行已全部修复并复查通过。
+- 改动文件：`frontend/index.html`、`frontend/chat.html`、`frontend/src/{app.css,views.css,chat.css,traces.css,confirmation.css,history.css,chat.js,robots.js}`、`handoff.md`。
+- 证据：
+  1. 前端构建与单测：`cd D:/Robot/frontend && npm run build && npm test`，退出码 0，15 项全通过（输出末 10 行）：
+  ~~~text
+  ✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权 (60.564ms)
+  ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (16.0801ms)
+  ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (31.4562ms)
+  ℹ tests 15
+  ℹ suites 0
+  ℹ pass 15
+  ℹ fail 0
+  ℹ cancelled 0
+  ℹ skipped 0
+  ℹ todo 0
+  ℹ duration_ms 1011.0328
+  ~~~
+  2. 浏览器目视审阅：使用 `ego-browser` 渲染 `http://127.0.0.1:5173/` 与 `http://127.0.0.1:9090/`，覆盖 1280px、1024px、768px、375px 及深色模式，逐张审阅截图确认零中文折行挤压、表面层次清晰、控件圆角与比例协调。
+- 影响：仅涉及前端表现层及聊天输入框交互增强（回车发送与自动增高），未修改任何后端接口或数据库；撤销本轮前端文件改动并重新 `npm run build` 即可完整回滚。
+- 遗留：浏览器审阅基于本地运行的前端 dev server 与模拟接口数据完成，真实 QQ/微信扫码登录及真实模型问答流端到端实测留待线上或联调阶段确认。
+
+## 2026-11-30 · 前端四项局部细节微调（下拉框、断点、追踪分页与聊天芯片气泡）
+
+- 时间：2026-11-30 +08:00
+- 分支：`main`
+- 基线：`1eec8ec879634364f0c918ab6d7238125e69a82d`（含本会话前两轮 `AGENTS.md` §7 与前端重构未提交改动）
+- 目标：完成四项局部视觉与交互打磨：自定义 `<select>` 箭头、优化机器人页 1024px 断点、请求追踪筛选 4+3 对齐与按钮化分页、聊天空态示例芯片与柔化深浅色用户气泡。
+- 关键决策：使用纯 CSS 渐变折线箭头替代原生 `<select>` 箭头（同步跟随深浅色变量且遵守单行 ≤160 字符）；机器人主从布局断点调至 `68rem`，使 1024px 顺滑切为双卡片上下排布、按钮零换行；请求追踪改为 4 列网格（开始时间占 2 列）并将分页链接样式化为轻量按钮；网页聊天空态新增 3 个可点击填充输入框的示例提问芯片，用户气泡改为柔和浅青/深墨绿配低对比边框，减轻大段对话视觉压迫感。
+- 结果：四项微调全部落地并在真实浏览器逐张目视审阅通过，确认点击示例芯片可正确填充并聚焦输入框，浅色与深色模式均清晰协调。
+- 改动文件：`frontend/chat.html`、`frontend/src/{app.css,views.css,traces.css,chat.css,chat.js}`、`handoff.md`。
+- 证据：
+  1. `cd D:/Robot/frontend && npm run build && npm test`，退出码 0，15 项全通过（输出末 10 行）：
+  ~~~text
+  ✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权 (61.2359ms)
+  ✔ 模型加载仅显示密钥状态，失败时保留输入并允许重试 (15.4211ms)
+  ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (30.4418ms)
+  ℹ tests 15
+  ℹ suites 0
+  ℹ pass 15
+  ℹ fail 0
+  ℹ cancelled 0
+  ℹ skipped 0
+  ℹ todo 0
+  ℹ duration_ms 1019.708
+  ~~~
+  2. 浏览器目视审阅：使用 `ego-browser` 渲染并检查了 1280px/1024px 机器人页、回复名单、模型设置、请求追踪及网页聊天浅色/深色空态与对话流，确认无折行挤压或对比度异常。
+- 影响：仅局部前端样式与空态示例芯片填充行为，无后端或接口改动；撤销上述文件本轮增量并重跑构建即可回滚。
+- 遗留：未执行真实模型问答联调；全部本会话改动尚未提交。
+
+
+## 2026-12-02 · 统一下拉选择框组件与现代浮层样式
+- 时间：2026-12-02 +08:00
+- 分支：`main`
+- 基线：`1eec8ec879634364f0c918ab6d7238125e69a82d`（保留工作区既有未提交改动）
+- 目标：统一管理台全部下拉选择框为贴合现有设计系统的现代自定义控件（含平滑展开动效、选中指示、暗色模式与无障碍键盘交互）。
+- 关键决策：新增共享组件 `select.js` 与 `select.css` 增强原生 `<select>`，保留原生元素以兼容 `FormData`、`.value`、`.disabled` 同步及单测；触发器采用 `role="combobox"` + SVG 旋转箭头，浮层采用 `fixed` 视口自适应定位、`backdrop-filter` 毛玻璃表面、圆角嵌套公式与选中勾选态。
+- 结果：已接入机器人、回复名单、模型设置与请求追踪 4 个视图；构建、16 项单测及桌面/平板/窄屏/深色模式真机浏览器目视审阅全部通过。
+- 改动文件：`frontend/src/select.js`（新增）、`frontend/src/select.css`（新增）、`frontend/src/{app.css,views.css,traces.css,chat.css,robots.js,directory.js,model.js,traces.js}`、`frontend/tests/console.test.mjs`、`handoff.md`。
+- 证据：
+  1. `cd d:\Robot\frontend && npm run build && npm test`（退出码 0，16/16 通过）：
+  ~~~text
+  ✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (13.9261ms)
+  ✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (20.82ms)
+  ℹ tests 16
+  ℹ suites 0
+  ℹ pass 16
+  ℹ fail 0
+  ℹ cancelled 0
+  ℹ skipped 0
+  ℹ todo 0
+  ℹ duration_ms 1018.768
+  ~~~
+  2. `ego-browser` 渲染 `1280×800`（浅色/深色）、`768×800`、`375×812` 四页展开态并目视审阅 7 张截图，确认零折行挤压与对比度异常；`python scripts/check_agents.py` 退出码 0。
+- 影响：仅前端表现层与下拉交互，无后端接口或数据结构变更；移除 `select.js`/`select.css` 并还原上述视图导入即可回滚。
+- 遗留：浏览器审阅基于本地模拟 API 数据完成；工作区含既有未提交改动，本轮均未提交。

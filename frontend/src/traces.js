@@ -1,4 +1,5 @@
 import { api, button, element as el, scrollRegion } from './ui.js';
+import { enhanceSelect } from './select.js';
 
 const platforms = { qq: 'QQ', wechat: '微信', web: '网页', console: '管理台', knowledge: '知识库' };
 const statuses = {
@@ -29,7 +30,7 @@ function filterForm(query) {
   }
   platform.value = query.get('platform') ?? '';
   const platformLabel = el('label', '平台');
-  platformLabel.append(platform);
+  platformLabel.append(enhanceSelect(platform));
   form.append(platformLabel);
   for (const [name, text, placeholder] of [['slot', '实例', 'qq-01'], ['id', '追踪编号', '完整编号'],
     ['stage', '阶段代码', 'delivery'], ['status', '事件状态代码', 'unconfirmed'], ['tool', '工具', 'create_reminder']]) {

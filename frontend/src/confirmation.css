@@ -1,9 +1,9 @@
 .confirmation {
-  width: min(440px, 90vw);
+  width: min(26rem, calc(100vw - 2rem));
   max-block-size: 85dvh;
   border: 1px solid var(--separator);
-  border-radius: var(--radius-lg);
-  padding: var(--space-xl);
+  border-radius: 1rem;
+  padding: 1.5rem;
   color: var(--text-primary);
   background: var(--bg-elevated);
   overflow-wrap: anywhere;
@@ -11,11 +11,18 @@
   box-shadow: var(--shadow-xl);
 }
 
+.confirmation h2 { margin-block-end: var(--space-sm); font-size: 1.125rem; }
+.confirmation p { color: var(--text-secondary); font-size: .9rem; margin-block-end: var(--space-sm); }
+.confirmation [role=alert]:empty { display: none; }
+.confirmation [role=alert]:not(:empty) { color: var(--danger); font-weight: 500; }
+
 .confirmation::backdrop {
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(15, 20, 19, 0.45);
+  backdrop-filter: blur(4px);
 }
 
 .confirmation .actions {
+  margin-block-start: var(--space-lg);
   justify-content: flex-end;
-  gap: var(--space-md);
+  gap: var(--space-sm);
 }

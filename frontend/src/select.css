@@ -1,0 +1,178 @@
+.select-box {
+  position: relative;
+  display: inline-grid;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.select-native {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .625rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: .45rem .75rem .45rem .875rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 450;
+  text-align: start;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+
+.select-trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
+  background: var(--bg-elevated);
+  box-shadow: 0 2px 6px rgba(16, 24, 20, 0.06);
+}
+
+.select-trigger:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.select-trigger:focus-visible,
+.select-trigger[aria-expanded=true] {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.select-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-secondary);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.select-trigger:hover:not(:disabled) .select-chevron,
+.select-trigger[aria-expanded=true] .select-chevron {
+  color: var(--accent);
+}
+
+.select-trigger[aria-expanded=true] .select-chevron {
+  transform: rotate(180deg);
+}
+
+.select-popover {
+  position: fixed;
+  z-index: 60;
+  margin: 0;
+  padding: .3125rem;
+  min-width: max-content;
+  max-height: min(18rem, 48dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-xl);
+  transform-origin: top center;
+  animation: select-pop-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.select-popover[data-side=top] {
+  --select-pop-offset: 4px;
+  transform-origin: bottom center;
+}
+
+.select-popover[data-side=bottom] {
+  --select-pop-offset: -4px;
+  transform-origin: top center;
+}
+
+@keyframes select-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--select-pop-offset, -4px)) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  min-height: 2.375rem;
+  padding: .425rem .625rem;
+  border-radius: calc(var(--radius-lg) - .3125rem);
+  color: var(--text-primary);
+  font-size: .9rem;
+  font-weight: 450;
+  line-height: 1.4;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.select-option[data-active=true]:not([aria-disabled=true]),
+.select-option:hover:not([aria-disabled=true]) {
+  background: var(--hover-bg);
+}
+
+.select-option[aria-selected=true] {
+  background: var(--selected-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.select-option[aria-selected=true][data-active=true],
+.select-option[aria-selected=true]:hover {
+  background: color-mix(in srgb, var(--selected-bg) 82%, var(--accent) 18%);
+}
+
+.select-option[aria-disabled=true] {
+  color: var(--text-tertiary);
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.select-check {
+  display: inline-flex;
+  flex: none;
+  opacity: 0;
+  color: var(--accent);
+  transition: opacity 120ms ease, transform 140ms ease;
+  transform: scale(0.85);
+}
+
+.select-option[aria-selected=true] .select-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@media (forced-colors: active) {
+  .select-option[aria-selected=true] {
+    outline: 1px solid SelectedItem;
+    outline-offset: -2px;
+  }
+}

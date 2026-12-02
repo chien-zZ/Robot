@@ -1,4 +1,5 @@
 import { api, button, element as el } from './ui.js';
+import { enhanceSelect } from './select.js';
 
 function promptField(field, current) {
   const prompt = field('系统提示词（选填）', el('textarea'));
@@ -37,6 +38,7 @@ export async function model(ui) {
     mode.append(option);
   }
   mode.value = current.mode;
+  enhanceSelect(mode);
   const text = field('固定回复文字', el('textarea'));
   text.value = current.text;
   text.maxLength = 1500;

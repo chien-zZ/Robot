@@ -1,5 +1,6 @@
 import { api, button, element as el, scrollRegion, status } from './ui.js';
 import { removeControl } from './remove.js';
+import { enhanceSelect } from './select.js';
 
 function accountList(ui) {
   const { bots, selected, select, run } = ui;
@@ -23,12 +24,15 @@ function accountList(ui) {
   }), 'primary');
   platform.onchange = () => { add.textContent = addLabel(); };
   const actions = el('div', null, 'actions');
-  actions.append(platform, add);
+  actions.append(enhanceSelect(platform), add);
   const title = el('h2', '账号实例 · ' + bots.length);
   title.id = 'account-list-title';
   bar.append(title, actions);
   list.append(bar);
-  if (!bots.length) return list;
+  if (!bots.length) {
+    list.append(el('p', '当前尚无受管实例，请在右上方选择平台并添加。', 'robot-empty-hint'));
+    return list;
+  }
   const rows = scrollRegion('机器人账号列表', 'account-rows');
   const table = el('table', null, 'account-table');
   table.setAttribute('aria-labelledby', title.id);

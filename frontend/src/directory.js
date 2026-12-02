@@ -1,6 +1,7 @@
 import { api, button, element as el, scrollRegion, visibleRows } from './ui.js';
 import { confirmation } from './confirmation.js';
 import { chatHistory } from './history.js';
+import { enhanceSelect } from './select.js';
 
 function contact(ui, row, kind, prompt, history) {
   const { slot, account } = ui.selected;
@@ -61,7 +62,7 @@ export async function directory(ui, filter) {
   select.value = selected.slot;
   select.onchange = () => ui.select(select.value);
   const context = el('label', '机器人账号', 'directory-account');
-  context.append(select);
+  context.append(enhanceSelect(select));
   tools.append(context);
   const kinds = el('div', null, 'actions directory-kinds');
   kinds.setAttribute('role', 'group');

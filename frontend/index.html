@@ -1,42 +1,67 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>回声 · 机器人管理台</title><link rel="stylesheet" href="/app.css"><script type="module" src="/app.js"></script></head>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>回声 · 机器人管理台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
 <body>
 <section id="login" aria-labelledby="login-title" hidden>
   <header class="login-header">
-    <div class="brand"><b class="mark" aria-hidden="true">∿</b>回声</div>
+    <div class="brand"><b class="mark" aria-hidden="true">∿</b><span>回声</span></div>
   </header>
   <div class="login-content">
-    <h1 id="login-title">登录管理台</h1>
-    <form id="credentials">
-      <div class="login-field">
-        <label for="admin-password">管理员口令</label>
-        <input id="admin-password" type="password" name="password" required
-          autocomplete="current-password" aria-describedby="login-error">
-        <p role="alert" id="login-error"></p>
-      </div>
-      <button class="primary" type="submit">登录</button>
-    </form>
+    <div class="login-card">
+      <p class="eyebrow">Echo Console</p>
+      <h1 id="login-title">登录管理台</h1>
+      <p class="login-subtitle">输入管理员口令，集中管理 QQ 与微信机器人实例、回复名单及模型策略。</p>
+      <form id="credentials">
+        <div class="login-field">
+          <label for="admin-password">管理员口令</label>
+          <input id="admin-password" type="password" name="password" placeholder="请输入管理员口令" required
+            autocomplete="current-password" aria-describedby="login-error">
+          <p role="alert" id="login-error"></p>
+        </div>
+        <button class="primary" type="submit">进入管理台</button>
+      </form>
+    </div>
   </div>
 </section>
-<div id="shell" hidden><aside class="masthead"><div class="masthead-inner">
-  <div class="shell-identity">
-    <div class="brand"><b class="mark" aria-hidden="true">∿</b>回声</div>
-    <button class="quiet" id="logout">退出</button>
-  </div>
-  <nav aria-label="主导航">
-    <a href="#robots">机器人</a><a href="#directory">回复名单</a><a href="#model">模型设置</a>
-    <a href="#traces">请求追踪</a>
-  </nav>
-</div></aside>
-<main class="console">
-  <header class="page-heading">
-    <h1 id="title">机器人</h1>
-    <div class="actions">
-      <span id="context-actions"></span>
-      <button class="secondary" id="refresh">刷新</button>
+<div id="shell" hidden>
+  <aside class="masthead">
+    <div class="masthead-inner">
+      <div class="brand">
+        <b class="mark" aria-hidden="true">∿</b>
+        <div class="brand-copy">
+          <span>回声</span>
+          <small>机器人管理台</small>
+        </div>
+      </div>
+      <nav aria-label="主导航">
+        <a href="#robots">机器人</a>
+        <a href="#directory">回复名单</a>
+        <a href="#model">模型设置</a>
+        <a href="#traces">请求追踪</a>
+      </nav>
+      <div class="masthead-footer">
+        <button class="quiet logout-btn" id="logout" type="button">退出登录</button>
+      </div>
     </div>
-  </header>
-  <p id="notice" role="status" aria-live="polite"></p><div id="view"></div>
-</main></div>
-<noscript>请启用 JavaScript 使用机器人管理台。</noscript></body></html>
+  </aside>
+  <main class="console">
+    <header class="page-heading">
+      <h1 id="title">机器人</h1>
+      <div class="actions">
+        <span id="context-actions"></span>
+        <button class="secondary" id="refresh" type="button">刷新</button>
+      </div>
+    </header>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="view"></div>
+  </main>
+</div>
+<noscript>请启用 JavaScript 使用机器人管理台。</noscript>
+</body>
+</html>

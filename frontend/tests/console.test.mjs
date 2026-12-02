@@ -344,3 +344,48 @@ test('系统提示词可回显、试用和清空，固定回复隐藏草稿', as
   assert.equal(saved.systemPrompt, '');
   assert.match(ui.view.querySelector('[role=status]').textContent, /已保存/);
 });
+
+test('自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态', async t => {
+  const ui = setup(t);
+  ui.bots = [{ ...ui.selected, slot: 'wechat-01', platform: 'wechat', nickname: '微信测试' }];
+  ui.selected = ui.bots[0];
+  robots(ui);
+
+  const select = ui.view.querySelector('select');
+  const trigger = ui.view.querySelector('.select-trigger');
+  const menu = ui.view.querySelector('.select-popover');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  assert.equal(trigger.querySelector('.select-value').textContent, 'QQ');
+  assert.equal(menu.hidden, true);
+
+  trigger.click();
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  assert.equal(menu.hidden, false);
+  const options = [...menu.querySelectorAll('[role=option]')];
+  assert.equal(options[1].getAttribute('aria-disabled'), 'true');
+  options[1].click();
+  assert.equal(select.value, 'qq');
+  assert.equal(menu.hidden, false);
+
+  const KeyboardEvent = document.defaultView.KeyboardEvent;
+  trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(menu.hidden, true);
+
+  ui.view.replaceChildren();
+  globalThis.fetch = async () => response({ revision: 1, mode: 'fixed', text: '收到', systemPrompt: '' });
+  await model(ui);
+  const modeSelect = ui.view.querySelector('select');
+  const modeTrigger = ui.view.querySelector('.select-trigger');
+  const modeMenu = ui.view.querySelector('.select-popover');
+  modeTrigger.click();
+  assert.equal(modeMenu.hidden, false);
+  modeTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  modeTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(modeSelect.value, 'model');
+  assert.equal(modeTrigger.querySelector('.select-value').textContent, '大模型回复');
+  assert.equal(modeMenu.hidden, true);
+
+  modeSelect.disabled = true;
+  await tick();
+  assert.equal(modeTrigger.disabled, true);
+});
