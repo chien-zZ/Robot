@@ -176,3 +176,7 @@
     outline-offset: -2px;
   }
 }
+
+@media (pointer: coarse), (max-width: 48rem) {
+  .select-trigger, .select-option { min-height: 2.75rem; }
+}

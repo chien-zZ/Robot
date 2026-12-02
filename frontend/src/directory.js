@@ -1,4 +1,4 @@
-import { api, button, element as el, scrollRegion, visibleRows } from './ui.js';
+import { api, button, element as el, visibleRows } from './ui.js';
 import { confirmation } from './confirmation.js';
 import { chatHistory } from './history.js';
 import { enhanceSelect } from './select.js';
@@ -83,7 +83,12 @@ export async function directory(ui, filter) {
   list.append(tools, results);
   view.append(list);
   if (!selected.online) {
-    results.append(el('p', '这个实例尚未登录。扫码后即可加载通讯录。'), button('前往扫码', () => { location.hash = 'robots'; }));
+    const empty = el('div', null, 'empty-state');
+    empty.append(
+      el('p', '这个实例尚未登录。扫码后即可加载通讯录。'),
+      button('前往扫码', () => { location.hash = 'robots'; }, 'primary'),
+    );
+    results.append(empty);
     return;
   }
   const base = 'bots/' + selected.slot;
@@ -103,9 +108,18 @@ export async function directory(ui, filter) {
   function render() {
     const result = visibleRows(rows, filter.term);
     results.replaceChildren(el('h2', (filter.kind === 'friends' ? '好友' : '群聊') + ' · ' + result.length, 'section-label'));
-    if (!result.length) results.append(el('p', filter.term ? '没有匹配的结果，请修改搜索内容。' : '这个账号的列表为空。'));
+    if (!result.length) {
+      const empty = el('div', null, 'empty-state');
+      empty.append(el('p', filter.term ? '没有匹配的结果，请修改搜索内容。' : '这个账号的列表为空。'));
+      if (filter.term) {
+        empty.append(button('清除搜索', () => { filter.term = ''; search.value = ''; render(); search.focus(); }));
+      }
+      results.append(empty);
+    }
     if (result.length) {
-      const items = scrollRegion('回复名单结果');
+      const items = el('div', null, 'directory-items');
+      items.setAttribute('role', 'region');
+      items.setAttribute('aria-label', '回复名单结果');
       for (const row of result) items.append(contact(ui, row, query.get('kind'), prompt, history));
       results.append(items);
     }

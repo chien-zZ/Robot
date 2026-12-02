@@ -65,6 +65,7 @@ export async function model(ui) {
   }
   async function submit(persist) {
     save.disabled = test.disabled = true;
+    feedback.dataset.tone = 'busy';
     feedback.textContent = mode.value !== 'fixed' ? '正在验证模型连接…' : '正在保存…';
     try {
       const result = await api('model/' + (persist ? 'save' : 'test'), {
@@ -76,8 +77,13 @@ export async function model(ui) {
         key.value = '';
         key.placeholder = result.hasKey ? '已配置 · 留空沿用当前密钥' : '按模型服务要求填写';
       }
+      feedback.dataset.tone = 'success';
       feedback.textContent = persist ? '设置已保存，下一条符合条件的消息将使用新配置。' : '连接成功，模型已返回测试回复。';
-    } catch (error) { feedback.textContent = error.message; if (error.status === 401) ui.fail(error); }
+    } catch (error) {
+      feedback.dataset.tone = 'error';
+      feedback.textContent = error.message;
+      if (error.status === 401) ui.fail(error);
+    }
     finally { save.disabled = test.disabled = false; }
   }
   mode.onchange = showMode;

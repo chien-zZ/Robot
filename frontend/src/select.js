@@ -1,6 +1,6 @@
 let sequence = 0;
 
-function icon(path, className, size = 16) {
+export function icon(path, className, size = 16) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', String(size));

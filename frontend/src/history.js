@@ -37,8 +37,10 @@ export function chatHistory(ui, base) {
   feed.tabIndex = 0;
   feed.setAttribute('role', 'region');
   feed.setAttribute('aria-label', '聊天内容');
+  const stateBox = el('div', null, 'chat-feed-state');
   const status = el('p', null, 'chat-status');
   status.setAttribute('role', 'status');
+  stateBox.append(status);
   dialog.append(header, feed);
   let request = 0;
 
@@ -46,7 +48,8 @@ export function chatHistory(ui, base) {
     const version = ++request;
     const active = () => ui.fresh() && dialog.open && request === version;
     status.textContent = '正在读取聊天记录…';
-    feed.replaceChildren(status);
+    stateBox.replaceChildren(status);
+    feed.replaceChildren(stateBox);
     try {
       const turns = await api(base + '/history?' + new URLSearchParams(target));
       if (!active()) return;
@@ -65,7 +68,7 @@ export function chatHistory(ui, base) {
         return;
       }
       status.textContent = error.status === 403 ? '没有权限查看此会话。' : error.message;
-      if (error.status !== 403) feed.append(button('重试', () => load(target)));
+      if (error.status !== 403) stateBox.append(button('重试', () => load(target)));
     }
   }
   return { dialog, open(target, display) {

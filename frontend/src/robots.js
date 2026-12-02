@@ -1,4 +1,4 @@
-import { api, button, element as el, scrollRegion, status } from './ui.js';
+import { api, button, element as el, status } from './ui.js';
 import { removeControl } from './remove.js';
 import { enhanceSelect } from './select.js';
 
@@ -33,7 +33,9 @@ function accountList(ui) {
     list.append(el('p', '当前尚无受管实例，请在右上方选择平台并添加。', 'robot-empty-hint'));
     return list;
   }
-  const rows = scrollRegion('机器人账号列表', 'account-rows');
+  const rows = el('div', null, 'account-rows');
+  rows.setAttribute('role', 'region');
+  rows.setAttribute('aria-label', '机器人账号列表');
   const table = el('table', null, 'account-table');
   table.setAttribute('aria-labelledby', title.id);
   const header = table.createTHead().insertRow();
@@ -118,7 +120,7 @@ export function robots(ui) {
   const accounts = accountList(ui);
   view.append(workspace);
   if (!selected) {
-    const empty = el('section', null, 'panel');
+    const empty = el('section', null, 'panel empty-state');
     empty.append(el('h2', '还没有机器人实例'), el('p', '选择 QQ 或微信并添加第一个实例，再用手机扫码登录。'));
     workspace.append(accounts, empty);
     return;
@@ -157,7 +159,7 @@ export function robots(ui) {
     access.append(button(selected.enabled ? '暂停自动回复' : '授权此账号回复', () => run(async () => {
       await api(path + '/' + action, { account: selected.account });
       await ui.reload();
-    })));
+    }), selected.enabled ? 'secondary' : 'primary'));
     panel.append(access);
     const directoryLink = el('a', '管理回复名单');
     directoryLink.href = '#directory';

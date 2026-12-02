@@ -4,7 +4,7 @@
   max-height: none;
   overflow: hidden;
   padding: 0;
-  border: 1px solid var(--separator);
+  border: 0;
   border-radius: 1.125rem;
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -46,7 +46,8 @@
 }
 
 .chat-feed:focus-visible { outline-offset: -2px; }
-.chat-status { color: var(--text-secondary); }
+.chat-feed-state { display: grid; justify-items: start; gap: var(--space-sm); }
+.chat-status { margin: 0; color: var(--text-secondary); }
 
 .chat-messages {
   display: flex;
@@ -79,7 +80,19 @@
 
 .outgoing .chat-bubble {
   margin-left: auto;
-  border-color: transparent;
+  border-color: var(--user-bubble-border);
   border-radius: .875rem .35rem .875rem .875rem;
-  background: var(--selected-bg);
+  background: var(--user-bubble-bg);
+  color: var(--user-bubble-fg);
+}
+
+@media (max-width: 42rem) {
+  .chat-history {
+    width: calc(100vw - 1rem);
+    height: min(90dvh, 46rem);
+    border-radius: 1rem;
+  }
+  .chat-heading { padding: .875rem 1rem; }
+  .chat-feed { padding: 1rem; }
+  .chat-heading button, .chat-feed-state button { min-height: 2.75rem; }
 }

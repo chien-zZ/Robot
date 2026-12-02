@@ -1703,3 +1703,40 @@ tests\test_console_slots.py .                                            [100%]
 - 使用本地模拟回答，1280×800 与 375×812 均实际点击两种来源，确认目标页独立打开、opener 为空，原页地址、消息和草稿均保留。
 - 目视检查 `tmp/chat-source-tabs/visual.png`（欢迎、错误、回复六图）：中文标签和按钮无意外折行挤压，无生硬边框或死板内滚框，控件尺寸与圆角协调，页面层次清晰。
 - 影响仅限网页聊天链接。刷新或关闭聊天页后的历史恢复仍取决于单独的会话保存功能。
+
+## 2026-12-03 管理后台桌面与手机适配
+- 分支 main，基线 f90b282 和本轮前工作区快照。Antigravity 实现管理 UI，复用账号、名单、模型、追踪接口。
+- 改动 frontend/src 下 app.css、app.js、confirmation.css、directory.js、history.css、history.js、model.js、robots.js、select.css、traces.css、traces.js、views.css。共 12 个源码文件，+289/-84。
+- 结果：手机追踪筛选可折叠，机器人状态徽标完整可见，名单可清除搜索或前往扫码，模型反馈与表单相邻。
+- 证据目录 tmp/admin-ui-20261203-003005。浏览器隔离服务命令 node tmp/admin-ui-20261203-003005/preview.mjs，使用示例 API 和项目 CSP。
+- 截图 desktop-review.png、mobile-review.png，逐页原图及 baseline/ 同目录。中文按钮和徽标无意外折行或裁切，长名称自然换行；列表随页面滚动，边框克制；控件尺寸和圆角协调；导航、列表和反馈层次清楚。
+- 验证范围包括登录、四个管理页和机器人空、失败、重试及无权状态。真实账号扫码、真实模型端点未验证，线上接入须单独确认。
+- 回滚仅从本轮 before.zip 恢复上述 12 个 src/ 文件至 frontend/src/，保留其他工作区改动。
+- 命令 cd D:/Robot/frontend && npm run build && npm test，退出码 0，测试输出尾部：
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (34.7843ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (44.856ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3652.4343
+```
+- 命令 ego-browser nodejs -e "await import('file:///D:/Robot/tmp/admin-ui-20261203-003005/browser.mjs')"，退出码 0，输出尾部：
+```text
+```
+```text
+1280 error {"viewport":1280,"page":1280}
+1280 forbidden {"viewport":1280,"page":1280}
+375 login {"viewport":375,"page":375}
+375 robots {"viewport":375,"page":360}
+375 directory {"viewport":375,"page":360}
+375 model {"viewport":375,"page":360}
+375 traces {"viewport":375,"page":360}
+375 empty {"viewport":375,"page":375}
+375 error {"viewport":375,"page":375}
+375 forbidden {"viewport":375,"page":375}
+```

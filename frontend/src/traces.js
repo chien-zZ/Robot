@@ -1,5 +1,5 @@
 import { api, button, element as el, scrollRegion } from './ui.js';
-import { enhanceSelect } from './select.js';
+import { enhanceSelect, icon } from './select.js';
 
 const platforms = { qq: 'QQ', wechat: '微信', web: '网页', console: '管理台', knowledge: '知识库' };
 const statuses = {
@@ -19,6 +19,14 @@ const link = (text, params) => {
   return node;
 };
 
+function filterField(name, text, placeholder, query) {
+  const field = el('label', text);
+  const input = el('input');
+  Object.assign(input, { name, value: query.get(name) ?? '', placeholder, maxLength: 80 });
+  field.append(input);
+  return field;
+}
+
 function filterForm(query) {
   const form = el('form', null, 'panel trace-filters');
   const platform = el('select');
@@ -31,14 +39,16 @@ function filterForm(query) {
   platform.value = query.get('platform') ?? '';
   const platformLabel = el('label', '平台');
   platformLabel.append(enhanceSelect(platform));
-  form.append(platformLabel);
-  for (const [name, text, placeholder] of [['slot', '实例', 'qq-01'], ['id', '追踪编号', '完整编号'],
-    ['stage', '阶段代码', 'delivery'], ['status', '事件状态代码', 'unconfirmed'], ['tool', '工具', 'create_reminder']]) {
-    const field = el('label', text);
-    const input = el('input');
-    Object.assign(input, { name, value: query.get(name) ?? '', placeholder, maxLength: 80 });
-    field.append(input);
-    form.append(field);
+  form.append(platformLabel, filterField('slot', '实例', 'qq-01', query));
+
+  const advanced = el('div', null, 'trace-advanced');
+  advanced.id = 'trace-advanced-filters';
+  const secondaryKeys = ['id', 'stage', 'status', 'tool', 'since'];
+  const hasSecondary = secondaryKeys.some(key => Boolean(query.get(key)));
+  form.dataset.collapsed = String(!hasSecondary);
+  for (const [name, text, placeholder] of [['id', '追踪编号', '完整编号'], ['stage', '阶段代码', 'delivery'],
+    ['status', '事件状态代码', 'unconfirmed'], ['tool', '工具', 'create_reminder']]) {
+    advanced.append(filterField(name, text, placeholder, query));
   }
   const time = el('label', '开始时间');
   const since = el('input');
@@ -48,9 +58,22 @@ function filterForm(query) {
     since.value = new Date(start - new Date(start).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   }
   time.append(since);
+  advanced.append(time);
+
+  const more = button(hasSecondary ? '收起筛选' : '更多筛选', () => {
+    const collapsed = form.dataset.collapsed === 'true';
+    form.dataset.collapsed = String(!collapsed);
+    more.textContent = collapsed ? '收起筛选' : '更多筛选';
+    more.setAttribute('aria-expanded', String(collapsed));
+  }, 'quiet trace-more-toggle');
+  more.setAttribute('aria-expanded', String(hasSecondary));
+  more.setAttribute('aria-controls', advanced.id);
+
+  const clear = link('清除筛选', '');
+  clear.className = 'trace-clear';
   const actions = el('footer', null, 'actions form-actions');
-  actions.append(link('清除筛选', ''), el('button', '筛选请求', 'primary'));
-  form.append(time, actions);
+  actions.append(more, clear, el('button', '筛选请求', 'primary'));
+  form.append(advanced, actions);
   form.onsubmit = event => {
     event.preventDefault();
     const params = new URLSearchParams();
@@ -80,7 +103,9 @@ function traceTable(rows, query) {
       el('td', label(statuses, row.outcome)));
     tr.insertCell().append(link(row.id, params));
   }
-  const content = scrollRegion('请求追踪结果', 'panel trace-results');
+  const content = el('div', null, 'panel trace-results');
+  content.setAttribute('role', 'region');
+  content.setAttribute('aria-label', '请求追踪结果');
   content.append(table);
   return content;
 }
@@ -154,13 +179,16 @@ function eventBody(traceId, event, fresh) {
 async function timeline({ view, fresh }, query, id) {
   const back = new URLSearchParams(query);
   back.delete('trace');
+  const backLink = link('返回请求列表', back);
+  backLink.className = 'back-link';
+  backLink.prepend(icon('M10 3.5L5.5 8 10 12.5', 'back-chevron', 15));
   const loading = el('p', '正在加载请求时间线…');
   loading.setAttribute('role', 'status');
-  view.append(link('返回请求列表', back), loading);
+  view.append(backLink, loading);
   const request = await api('traces/' + encodeURIComponent(id));
   if (!fresh()) return;
   loading.remove();
-  const panel = el('section', null, 'panel trace-results');
+  const panel = el('section', null, 'panel trace-results trace-detail');
   panel.append(el('h2', label(statuses, request.outcome)), el('p', request.id, 'mono'),
     el('p', [date.format(request.started), label(platforms, request.platform), request.slot].filter(Boolean).join(' · ')));
   const events = el('ol', null, 'trace-events');
@@ -176,7 +204,9 @@ async function timeline({ view, fresh }, query, id) {
     events.append(row);
   }
   if (request.events.length) {
-    const contents = scrollRegion('请求阶段时间线');
+    const contents = el('div', null, 'trace-timeline');
+    contents.setAttribute('role', 'region');
+    contents.setAttribute('aria-label', '请求阶段时间线');
     contents.append(events);
     panel.append(contents);
   } else {
@@ -200,7 +230,10 @@ export async function traces(ui, query) {
   try {
     const { rows, next } = await api('traces?' + query);
     if (!fresh()) return;
-    if (!rows.length) { state.textContent = '没有匹配的请求。可以清除筛选，或稍后刷新查看新请求。'; return; }
+    if (!rows.length) {
+      state.textContent = '没有匹配的请求。可以清除筛选，或稍后刷新查看新请求。';
+      return;
+    }
     state.textContent = `本页 ${rows.length} 条请求`;
     view.append(traceTable(rows, query));
     const paging = el('div', null, 'actions');

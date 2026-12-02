@@ -39,10 +39,10 @@
   --radius-lg: .75rem;
   --control-radius: .625rem;
   --panel-radius: 1rem;
-  --panel-padding: clamp(1.125rem, 2.2vw, 1.625rem);
+  --panel-padding: clamp(1rem, 2.2vw, 1.625rem);
   --data-scroll-limit: min(62dvh, 36rem);
   --header-clearance: 1rem;
-  --workspace-gutter: clamp(1.25rem, 3vw, 2.5rem);
+  --workspace-gutter: clamp(.875rem, 3vw, 2.5rem);
   font: 93.75%/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   color: var(--text-primary);
@@ -199,6 +199,9 @@ small, .mono { color: var(--text-secondary); }
     outline: 1px solid SelectedItem;
     outline-offset: -2px;
   }
+  .panel, .list, .account-list, .login-card, .confirmation, .chat-history {
+    border: 1px solid CanvasText;
+  }
 }
 
 .console {
@@ -228,12 +231,15 @@ small, .mono { color: var(--text-secondary); }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-md);
-  padding: var(--space-sm) var(--space-md);
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+  padding: .75rem var(--space-md);
   margin-block-end: var(--space-md);
   border-radius: var(--control-radius);
   background: var(--danger-soft);
   color: var(--danger);
+  font-size: .9rem;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 #notice:empty, #login-error:empty { margin: 0; display: none; }
@@ -278,12 +284,21 @@ input:not([type=checkbox]):focus, select:not(.select-native):focus, textarea:foc
 .panel, .list {
   min-width: 0;
   padding: var(--panel-padding);
-  border: 1px solid var(--separator);
   border-radius: var(--panel-radius);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-card);
   overflow-wrap: anywhere;
 }
+
+.empty-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-sm);
+  padding-block: var(--space-md);
+}
+.empty-state h2, .empty-state p { margin: 0; }
+.empty-state p { color: var(--text-secondary); font-size: .9rem; max-width: 34rem; }
+.empty-state .actions { margin-block-start: var(--space-xs); }
 
 .bounded-scroll {
   min-block-size: 0;
@@ -342,7 +357,6 @@ input:not([type=checkbox]):focus, select:not(.select-native):focus, textarea:foc
 
 .login-card {
   padding: clamp(1.5rem, 4vw, 2.25rem);
-  border: 1px solid var(--separator);
   border-radius: 1.25rem;
   background: var(--bg-elevated);
   box-shadow: var(--shadow-card);
@@ -404,8 +418,17 @@ input:not([type=checkbox]):focus, select:not(.select-native):focus, textarea:foc
     background: var(--bg-elevated);
     border: 1px solid var(--separator);
   }
-  .masthead nav a { justify-content: center; min-height: 2.25rem; padding-inline: .25rem; font-size: .84rem; }
+  .masthead nav a { justify-content: center; min-height: 2.75rem; padding-inline: .25rem; font-size: .84rem; }
   .console { padding-block-start: var(--space-lg); }
+  .page-heading { flex-wrap: wrap; gap: var(--space-sm) var(--space-md); margin-block-end: var(--space-md); }
+  .primary, .secondary, .segment, .quiet, .danger, input:not([type=checkbox]), select:not(.select-native), textarea {
+    min-height: 2.75rem;
+  }
+  input:not([type=checkbox]), textarea { font-size: 1rem; }
+}
+
+@media (pointer: coarse) {
+  .primary, .secondary, .segment, .quiet, .danger, .masthead nav a { min-height: 2.75rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

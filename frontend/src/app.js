@@ -52,7 +52,13 @@ async function load({ keepRobotList = false } = {}) {
     const selected = bots.find(b => b.slot === selectedId) ?? bots[0];
     view.replaceChildren();
     if (!selected && page === 'directory') {
-      view.append(el('p', '添加 QQ 或微信实例并登录后可查看回复名单。'), button('管理机器人', () => { location.hash = 'robots'; }));
+      const empty = el('section', null, 'panel empty-state');
+      empty.append(
+        el('h2', '还没有可用的机器人实例'),
+        el('p', '添加 QQ 或微信实例并登录后可查看回复名单。'),
+        button('管理机器人', () => { location.hash = 'robots'; }, 'primary'),
+      );
+      view.append(empty);
       return;
     }
     const ui = {
