@@ -101,6 +101,10 @@ test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const data = JSON.parse(options.body);
     if (url.endsWith('/responses')) {
+      if (data.instructions?.includes('只返回一个判定词')) {
+        const verdict = scenario === 'reminder' ? 'REJECTED' : 'ALLOW';
+        return completed({ type: 'message', content: [{ type: 'output_text', text: verdict }] });
+      }
       if (scenario === 'fallback') return Response.json({}, { status: 404 });
       if (scenario === 'unknown') return completed(unknown);
       if (scenario === 'list') {

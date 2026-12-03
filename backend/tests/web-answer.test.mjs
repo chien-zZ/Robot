@@ -45,7 +45,9 @@ test('兼容重试耗尽生成预算时停止上游请求，下一条消息有�
   t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
     const body = JSON.parse(raw);
     calls++;
-    if (calls > 6) return url.endsWith('/responses') ? completed('已回复。') : chat('ALLOW');
+    if (calls > 6) {
+      return body.instructions?.includes('只返回一个判定词') ? completed('ALLOW') : completed('已回复。');
+    }
     assert.ok(url.endsWith('/responses'));
     if (body.include?.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
     return body.tools ? rejected(400, 'unsupported tools') : rejected(404, 'responses unavailable');
@@ -66,7 +68,8 @@ for (const platform of ['qq', 'wechat']) {
     let reviews = 0;
     t.mock.method(globalThis, 'fetch', async (url, options) => {
       const body = JSON.parse(options.body);
-      if (url === base + '/responses') {
+      assert.equal(url, base + '/responses');
+      if (body.tools) {
         assert.equal(body.model, 'configured');
         assert.deepEqual(body.tools.map(tool => tool.name ?? tool.type), ['web_search', 'get_current_time', 'calculate', 'add_days', 'days_between']);
         assert.equal(body.tool_choice, undefined);
@@ -76,17 +79,16 @@ for (const platform of ['qq', 'wechat']) {
         const cite = { type: 'url_citation', url: source, content: '官方已发布新版本。', uncited: true };
         return completed('版本说明 '.repeat(500), [cite, cite], [{ type: 'web_search_call', status: 'completed' }]);
       }
-      assert.equal(url, base + '/chat/completions');
       assert.equal(body.tools, undefined);
-      const material = JSON.parse(body.messages.at(-1).content);
+      const material = JSON.parse(body.input.at(-1).content);
       assert.equal(material.evidence[0].excerpt, '官方已发布新版本。');
-      if (body.messages[0].content.includes('审核草稿')) {
+      if (body.instructions.includes('审核草稿')) {
         const final = reviews++ > 0;
-        return chat(JSON.stringify({ policy: 'PASS', evidence: final ? 'SUPPORTED' : 'MISSING_ANSWER',
+        return completed(JSON.stringify({ policy: 'PASS', evidence: final ? 'SUPPORTED' : 'MISSING_ANSWER',
           issue: final ? '' : '漏答发布状态。', sourceIds: ['S1'], needsSearch: false, query: '' }));
       }
       assert.equal(material.issue, '漏答发布状态。');
-      return chat('官方已发布。[S1]');
+      return completed('官方已发布。[S1]');
     });
     const answer = responder(config, settings);
     const handle = createHandler(config, ':memory:', (text, cfg, ...args) => answer(text, ...args), reviewReply);
@@ -107,12 +109,13 @@ for (const outcome of ['supported', 'contradicted', 'empty']) {
     let upstreamCalls = 0;
     const fullBudget = outcome === 'supported';
     const old = 'https://example.com/old';
-    const verdict = (evidence, sourceIds, needsSearch = false) => chat(JSON.stringify({ policy: 'PASS', evidence, sourceIds,
+    const verdict = (evidence, sourceIds, needsSearch = false) => completed(JSON.stringify({ policy: 'PASS', evidence, sourceIds,
       needsSearch, query: needsSearch ? '新版本发布时间' : '', issue: evidence === 'SUPPORTED' ? '' : '发布状态有误或缺证据' }));
     t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
       const body = JSON.parse(raw);
       upstreamCalls++;
-      if (url.endsWith('/responses')) {
+      assert.ok(url.endsWith('/responses'));
+      if (body.tools) {
         if (Array.isArray(body.input)) {
           initial++;
           if (fullBudget && initial === 1) return rejected(400, 'unsupported include web_search_call.results');
@@ -127,13 +130,13 @@ for (const outcome of ['supported', 'contradicted', 'empty']) {
         const results = outcome === 'empty' ? [] : [{ url: source, title: '发布说明', snippet: '新版本已经发布。' }];
         return completed('搜索完成。', [], [{ type: 'web_search_call', status: 'completed', results }]);
       }
-      if (body.messages[0].content.startsWith('判断当前发言人')) return chat('{"op":"none"}');
-      const material = JSON.parse(body.messages.at(-1).content);
-      if (!body.messages[0].content.startsWith('审核草稿')) {
+      if (body.instructions.startsWith('判断当前发言人')) return completed('{"op":"none"}');
+      const material = JSON.parse(body.input.at(-1).content);
+      if (!body.instructions.startsWith('审核草稿')) {
         rewrites++;
         assert.equal(material.evidence[0].excerpt, '新版本已经发布。');
         assert.equal(material.draft, undefined);
-        return chat(outcome === 'supported' ? '新版本已经发布。[S1]' : '尚未发布。[S1]');
+        return completed(outcome === 'supported' ? '新版本已经发布。[S1]' : '尚未发布。[S1]');
       }
       if (!audits++) return verdict('INSUFFICIENT_EVIDENCE', [], true);
       assert.equal(material.evidence[0].url, source);
@@ -164,15 +167,15 @@ test('网关拒绝额外 results 字段时保留搜索，用注释证据直接�
   t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
     const body = JSON.parse(raw);
     requests++;
-    if (url.endsWith('/responses')) {
+    if (body.tools) {
       assert.ok(body.tools.some(tool => tool.type === 'web_search'));
       if (requests === 1) return rejected(400, 'unsupported include web_search_call.results');
       assert.ok(!body.include.includes('web_search_call.results'));
       return completed('官方已发布。', [{ type: 'url_citation', url: source, content: '官方已发布新版本。' }]);
     }
-    const material = JSON.parse(body.messages.at(-1).content);
+    const material = JSON.parse(body.input.at(-1).content);
     assert.equal(material.evidence[0].url, source);
-    return chat(JSON.stringify({ policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '' }));
+    return completed(JSON.stringify({ policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '' }));
   });
   const run = responder(config, settings);
   const handler = createHandler(config, ':memory:', (text, _, ...args) => run(text, ...args), reviewReply);
@@ -385,12 +388,14 @@ test('函数不兼容时普通问题仍可搜索，直接询问时间时才停�
   assert.equal(requests.length, 5);
 });
 
-test('管理台测试连接、偏好识别和其他供应商都只发送聊天请求', async t => {
+test('管理台测试连接与偏好识别不携带工具，其他供应商使用 chat 协议并支持本地工具', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const body = JSON.parse(options.body);
     requests.push([url, body]);
-    return chat(body.messages.at(-1).content.includes('当前原话') ? '{"op":"list"}' : 'OK');
+    const last = (body.input ?? body.messages).at(-1).content;
+    const text = last.includes('当前原话') ? '{"op":"list"}' : 'OK';
+    return url.endsWith('/responses') ? completed(text) : chat(text);
   });
   const store = new ConsoleStore({}, null);
   const model = { mode: 'model', model: 'configured', base, text: '固定', revision: 1 };
@@ -401,7 +406,13 @@ test('管理台测试连接、偏好识别和其他供应商都只发送聊天�
   await handle({ ...event('qq'), text: '以后出行我更喜欢高铁' }, () => {});
   await responder(config, { ...settings, LLM_BASE_URL: 'https://other.example/v1' })('你好', [], undefined, search);
   assert.equal(requests.length, 3);
-  assert.ok(requests.every(([url, body]) => url.endsWith('/chat/completions') && !body.tools));
-  assert.match(requests[0][1].messages.at(-1).content, /连接测试/u);
-  assert.match(requests[1][1].messages.at(-1).content, /当前原话/u);
+  assert.equal(requests[0][0], base + '/responses');
+  assert.equal(requests[0][1].tools, undefined);
+  assert.match(requests[0][1].input.at(-1).content, /连接测试/u);
+  assert.equal(requests[1][0], base + '/responses');
+  assert.equal(requests[1][1].tools, undefined);
+  assert.match(requests[1][1].input.at(-1).content, /当前原话/u);
+  assert.equal(requests[2][0], 'https://other.example/v1/chat/completions');
+  assert.ok(requests[2][1].tools.some(tool => tool.function?.name === 'get_current_time'));
+  assert.ok(!requests[2][1].tools.some(tool => tool.type === 'web_search'));
 });

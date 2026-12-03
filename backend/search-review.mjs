@@ -1,6 +1,7 @@
 import { record } from './agent-trace.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { withSources } from './web-answer.mjs';
+import { extractJson } from './model-adapter.mjs';
 
 export const replyFallback = Object.freeze({
   evidence: '这次没能核实你问的信息，暂时无法给出确定答案。',
@@ -26,7 +27,7 @@ function evidenceEntries(excerpts) {
 }
 
 function parseVerdict(text, evidence) {
-  const verdict = JSON.parse(text);
+  const verdict = extractJson(text);
   const { policy, evidence: facts, sourceIds, issue, needsSearch, query } = verdict ?? {};
   if (!['PASS', 'ROLE_CHANGE', 'POLICY_VIOLATION'].includes(policy) || !factStates.includes(facts) ||
       !Array.isArray(sourceIds) || !sourceIds.every(id => evidence.some(item => item.id === id)) ||

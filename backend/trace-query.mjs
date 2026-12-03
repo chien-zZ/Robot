@@ -83,6 +83,9 @@ function eventMetadata(row) {
   for (const name of ['ms', 'http', 'attempt', 'nextAttempt']) {
     if (Number.isSafeInteger(source[name]) && source[name] >= 0) detail[name] = source[name];
   }
+  for (const name of ['candidateId', 'fromCandidateId', 'protocol', 'reason']) {
+    if (typeof source[name] === 'string' && identifier.test(source[name])) detail[name] = source[name];
+  }
   for (const name of ['input_tokens', 'output_tokens', 'total_tokens', 'prompt_tokens', 'completion_tokens']) {
     if (Number.isSafeInteger(source.tokens?.[name]) && source.tokens[name] >= 0) detail[name] = source.tokens[name];
   }

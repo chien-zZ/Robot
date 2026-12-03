@@ -360,7 +360,7 @@ test('聊天记录按会话加载，迟到响应不串窗，失败可重试并�
   assert.equal(dialog.open, false);
 });
 
-test('模型加载仅显示密钥状态，失败时保留输入并允许重试', async t => {
+test('模型加载仅显示密钥状态，单候选测试失败时保留输入并允许重试', async t => {
   const ui = setup(t);
   globalThis.fetch = async (_, opt) => opt.method ? response({ message: '模型连接测试失败' }, 502)
     : response({ mode: 'model', text: 'OK', model: 'demo', base: 'https://example.test/v1', revision: 1, hasKey: true });
@@ -369,22 +369,33 @@ test('模型加载仅显示密钥状态，失败时保留输入并允许重试',
   assert.equal(secret.value, '');
   assert.match(secret.placeholder, /已配置/);
   secret.value = 'new-key';
-  document.querySelector('.actions button[type=button]').click();
+  secret.oninput();
+  [...document.querySelectorAll('.pool-card button')].find(btn => btn.textContent === '测试连接').click();
   await tick();
-  assert.equal(secret.value, 'new-key');
-  assert.match(document.querySelector('[role=status]').textContent, /失败/);
+  assert.equal(document.querySelector('[type=password]').value, 'new-key');
+  assert.match(document.querySelector('.pool-card-status').textContent, /失败/);
 });
 
-test('系统提示词可回显、试用和清空，固定回复隐藏草稿', async t => {
+test('系统提示词可回显、试用和清空，固定回复隐藏草稿与模型池', async t => {
   const ui = setup(t);
-  let saved = { revision: 1, mode: 'model', text: '收到', systemPrompt: '你是接待员。' };
+  let saved = {
+    revision: 1, mode: 'model', text: '收到', systemPrompt: '你是接待员。',
+    pool: [{ id: 'p1', label: '主模型', base: 'https://a.test/v1', model: 'm1', protocol: 'responses', webSearch: true, enabled: true, hasKey: true }],
+  };
   const submitted = [];
   globalThis.fetch = async (url, options) => {
     if (!options.method) return response(saved);
     const draft = JSON.parse(options.body);
-    submitted.push([url, draft.systemPrompt]);
-    if (url.endsWith('/save')) saved = { ...draft, revision: draft.revision + 1 };
-    return response(saved);
+    submitted.push([url, draft]);
+    if (url.endsWith('/save')) {
+      saved = {
+        ...draft,
+        revision: draft.revision + 1,
+        pool: (draft.pool ?? saved.pool).map(c => ({ ...c, hasKey: Boolean(c.apiKey || saved.pool.find(p => p.id === c.id)?.hasKey) })),
+      };
+      return response(saved);
+    }
+    return response({ ok: true, candidateId: draft.candidate.id, latencyMs: 42 });
   };
   await model(ui);
   const prompt = ui.view.querySelector('textarea[aria-describedby]');
@@ -397,16 +408,121 @@ test('系统提示词可回显、试用和清空，固定回复隐藏草稿', as
   mode.value = 'model';
   mode.onchange();
   assert.ok(!prompt.disabled && !prompt.parentElement.hidden);
-  ui.view.querySelector('.actions [type=button]').click();
+  [...ui.view.querySelectorAll('.pool-card button')].find(btn => btn.textContent === '测试连接').click();
   await tick();
-  assert.deepEqual(submitted.pop(), ['/api/model/test', prompt.value]);
+  const [testUrl, testBody] = submitted.pop();
+  assert.equal(testUrl, '/api/model/test');
+  assert.equal(testBody.systemPrompt, prompt.value);
+  assert.equal(testBody.candidate.id, 'p1');
   assert.equal(saved.revision, 1);
+  assert.match(ui.view.querySelector('.pool-card-status').textContent, /42 ms/);
   prompt.value = '';
   ui.view.querySelector('[type=submit]').click();
   await tick();
-  assert.deepEqual(submitted.pop(), ['/api/model/save', '']);
+  const [saveUrl, saveBody] = submitted.pop();
+  assert.equal(saveUrl, '/api/model/save');
+  assert.equal(saveBody.systemPrompt, '');
   assert.equal(saved.systemPrompt, '');
-  assert.match(ui.view.querySelector('[role=status]').textContent, /已保存/);
+  assert.match(ui.view.querySelector('.model > [role=status]').textContent, /已保存/);
+});
+
+test('模型池支持添加、排序、协议切换联动、删除与 401 登录失效处理', async t => {
+  const ui = setup(t);
+  let authFailure;
+  ui.fail = error => { authFailure = error; };
+  let step = 0;
+  let savedPayload;
+  globalThis.fetch = async (url, options) => {
+    if (!options.method) return response({ revision: 2, mode: 'model', text: '收到', systemPrompt: '', pool: [] });
+    step++;
+    if (url.endsWith('/save') && step === 1) {
+      savedPayload = JSON.parse(options.body);
+      return response({
+        ...savedPayload, revision: 3,
+        pool: savedPayload.pool.map(item => ({ ...item, hasKey: Boolean(item.apiKey) })),
+      });
+    }
+    return response({ message: '请登录管理员账号' }, 401);
+  };
+  await model(ui);
+  assert.match(ui.view.textContent, /还没有配置候选模型/);
+  [...ui.view.querySelectorAll('button')].find(b => b.textContent === '添加第一个候选模型').click();
+  [...ui.view.querySelectorAll('button')].find(b => b.textContent === '添加候选模型').click();
+  assert.equal(ui.view.querySelectorAll('.pool-card').length, 2);
+
+  const cards = ui.view.querySelectorAll('.pool-card');
+  const setVal = (card, selector, value) => {
+    const node = card.querySelector(selector);
+    node.value = value;
+    node.oninput?.();
+  };
+  setVal(cards[0], 'input[type=url]', 'https://first.test/v1');
+  setVal(cards[0], 'input[placeholder*="gpt-4.1"]', 'm-first');
+  setVal(cards[1], 'input[type=url]', 'https://second.test/v1');
+  setVal(cards[1], 'input[placeholder*="gpt-4.1"]', 'm-second');
+  setVal(cards[1], 'input[type=password]', 'k-second');
+
+  // Switch candidate 2 to responses and enable webSearch, then move it up to #1
+  const proto2 = cards[1].querySelector('select');
+  const webSearch2 = cards[1].querySelector('.pool-capability input[type=checkbox]');
+  assert.equal(webSearch2.disabled, true);
+  proto2.value = 'responses';
+  proto2.onchange();
+  assert.equal(webSearch2.disabled, false);
+  webSearch2.checked = true;
+  webSearch2.onchange();
+
+  cards[1].querySelector('button[aria-label="上移候选 2"]').click();
+  const reordered = ui.view.querySelectorAll('.pool-card');
+  assert.equal(reordered[0].querySelector('input[type=url]').value, 'https://second.test/v1');
+  assert.equal(reordered[0].querySelector('.pool-rank').textContent, '#1 主用');
+
+  // Save pool
+  ui.view.querySelector('[type=submit]').click();
+  await tick();
+  assert.equal(savedPayload.pool[0].model, 'm-second');
+  assert.equal(savedPayload.pool[0].protocol, 'responses');
+  assert.equal(savedPayload.pool[0].webSearch, true);
+  assert.equal(savedPayload.pool[1].model, 'm-first');
+  assert.equal(ui.view.querySelectorAll('.pool-card')[0].querySelector('[type=password]').value, '');
+
+  // Trigger 401 on test
+  [...ui.view.querySelectorAll('.pool-card')[0].querySelectorAll('button')].find(b => b.textContent === '测试连接').click();
+  await tick();
+  assert.equal(authFailure.status, 401);
+});
+
+test('模型表单关闭原生校验、TTFT 步长为 1，且单候选测试就地更新不销毁其他卡片编辑状态', async t => {
+  const ui = setup(t);
+  let resolveTest;
+  globalThis.fetch = async (url, options) => {
+    if (!options?.method) {
+      return response({
+        revision: 1, mode: 'model', text: '固定回复', systemPrompt: '',
+        pool: [
+          { id: 'c1', label: '主模型', base: 'https://a.test/v1', model: 'm1', protocol: 'chat', webSearch: false, enabled: true, hasKey: true },
+          { id: 'c2', label: '备选', base: 'https://b.test/v1', model: 'm2', protocol: 'chat', webSearch: false, enabled: true, hasKey: false },
+        ],
+      });
+    }
+    if (url.endsWith('/test')) return new Promise(resolve => { resolveTest = resolve; });
+    return response({ revision: 2, mode: 'fixed', text: '固定回复', systemPrompt: '', pool: [] });
+  };
+  await model(ui);
+  const form = ui.view.querySelector('form.model');
+  assert.equal(form.noValidate, true);
+  assert.equal(ui.view.querySelector('input[type=number]').step, '1');
+
+  const card2Model = ui.view.querySelectorAll('.pool-card')[1].querySelector('input[placeholder*="gpt-4.1"]');
+  card2Model.focus();
+  ui.view.querySelector('.pool-card[data-id="c1"] button[data-action=test]').click();
+  // Card 2 DOM node and focus remain intact while Card 1 is testing
+  assert.equal(ui.view.querySelectorAll('.pool-card')[1].querySelector('input[placeholder*="gpt-4.1"]'), card2Model);
+  assert.equal(document.activeElement, card2Model);
+  resolveTest(response({ ok: true, candidateId: 'c1', latencyMs: 18 }));
+  await tick();
+  assert.equal(ui.view.querySelectorAll('.pool-card')[1].querySelector('input[placeholder*="gpt-4.1"]'), card2Model);
+  assert.match(ui.view.querySelector('.pool-card[data-id="c1"] .pool-card-status').textContent, /18 ms/);
 });
 
 test('自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态', async t => {

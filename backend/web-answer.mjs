@@ -2,8 +2,16 @@ import { attemptId, record, safeIdentifier } from './agent-trace.mjs';
 import { turnTools } from './assistant-tools.mjs';
 import { toolFailure, toolSuccess } from './tool-result.mjs';
 import { ModelBudgetExceeded } from './model-budget.mjs';
+import {
+  answerLimit,
+  buildChatRequest,
+  buildResponsesRequest,
+  parseChatResponse,
+  parseResponsesResponse,
+  stripThinking,
+} from './model-adapter.mjs';
 
-const limit = 1500;
+const limit = answerLimit;
 export { limit as answerLimit };
 const offline = '本轮无法访问网络。涉及最新或需查证的信息，请说明无法核实，不要声称已经搜索。';
 const clockUnavailable = '本轮无法确认实时时间。';
@@ -60,11 +68,13 @@ function isSearchCall(item) {
 
 function citationLinks(parts) {
   return parts.flatMap(part => part.annotations ?? [])
-    .filter(annotation => annotation.type === 'url_citation' && !annotation.uncited).map(annotation => annotation.url).filter(publicLink);
+    .filter(annotation => annotation.type === 'url_citation' && !annotation.uncited)
+    .map(annotation => annotation.url).filter(publicLink);
 }
 
 function textParts(output) {
-  return output.filter(item => item.type === 'message').flatMap(item => item.content ?? [])
+  return output.filter(item => item.type === 'message' && item.phase !== 'commentary')
+    .flatMap(item => item.content ?? [])
     .filter(part => part.type === 'output_text' && typeof part.text === 'string');
 }
 
@@ -80,12 +90,12 @@ export function withSources(text, links, label = '搜索来源') {
   let footer = '\n\n' + label;
   let count = 0;
   for (const url of links) {
-    const label = '[' + (count + 1) + ']';
-    const line = '\n' + label + ' ' + url;
+    const marker = '[' + (count + 1) + ']';
+    const line = '\n' + marker + ' ' + url;
     if (footer.length + line.length > limit - 80) continue;
     const citation = '\\[[^\\]\\n]*\\]\\(' + RegExp.escape(url) + '\\)';
-    body = body.replace(new RegExp('\\(' + citation + '\\)|' + citation, 'gu'), label);
-    body = body.replace(new RegExp(RegExp.escape(url) + '(?=[\\s)\\]。，）]|$)', 'gu'), label);
+    body = body.replace(new RegExp('\\(' + citation + '\\)|' + citation, 'gu'), marker);
+    body = body.replace(new RegExp(RegExp.escape(url) + '(?=[\\s)\\]。，）]|$)', 'gu'), marker);
     footer += line;
     count++;
   }
@@ -98,15 +108,18 @@ function searchMaterial(output) {
   const annotations = textParts(output).flatMap(part => part.annotations ?? []).filter(item => item.type === 'url_citation');
   const entries = [...calls.flatMap(call => call.results ?? []), ...annotations];
   const excerpts = entries.filter(item => publicLink(item.url) && typeof (item.snippet ?? item.content) === 'string')
-    .map(item => ({ url: item.url, title: typeof item.title === 'string' ? item.title.slice(0, 240) : '',
-      excerpt: (item.snippet ?? item.content).trim().slice(0, 2400) })).filter(item => item.excerpt);
+    .map(item => ({
+      url: item.url,
+      title: typeof item.title === 'string' ? item.title.slice(0, 240) : '',
+      excerpt: (item.snippet ?? item.content).trim().slice(0, 2400),
+    })).filter(item => item.excerpt);
   return { searched: calls.length > 0 || annotations.length > 0, excerpts };
 }
 
-function readAnswer(data, options, earlierOutput = [], notices = [], readLinks = []) {
+function readResponsesAnswer(data, options, earlierOutput = [], notices = [], readLinks = []) {
   if (data.status !== 'completed' || !Array.isArray(data.output)) throw Error('模型回答未完成');
   const texts = textParts(data.output);
-  const message = texts.map(part => part.text).join('\n').trim();
+  const message = stripThinking(texts.map(part => part.text).join('\n'));
   const text = [...notices.filter(notice => !message.includes(notice)), message].join('\n').trim();
   if (!text) throw Error('模型回复为空');
   const calls = [...earlierOutput, ...data.output].filter(isSearchCall);
@@ -129,6 +142,15 @@ function readAnswer(data, options, earlierOutput = [], notices = [], readLinks =
   const label = readLinks.length ? '网页来源' : '搜索来源';
   options.onSources?.(links, label);
   return withSources(text, links, label);
+}
+
+function readChatAnswer(parsed, options, notices = [], readLinks = []) {
+  const message = parsed.text;
+  const text = [...notices.filter(notice => !message.includes(notice)), message].join('\n').trim();
+  if (!text) throw Error('模型回复为空');
+  if (!readLinks.length) return text.slice(0, limit);
+  options.onSources?.(readLinks, '网页来源');
+  return withSources(text, readLinks, '网页来源');
 }
 
 function noConfirmation(intent) {
@@ -158,7 +180,7 @@ async function toolResult(call, local, now, clockRead, details) {
   return clock ? currentTime(args, now) : local.run(call.name, args, clockRead);
 }
 
-async function executeWebTool(call, local, now, timeRead, details) {
+async function executeWebTool(call, protocol, local, now, timeRead, details) {
   const start = performance.now();
   let result;
   try { result = await toolResult(call, local, now, timeRead, details); }
@@ -175,98 +197,143 @@ async function executeWebTool(call, local, now, timeRead, details) {
     return { answer: local.confirmation(call.name, result.data.reminder) };
   }
   const output = JSON.stringify(result);
-  record('tool.destination', 'model_input', { ...details, nextAttempt: details.attempt && details.attempt + 1 }, {
-    type: 'function_call_output', call_id: call.call_id, output,
-  });
+  const destinationPayload = protocol === 'chat'
+    ? { role: 'tool', tool_call_id: call.call_id, content: output }
+    : { type: 'function_call_output', call_id: call.call_id, output };
+  record('tool.destination', 'model_input', { ...details, nextAttempt: details.attempt && details.attempt + 1 }, destinationPayload);
   return { output, result };
 }
 
-function rejectToolBatch(calls, tools, round) {
+function rejectToolBatch(calls, allowedNames, round) {
   if (round === 3) return 'round_limit';
   if (calls.length > 12) return 'call_limit';
-  if (calls.some(call => !call.call_id || !tools?.some(tool => tool.name === call.name))) return 'invalid_call_or_tool';
+  if (calls.some(call => !call.call_id || !allowedNames.has(call.name))) return 'invalid_call_or_tool';
   const writes = ['create_reminder', 'cancel_reminder', 'reschedule_reminder'];
   if (calls.length !== 1 && calls.some(call => writes.includes(call.name))) return 'multiple_with_write';
 }
 
-async function runWebAgent(post, input, firstResponse, options, needsClock, local) {
-  const earlierOutput = [];
-  let body;
-  let attempt;
-  let calls = [];
-  let round = -1;
-  let errors = [];
-  let timeRead = false;
-  let failedOperation = false;
-  const failure = () => errors.join('\n') || (needsClock ? clockUnavailable : local.intent
-    ? noConfirmation(local.intent) : local.requiresPage ? '本轮未能读取该网页。' : '本轮工具调用未完成，请重试。');
-  const details = call => ({ tool: safeIdentifier(call.name), callId: safeIdentifier(call.call_id), attempt, round });
+function buildNextBody(state, calls, messages, round) {
+  const toolMessages = new Map(messages.slice(-calls.length).map(message => [message.tool_call_id, message.content]));
+  if (state.protocol === 'chat') {
+    const toolCalls = calls.map(call => ({
+      id: call.call_id,
+      type: 'function',
+      function: { name: call.name, arguments: call.arguments },
+    }));
+    const assistant = { role: 'assistant', content: state.lastRawMessage?.content ?? '', tool_calls: toolCalls };
+    const results = calls.map((call, index) => ({
+      role: 'tool',
+      tool_call_id: call.call_id,
+      content: toolMessages.get(`${round - 1}:${index}`),
+    }));
+    return { ...state.body, messages: [...state.body.messages, assistant, ...results] };
+  }
+  const results = calls.map((call, index) => ({
+    type: 'function_call_output',
+    call_id: call.call_id,
+    output: toolMessages.get(`${round - 1}:${index}`),
+  }));
+  return { ...state.body, input: [...state.body.input, ...state.earlierOutput.at(-1), ...results] };
+}
+
+function finalizeNoCalls(state, parsed, options, needsClock, local) {
+  if ((needsClock && !state.timeRead) || (state.errors.length && !state.timeRead) || state.failedOperation ||
+      (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return state.failure();
+  if (local.intent && local.intent !== 'list_reminders') {
+    const draft = parsed.text.replace(/\s+/gu, ' ').trim();
+    if (draft.length <= 250 && /[？?]$/u.test(draft)) {
+      const clarification = '本轮没有更改提醒。\n' + draft;
+      options.turn?.delta?.(clarification);
+      return clarification;
+    }
+    return noConfirmation(local.intent);
+  }
+  if (state.protocol === 'chat') {
+    return readChatAnswer(parsed, options, state.errors, [...local.links]);
+  }
+  return readResponsesAnswer(parsed.raw, options, state.earlierOutput.flat(), state.errors, [...local.links]);
+}
+
+function handleModelOutput(state, parsed, options, needsClock, local, details) {
+  state.calls = parsed.toolCalls;
+  for (const call of state.calls) record('tool.request', 'requested', details(call), call.raw ?? call);
+  if (parsed.refused) {
+    options.turn?.block?.();
+    throw Error('模型回复被安全策略拦截');
+  }
+  if (state.protocol === 'responses' && parsed.finishReason !== 'completed') {
+    for (const call of state.calls) record('tool.admission', 'incomplete_response', details(call));
+    if (state.round || needsClock) return state.failure();
+    throw Error('模型回答未完成');
+  }
+  if (!state.calls.length) return finalizeNoCalls(state, parsed, options, needsClock, local);
+  const rejected = rejectToolBatch(state.calls, state.allowedNames, state.round);
+  if (rejected) {
+    for (const call of state.calls) record('tool.admission', rejected, details(call));
+    return rejected === 'multiple_with_write' ? noConfirmation(local.intent) : state.failure();
+  }
+  if (state.protocol === 'responses') state.earlierOutput.push(parsed.output);
+  else state.lastRawMessage = parsed.rawMessage;
+  state.errors = [];
+  state.failedOperation = false;
+  return state.calls.map((call, index) => ({ name: call.name, id: `${state.round}:${index}`, args: toolArguments(call) ?? {} }));
+}
+
+async function runWebAgent(client, input, firstResponse, options, needsClock, local) {
+  const state = {
+    candidate: null, protocol: 'responses', body: null, allowedNames: new Set(),
+    earlierOutput: [], lastRawMessage: null, attempt: undefined, calls: [], round: -1,
+    errors: [], timeRead: false, failedOperation: false,
+    failure: () => state.errors.join('\n') || (needsClock ? clockUnavailable : local.intent
+      ? noConfirmation(local.intent) : local.requiresPage ? '本轮未能读取该网页。' : '本轮工具调用未完成，请重试。'),
+  };
+  const details = call => ({
+    tool: safeIdentifier(call.name), callId: safeIdentifier(call.call_id),
+    attempt: state.attempt, round: state.round,
+  });
 
   async function generate(messages) {
-    round++;
-    if (options.turn) options.turn.preparing = Boolean(local.intent || (needsClock && !timeRead) || (local.requiresPage && !local.links.size));
-    let response;
-    if (round === 0) {
+    state.round++;
+    if (options.turn) {
+      options.turn.preparing = Boolean(local.intent || (needsClock && !state.timeRead) || (local.requiresPage && !local.links.size));
+    }
+    let parsed;
+    if (state.round === 0) {
       const initial = await firstResponse();
       if (typeof initial === 'string') return initial;
-      ({ response, body } = initial);
+      state.candidate = initial.candidate;
+      state.protocol = initial.protocol;
+      state.body = initial.body;
+      state.allowedNames = new Set((initial.allowedTools ?? []).map(tool => tool.name).filter(Boolean));
+      state.attempt = attemptId(initial.response);
+      parsed = initial.parsed;
     } else {
-      const toolMessages = new Map(messages.slice(-calls.length).map(message => [message.tool_call_id, message.content]));
-      const results = calls.map((call, index) => ({
-        type: 'function_call_output', call_id: call.call_id, output: toolMessages.get(`${round - 1}:${index}`),
-      }));
-      body = { ...body, input: [...body.input, ...earlierOutput.at(-1), ...results] };
-      errors = [...new Set(errors)];
-      try { response = await post('/responses', body); }
-      catch (error) {
+      state.body = buildNextBody(state, state.calls, messages, state.round);
+      state.errors = [...new Set(state.errors)];
+      const path = state.protocol === 'chat' ? '/chat/completions' : '/responses';
+      let result;
+      try {
+        result = await client.postPinned(state.candidate, path, state.body, 'answer', { stream: Boolean(options.turn) });
+      } catch (error) {
         if (options.turn || error instanceof ModelBudgetExceeded) throw error;
-        return failure();
+        return state.failure();
       }
+      if (!result.response.ok && options.turn) throw Error('模型暂时无法回答');
+      if (!result.response.ok) return state.failure();
+      state.attempt = attemptId(result.response);
+      parsed = result.parsed;
     }
-    if (!response.ok && options.turn) throw Error('模型暂时无法回答');
-    if (!response.ok) return failure();
-    const data = await response.json();
-    attempt = attemptId(response);
-    calls = Array.isArray(data?.output) ? data.output.filter(item => item?.type === 'function_call') : [];
-    for (const call of calls) record('tool.request', 'requested', details(call), call);
-    if (data?.status !== 'completed' || !Array.isArray(data.output)) {
-      for (const call of calls) record('tool.admission', 'incomplete_response', details(call));
-      if (round || needsClock) return failure();
-      throw Error('模型回答未完成');
-    }
-    if (!calls.length) {
-      if ((needsClock && !timeRead) || (errors.length && !timeRead) || failedOperation ||
-          (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return failure();
-      if (local.intent && local.intent !== 'list_reminders') {
-        const draft = textParts(data.output).map(part => part.text).join(' ').trim();
-        if (draft.length <= 250 && /[？?]$/u.test(draft)) {
-          const clarification = '本轮没有更改提醒。\n' + draft;
-          options.turn?.delta?.(clarification);
-          return clarification;
-        }
-        return noConfirmation(local.intent);
-      }
-      return readAnswer(data, options, earlierOutput.flat(), errors, [...local.links]);
-    }
-    const rejected = rejectToolBatch(calls, body.tools, round);
-    if (rejected) {
-      for (const call of calls) record('tool.admission', rejected, details(call));
-      return rejected === 'multiple_with_write' ? noConfirmation(local.intent) : failure();
-    }
-    earlierOutput.push(data.output);
-    errors = [];
-    failedOperation = false;
-    return calls.map((call, index) => ({ name: call.name, id: `${round}:${index}`, args: toolArguments(call) ?? {} }));
+    return handleModelOutput(state, parsed, options, needsClock, local, details);
   }
 
   async function runTool(id) {
-    const call = calls[Number(id.split(':')[1])];
-    const execution = await executeWebTool(call, local, options.now, timeRead, details(call));
+    const call = state.calls[Number(id.split(':')[1])];
+    const execution = await executeWebTool(call, state.protocol, local, options.now, state.timeRead, details(call));
     if (execution.result?.ok) options.turn?.step?.('已取得查询结果');
-    if (execution.result?.ok && call.name === timeTool.name) timeRead = true;
+    if (execution.result?.ok && call.name === timeTool.name) state.timeRead = true;
     if (execution.result?.error) {
-      errors.push(execution.result.error.message);
-      failedOperation ||= call.name !== timeTool.name;
+      state.errors.push(execution.result.error.message);
+      state.failedOperation ||= call.name !== timeTool.name;
     }
     return execution;
   }
@@ -275,10 +342,16 @@ async function runWebAgent(post, input, firstResponse, options, needsClock, loca
   return runResponseAgent({ messages: input, generate, runTool, signal: options.signal });
 }
 
-function responseBody(model, input, rules, search, clock, local, excerpts = false) {
+function buildInstructions(rules, search, clock, local) {
   const instructions = [rules, search
     ? '需要查证时可搜索公开信息。检索词仅包含必要的公开信息，保护聊天中的私人资料。'
     : clock && local.requiresPage ? '调用 read_url 读取用户提供的网页后再回答。' : offline];
+  if (clock) instructions.push(timeRules, local.instructions);
+  else instructions.push(clockUnavailable + '请如实说明，不能从历史或搜索结果推断当前日期时间。');
+  return instructions.join('\n');
+}
+
+function responseBody(model, input, rules, search, clock, local, excerpts = false) {
   const tools = [];
   const include = [];
   if (search) {
@@ -287,82 +360,205 @@ function responseBody(model, input, rules, search, clock, local, excerpts = fals
     if (excerpts) include.push(searchResults);
   }
   if (clock) {
-    instructions.push(timeRules, local.instructions);
     tools.push(timeTool, ...local.available);
     include.push('reasoning.encrypted_content');
-  } else instructions.push(clockUnavailable + '请如实说明，不能从历史或搜索结果推断当前日期时间。');
+  }
+  const instructions = buildInstructions(rules, search, clock, local);
   return {
-    model, input, store: false, instructions: instructions.join('\n'),
-    ...(tools.length && { tools, include }),
+    ...buildResponsesRequest(model, instructions, input, { tools, include }).body,
   };
 }
 
-async function postSearch(post, body, purpose) {
-  const response = await post('/responses', body, purpose);
-  if (!body.include?.includes(searchResults) || ![400, 422].includes(response.status)) return { response, body };
-  const { error } = await response.clone().json().catch(() => ({}));
-  if (error?.param !== 'include' && !String(error?.message ?? '').includes(searchResults)) return { response, body };
-  record('model.route', 'search_results_include_rejected');
-  const compatible = { ...body, include: body.include.filter(item => item !== searchResults) };
-  return { response: await post('/responses', compatible, purpose), body: compatible };
+function isIncludeRejected(body, response, details) {
+  if (!body.include?.includes(searchResults) || ![400, 422].includes(response.status)) return false;
+  return details.error?.param === 'include' || String(details.error?.message ?? '').includes(searchResults);
 }
 
-export async function supplementSearch(post, model, query, signal) {
-  const { runResponseAgent } = await import('./response-agent.mjs');
-  const result = await runResponseAgent({ messages: [{ role: 'user', content: query }], signal, async generate() {
-    const { response } = await postSearch(post, { model, store: false, input: query, tools: [{ type: 'web_search' }],
-      include: ['web_search_call.action.sources', searchResults], instructions: '搜索这个公开事实并给出有出处的结论。' }, 'search_supplement');
-    if (!response.ok) throw Error('补充搜索失败 HTTP ' + response.status);
-    const data = await response.json();
-    if (data.status !== 'completed' || !Array.isArray(data.output)) throw Error('补充搜索未完成');
-    return JSON.stringify(searchMaterial(data.output).excerpts);
-  } });
-  return JSON.parse(result);
-}
-
-export async function webAnswer(post, model, input, rules, options = {}) {
-  const question = input.at(-1)?.content ?? '';
-  const needsClock = !hypothetical.test(question) &&
-    (yearCorrection.test(question) || dateQuestion.test(question) || clockQuestion.test(question));
-  const local = turnTools(question, options);
-  if (local.reminderUnavailable) return local.reminderUnavailable;
-  return runWebAgent(post, input, () => firstWebResponse(post, model, input, rules, options, needsClock, local),
-    { ...options, now: options.now ?? Date.now }, needsClock, local);
-}
-
-async function firstWebResponse(post, model, input, rules, options, needsClock, local) {
-  const routes = local.intent || local.requiresPage ? [[false, true], [false, false]] : [[true, true], [false, true], [true, false], [false, false]];
-  for (const [search, clock] of routes) {
-    if (!clock && local.intent) return noConfirmation(local.intent);
-    if (!clock && local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
-    if (!clock && needsClock) return clockUnavailable;
-    const { response, body } = await postSearch(post, responseBody(model, input, rules, search, clock, local, Boolean(options.onSearch)));
-    if (response.ok) return { response, body };
+async function degradeResponsesRoute(client, initial, input, rules, options, needsClock, local) {
+  const { candidate, routes } = initial;
+  const stream = Boolean(options.turn);
+  let { response, body } = initial;
+  for (let i = 0; i < routes.length; i++) {
+    const [search, clock] = routes[i];
+    if (i > 0) {
+      if (!clock && local.intent) return noConfirmation(local.intent);
+      if (!clock && local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
+      if (!clock && needsClock) return clockUnavailable;
+      body = responseBody(candidate.model, input, rules, search, clock, local, Boolean(options.onSearch));
+      const next = await client.postPinned(candidate, '/responses', body, 'answer', { stream });
+      if (next.response.ok) {
+        return {
+          candidate, protocol: 'responses', body, allowedTools: body.tools ?? [],
+          response: next.response, parsed: next.parsed,
+        };
+      }
+      response = next.response;
+    }
     const attempt = attemptId(response);
     if ([404, 405].includes(response.status)) {
       record('model.route', 'responses_unavailable', { attempt });
       break;
     }
     const details = await response.json().catch(() => ({}));
+    if (isIncludeRejected(body, response, details)) {
+      record('model.route', 'search_results_include_rejected');
+      const compatible = { ...body, include: body.include.filter(item => item !== searchResults) };
+      const retry = await client.postPinned(candidate, '/responses', compatible, 'answer', { stream });
+      if (retry.response.ok) {
+        return {
+          candidate, protocol: 'responses', body: compatible, allowedTools: compatible.tools ?? [],
+          response: retry.response, parsed: retry.parsed,
+        };
+      }
+      response = retry.response;
+      body = compatible;
+      const retryAttempt = attemptId(response);
+      if ([404, 405].includes(response.status)) {
+        record('model.route', 'responses_unavailable', { attempt: retryAttempt });
+        break;
+      }
+      const retryDetails = await response.json().catch(() => ({}));
+      const retryErr = [retryDetails.error?.code, retryDetails.error?.param, retryDetails.error?.message].join(' ');
+      if ([400, 422].includes(response.status)) {
+        if (chatOnly.test(retryErr)) { record('model.route', 'chat_only', { attempt: retryAttempt }); break; }
+        if (body.tools && toolRejected.test(retryErr)) {
+          record('model.route', 'tools_rejected', { attempt: retryAttempt, search, clock });
+          continue;
+        }
+      }
+      throw Error('模型请求失败 HTTP ' + response.status);
+    }
     const error = [details.error?.code, details.error?.param, details.error?.message].join(' ');
     if ([400, 422].includes(response.status)) {
       if (chatOnly.test(error)) { record('model.route', 'chat_only', { attempt }); break; }
-      if (body.tools && toolRejected.test(error)) { record('model.route', 'tools_rejected', { attempt, search, clock }); continue; }
+      if (body.tools && toolRejected.test(error)) {
+        record('model.route', 'tools_rejected', { attempt, search, clock });
+        continue;
+      }
     }
     throw Error('模型请求失败 HTTP ' + response.status);
   }
   if (local.intent) return noConfirmation(local.intent);
   if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
   if (needsClock) return clockUnavailable;
-  const { instructions } = responseBody(model, input, rules, false, false, local);
+  const instructions = buildInstructions(rules, false, false, local);
   record('model.route', 'chat_fallback');
-  const chat = await post('/chat/completions', { model, messages: [{ role: 'system', content: instructions }, ...input] });
-  return chatText(chat);
+  const req = buildChatRequest(candidate.model, instructions, input);
+  const chat = await client.postPinned(candidate, '/chat/completions', req.body, 'answer', { stream });
+  if (!chat.response.ok) throw Error('模型请求失败 HTTP ' + chat.response.status);
+  if (chat.parsed.refused) {
+    options.turn?.block?.();
+    throw Error('模型回复被安全策略拦截');
+  }
+  if (!chat.parsed.text) throw Error('模型回复为空');
+  return chat.parsed.text.slice(0, limit);
+}
+
+async function degradeChatRoute(client, initial, input, rules, options, needsClock, local) {
+  const { candidate, response, body } = initial;
+  const attempt = attemptId(response);
+  const details = await response.json().catch(() => ({}));
+  const error = [details.error?.code, details.error?.param, details.error?.message].join(' ');
+  if ([400, 422].includes(response.status) && body.tools && toolRejected.test(error)) {
+    record('model.route', 'tools_rejected', { attempt, search: false, clock: true });
+    if (local.intent) return noConfirmation(local.intent);
+    if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
+    if (needsClock) return clockUnavailable;
+    const instructions = buildInstructions(rules, false, false, local);
+    const req = buildChatRequest(candidate.model, instructions, input);
+    const retry = await client.postPinned(candidate, '/chat/completions', req.body, 'answer', { stream: Boolean(options.turn) });
+    if (!retry.response.ok) throw Error('模型请求失败 HTTP ' + retry.response.status);
+    return {
+      candidate, protocol: 'chat', body: req.body, allowedTools: [],
+      response: retry.response, parsed: retry.parsed,
+    };
+  }
+  throw Error('模型请求失败 HTTP ' + response.status);
+}
+
+async function firstWebResponse(client, input, rules, options, needsClock, local) {
+  const stream = Boolean(options.turn);
+  const initial = await client.select(async (candidate, attemptCtx) => {
+    if (candidate.protocol === 'responses') {
+      const routes = local.intent || local.requiresPage || !candidate.webSearch
+        ? [[false, true], [false, false]]
+        : [[true, true], [false, true], [true, false], [false, false]];
+      const [search, clock] = routes[0];
+      const body = responseBody(candidate.model, input, rules, search, clock, local, Boolean(options.onSearch));
+      const { response, parsed } = await client.postCandidate(candidate, '/responses', body, 'answer', attemptCtx, { stream });
+      return {
+        candidate, protocol: 'responses', body, allowedTools: body.tools ?? [],
+        response, parsed, routes,
+      };
+    }
+    const localTools = [timeTool, ...local.available];
+    const instructions = buildInstructions(rules, false, true, local);
+    const req = buildChatRequest(candidate.model, instructions, input, { tools: localTools });
+    const { response, parsed } = await client.postCandidate(candidate, '/chat/completions', req.body, 'answer', attemptCtx, { stream });
+    return {
+      candidate, protocol: 'chat', body: req.body, allowedTools: localTools,
+      response, parsed, routes: [[false, true], [false, false]],
+    };
+  }, { purpose: 'answer', stream });
+  if (initial.response.ok) return initial;
+  if (initial.protocol === 'responses') {
+    return degradeResponsesRoute(client, initial, input, rules, options, needsClock, local);
+  }
+  return degradeChatRoute(client, initial, input, rules, options, needsClock, local);
+}
+
+export async function supplementSearch(client, query, signal) {
+  const { runResponseAgent } = await import('./response-agent.mjs');
+  const result = await runResponseAgent({
+    messages: [{ role: 'user', content: query }],
+    signal,
+    async generate() {
+      const initial = await client.select(async (candidate, attemptCtx) => {
+        if (candidate.protocol !== 'responses' || !candidate.webSearch) {
+          return { skip: true };
+        }
+        const body = {
+          model: candidate.model,
+          store: false,
+          input: query,
+          tools: [{ type: 'web_search' }],
+          include: ['web_search_call.action.sources', searchResults],
+          instructions: '搜索这个公开事实并给出有出处的结论。',
+        };
+        const { response, parsed } = await client.postCandidate(candidate, '/responses', body, 'search_supplement', attemptCtx, { stream: false });
+        return { candidate, body, response, parsed };
+      }, { purpose: 'search_supplement', stream: false });
+      if (initial.skip) return '[]';
+      let { response, parsed, body, candidate } = initial;
+      if (!response.ok) {
+        const details = await response.json().catch(() => ({}));
+        if (isIncludeRejected(body, response, details)) {
+          record('model.route', 'search_results_include_rejected');
+          const compatible = { ...body, include: body.include.filter(item => item !== searchResults) };
+          ({ response, parsed } = await client.postPinned(candidate, '/responses', compatible, 'search_supplement', { stream: false }));
+        }
+      }
+      if (!response.ok) throw Error('补充搜索失败 HTTP ' + response.status);
+      if (parsed.finishReason !== 'completed' || !Array.isArray(parsed.output)) throw Error('补充搜索未完成');
+      return JSON.stringify(searchMaterial(parsed.output).excerpts);
+    },
+  });
+  return JSON.parse(result);
+}
+
+export async function webAnswer(client, input, rules, options = {}) {
+  const question = input.at(-1)?.content ?? '';
+  const needsClock = !hypothetical.test(question) &&
+    (yearCorrection.test(question) || dateQuestion.test(question) || clockQuestion.test(question));
+  const local = turnTools(question, options);
+  if (local.reminderUnavailable) return local.reminderUnavailable;
+  return runWebAgent(client, input, () => firstWebResponse(client, input, rules, options, needsClock, local),
+    { ...options, now: options.now ?? Date.now }, needsClock, local);
 }
 
 export async function chatText(response) {
   if (!response.ok) throw Error('模型请求失败 HTTP ' + response.status);
-  const text = (await response.json()).choices?.[0]?.message?.content;
-  if (typeof text !== 'string' || !text.trim()) throw Error('模型回复为空');
-  return text.trim().slice(0, limit);
+  const parsed = parseChatResponse(await response.json());
+  if (!parsed.text) throw Error('模型回复为空');
+  return parsed.text.slice(0, limit);
 }

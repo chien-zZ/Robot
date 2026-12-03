@@ -195,15 +195,32 @@ export async function traced(platform, slot, scope, work, { capture = true } = {
   });
 }
 
-export async function modelPost(path, data, purpose, send, secret) {
+export function registerTraceSecrets(secrets = []) {
+  const active = context.getStore();
+  if (!active) return;
+  for (const secret of secrets) {
+    if (typeof secret === 'string' && secret) active.trace.secrets.add(secret);
+  }
+}
+
+export async function modelPost(path, data, purpose, send, secret, metaExtra = {}) {
   const active = context.getStore();
   if (!active) return send();
   const start = performance.now();
   const attempt = active.trace.attempt = (active.trace.attempt ?? 0) + 1;
-  const detail = { attempt, path, purpose, model: secret ? data.model.replaceAll(secret, '[redacted]') : data.model };
-  if (secret) active.trace.secrets.add(secret);
-  if (path === '/responses') {
-    detail.tools = data.tools?.map(tool => tool.name ?? tool.type);
+  const secrets = Array.isArray(secret) ? secret.filter(Boolean) : (secret ? [secret] : []);
+  for (const value of secrets) active.trace.secrets.add(value);
+  let safeModel = data.model;
+  for (const value of secrets) {
+    if (typeof safeModel === 'string') safeModel = safeModel.replaceAll(value, '[redacted]');
+  }
+  const detail = {
+    attempt, path, purpose, model: safeModel,
+    ...(safeIdentifier(metaExtra.candidateId) ? { candidateId: safeIdentifier(metaExtra.candidateId) } : {}),
+    ...(safeIdentifier(metaExtra.protocol) ? { protocol: safeIdentifier(metaExtra.protocol) } : {}),
+  };
+  if (Array.isArray(data.tools) && data.tools.length) {
+    detail.tools = data.tools.map(tool => tool.function?.name ?? tool.name ?? tool.type);
   }
   record('model.request', 'submitted', detail, data);
   let response;

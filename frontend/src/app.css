@@ -3,6 +3,7 @@
 @import './select.css';
 @import './traces.css';
 @import './views.css';
+@import './model.css';
 
 :root {
   color-scheme: light dark;

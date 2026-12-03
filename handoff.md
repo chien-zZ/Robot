@@ -2020,3 +2020,41 @@ retried
 - 改动文件：`_bmad-output/forge-model-pool-failover/forge-model-pool-failover.md`、`_bmad-output/forge-model-pool-failover/forge-report.html`、`handoff.md`。
 - 证据：本轮仅产出设计决策文档，未改业务代码；已核查 `backend/{reply,web-stream,web-answer,reply-review,search-review,preferences,console-store,model-budget}.mjs` 作为事实基线。未验证：方案尚未进入编码与自动化测试。
 - 影响与遗留：仅新增 `_bmad-output/forge-model-pool-failover/` 产出，可直接作为 `bmad-agent-po` 或 `bmad-build` 输入进入实现。
+
+
+## 2026-12-03 · 模型池故障自动切换与统一 OpenAI 响应/工具适配层实现
+- 时间：2026-12-03 13:46 +08:00。分支：main。基线：26193d2。
+- 目标：按 `_bmad-output/plan-model-pool-failover.md` 实现优先级 OpenAI 兼容模型池（方案 1 起手选模 + 内存冷却 + 整轮锁死）、统一 `chat`/`responses` 响应与本地 `tool_calls` 适配层，以及保存与测试解耦的管理台模型池 UI。
+- 关键决策：
+  - 重试边界位于协议适配之前，跨协议切换时按目标候选重建请求、工具与流式解析；移除 `api.nbility.ai` 域名硬编码，旧单模型配置由 `normalizePool` 兼容合成。
+  - 仅上游连通性/可用性失败（网络错、TTFT 超时、401/403/408/429/5xx、HTTP 200 `{ error }`、坏包/非 SSE）在未出字前触发切换；接通后整轮锁死，断流/审核失败/安全拦截均走现有业务兜底。
+  - 逻辑调用预算在选模外层扣减，跨故障候选试探不额外消耗生成预算；保存仅校验格式与逐候选加密密钥并清空冷却，测试仅探测单个目标候选。
+- 结果：后端 18 份 JS 测试（120/120）、内存基准、`test_console_slots.py` 与前端构建及 20 项 JSDOM 测试全部通过；`ego-browser` 实机渲染 1280px/375px 完成目视审阅并修复 5 项样式细节（switch 水平排版、Base URL 满宽、协议下拉标签不截断、按钮右对齐）。
+- 改动文件：`backend/model-adapter.mjs`、`backend/model-pool.mjs`、`backend/web-stream.mjs`、`backend/web-answer.mjs`、`backend/reply.mjs`、`backend/reply-review.mjs`、`backend/search-review.mjs`、`backend/preferences.mjs`、`backend/console-store.mjs`、`backend/console-api.mjs`、`backend/agent-trace.mjs`、`backend/trace-query.mjs`、`backend/tests/model-pool.test.mjs`、`backend/tests/{web-answer,console,agent-trace}.test.mjs`、`frontend/src/{model.js,model.css,app.css}`、`frontend/tests/console.test.mjs`、`handoff.md`。
+- 影响：变更覆盖模型请求链路、管理台 `/api/model/*` 配置读写（兼容既有单模型行）及 `#model` 页面；未改动数据库表结构与 Alembic 迁移。
+- 证据：
+  - 后端 JS 测试（18 文件）：120 pass / 0 fail，exit 0；`node eval/compare-memory.mjs` 与 `pytest tests/test_console_slots.py` exit 0；前端 `npm run build && npm test` 20 pass / 0 fail，exit 0。
+  - 截图：`tmp/model-pool-desktop.png`、`tmp/model-pool-narrow.png`、`tmp/model-pool-empty.png`、`tmp/model-pool-401.png`；目视 4 项检查全通过（中文标签/按钮零非预期折行挤压且桌面与 375px 零横向溢出、无滥用生硬边框或定高内滚框、嵌套圆角与 44px 触控比例协调、面板/卡片/输入框与行内测试状态层次清晰）。
+- 遗留：当前沙箱中运行 `knowledge-chat.test.mjs`（Python `_ctypes` DLL 加载失败）与 `pytest tests/test_backend.py`（Windows 嵌套子进程 `0xC0000142`）受限于环境未能执行，残余风险为知识库 Python 子进程端到端联动未在当前沙箱复测，需在宿主环境补跑 `cd backend && npm test` 与 `cd backend && ..\.venv\Scripts\python -m pytest`。
+
+
+## 2026-12-03 · 独立评审 11 项修复与全量复验
+- 时间：2026-12-03 16:54 +08:00。分支：main。基线：26193d2。
+- 目标：修复 `bmad-build` Step 4（`quick` lens）检出的 11 项问题并完成全量复验。
+- 关键决策：SSE 未连通前改用单调 `ttftDeadline` 防 keep-alive 拖死切换；流式 `createThinkFilter` 丢弃孤立 `</think>` 前缓冲；`/responses` 降级补齐 `refused` 拦截；`buildNextBody` 序列化归一化 `tool_calls`；`connection_test` 保留 `systemPrompt` 并禁用静默协议降级；`preferenceIntent` 不再吞掉上游连通错误；前端表单启用 `noValidate`、`ttftInput.step='1'`、单卡就地状态刷新、移除客户端 `api.nbility.ai` 推断、提升 `.pool-card-status` 优先级，并拆分函数满足 §3.3 80 行与 160 字符上限。
+- 结果：11 项修复全部落地，计划状态置为 `built`。
+- 改动文件：`backend/{model-adapter,model-pool,web-answer,reply,console-store,preferences}.mjs`、`backend/tests/model-pool.test.mjs`、`frontend/src/{model.js,model.css}`、`frontend/tests/console.test.mjs`、`_bmad-output/plan-model-pool-failover.md`、`handoff.md`。
+- 影响与遗留：仅加固上述边界，无新增破坏性变更；沙箱下 `knowledge-chat.test.mjs`（Python `_ctypes` DLL）与 `pytest tests/test_backend.py`（`0xC0000142`）仍待宿主环境补跑。
+- 证据：后端 18 份 JS 测试 124 pass / 0 fail + `compare-memory.mjs` + `pytest tests/test_console_slots.py` exit 0；`python scripts/check_agents.py` PASS；前端 `npm run build && npm test` 21 pass / 0 fail exit 0，末尾输出：
+```text
+✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权 (47.1176ms)
+✔ 模型加载仅显示密钥状态，单候选测试失败时保留输入并允许重试 (17.6151ms)
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿与模型池 (26.5776ms)
+✔ 模型池支持添加、排序、协议切换联动、删除与 401 登录失效处理 (28.4592ms)
+✔ 模型表单关闭原生校验、TTFT 步长为 1，且单候选测试就地更新不销毁其他卡片编辑状态 (19.7495ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (31.3953ms)
+ℹ tests 21
+ℹ suites 0
+ℹ pass 21
+ℹ fail 0
+```

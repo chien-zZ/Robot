@@ -2,6 +2,10 @@ import { traced } from './agent-trace.mjs';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { responder } from './reply.mjs';
 import { problem } from './http-errors.mjs';
+import { createCooldownStore, normalizePool, resetPoolCooldown } from './model-pool.mjs';
+
+const candidateIdFormat = /^[a-zA-Z0-9_-]{1,64}$/u;
+const maxPoolSize = 10;
 
 function seal(key, value) {
   if (!value) return '';
@@ -26,6 +30,69 @@ function urlFor(value) {
     throw problem(422, '模型地址应为 HTTP 或 HTTPS 基础路径');
   }
   return url.href.replace(/\/+$/, '');
+}
+
+function isNbilityUrl(base) {
+  try { return new URL(base).origin === 'https://api.nbility.ai'; }
+  catch { return false; }
+}
+
+function validateSystemPrompt(input, target) {
+  if (!Object.hasOwn(input, 'systemPrompt')) return;
+  if (typeof input.systemPrompt !== 'string' || input.systemPrompt.length > 2000 || input.systemPrompt.includes('\0')) {
+    throw problem(422, '系统提示词需要填写有效文本，最多 2000 字');
+  }
+  target.systemPrompt = input.systemPrompt.trim();
+}
+
+function validateCandidate(raw, prevById, key, seenIds) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw problem(422, '候选模型格式无效');
+  const id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim()
+    : `cand_${randomBytes(6).toString('hex')}`;
+  if (!candidateIdFormat.test(id)) throw problem(422, '候选模型编号格式无效');
+  if (seenIds) {
+    if (seenIds.has(id)) throw problem(422, '候选模型编号重复');
+    seenIds.add(id);
+  }
+  const prev = prevById.get(id);
+  const base = urlFor(raw.base);
+  const model = typeof raw.model === 'string' ? raw.model.trim() : '';
+  if (!model || model.length > 160) throw problem(422, '请输入有效的模型名称');
+  if (raw.label != null && typeof raw.label !== 'string') throw problem(422, '候选模型名称需要填写文本');
+  const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : model.slice(0, 60);
+  if (label.length > 60) throw problem(422, '候选模型备注最多 60 字');
+  const nbility = isNbilityUrl(base);
+  let protocol = raw.protocol;
+  if (protocol === undefined || protocol === '') protocol = prev?.protocol ?? (nbility ? 'responses' : 'chat');
+  if (!['chat', 'responses'].includes(protocol)) throw problem(422, '协议仅支持 chat 或 responses');
+  const webSearch = protocol === 'responses' && Boolean(raw.webSearch ?? (protocol === prev?.protocol ? prev?.webSearch : nbility));
+  const enabled = raw.enabled !== false;
+  let ttftTimeoutMs;
+  if (raw.ttftTimeoutMs !== undefined && raw.ttftTimeoutMs !== null && raw.ttftTimeoutMs !== '') {
+    const num = Number(raw.ttftTimeoutMs);
+    if (!Number.isInteger(num) || num < 3000 || num > 120000) {
+      throw problem(422, '首字超时需为 3000–120000 毫秒的整数');
+    }
+    ttftTimeoutMs = num;
+  }
+  if (raw.apiKey != null && typeof raw.apiKey !== 'string') throw problem(422, 'API Key 需要填写文本');
+  const apiKey = raw.apiKey ?? '';
+  if (prev?.secret && base !== prev.base && !apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
+  const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
+  return {
+    id, label, base, model, secret, protocol, webSearch, enabled,
+    ...(ttftTimeoutMs !== undefined ? { ttftTimeoutMs } : {}),
+  };
+}
+
+function mirrorPrimary(pool) {
+  const primary = pool.find(item => item.enabled) ?? pool[0];
+  return {
+    base: primary?.base ?? '',
+    model: primary?.model ?? '',
+    secret: primary?.secret ?? '',
+  };
 }
 
 export class ConsoleStore {
@@ -55,8 +122,10 @@ export class ConsoleStore {
           await client.query('INSERT INTO console_grants SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING', [account, kind, qq[kind]]);
         }
         if (reply) {
-          const settings = { mode: reply.mode, text: reply.text || '收到你的消息了。', model: environment.LLM_MODEL || '',
-            base: environment.LLM_BASE_URL || '', secret: seal(this.key, environment.LLM_API_KEY) };
+          const settings = {
+            mode: reply.mode, text: reply.text || '收到你的消息了。', model: environment.LLM_MODEL || '',
+            base: environment.LLM_BASE_URL || '', secret: seal(this.key, environment.LLM_API_KEY),
+          };
           await client.query('UPDATE console_model SET settings=$1,revision=1 WHERE revision=0', [settings]);
         }
       }
@@ -118,47 +187,123 @@ export class ConsoleStore {
     return { systemPrompt: '', ...settings, revision };
   }
 
-  publicModel({ secret, ...settings }) {
-    return { ...settings, hasKey: Boolean(secret) };
+  publicModel({ secret, pool, ...settings }) {
+    const normalized = Array.isArray(pool) ? normalizePool({ pool }) : normalizePool({ ...settings, secret });
+    const publicPool = normalized.map(({ secret: candidateSecret, apiKey, ...rest }) => ({
+      ...rest,
+      hasKey: Boolean(candidateSecret),
+    }));
+    const primary = normalized.find(item => item.enabled) ?? normalized[0];
+    return {
+      ...settings,
+      pool: publicPool,
+      hasKey: Boolean(primary?.secret || secret),
+    };
   }
 
   answer(settings, text, ...args) {
-    return responder({ reply: settings }, {
-      LLM_BASE_URL: settings.base, LLM_MODEL: settings.model, LLM_API_KEY: unseal(this.key, settings.secret),
-      knowledge: this.knowledge,
-    })(text, ...args);
+    const pool = normalizePool(settings).map(({ secret, ...candidate }) => ({
+      ...candidate,
+      apiKey: unseal(this.key, secret),
+    }));
+    return responder({ reply: settings }, { pool, knowledge: this.knowledge })(text, ...args);
+  }
+
+  async testCandidate(input, previous, prevById) {
+    const promptState = { systemPrompt: previous.systemPrompt ?? '' };
+    validateSystemPrompt(input, promptState);
+    let raw;
+    if (input.candidate && typeof input.candidate === 'object') {
+      raw = input.candidate;
+    } else if (Array.isArray(input.pool) && input.candidateId) {
+      raw = input.pool.find(item => item?.id === input.candidateId);
+      if (!raw) throw problem(422, '未找到要测试的候选模型');
+    } else {
+      const firstPrev = [...prevById.values()][0];
+      raw = {
+        id: firstPrev?.id ?? 'primary',
+        label: input.label ?? firstPrev?.label ?? '主模型',
+        base: input.base,
+        model: input.model,
+        apiKey: input.apiKey,
+        protocol: input.protocol,
+        webSearch: input.webSearch,
+        ttftTimeoutMs: input.ttftTimeoutMs,
+        enabled: true,
+      };
+    }
+    const resolved = validateCandidate(raw, prevById, this.key);
+    const probePool = [{
+      ...resolved,
+      apiKey: unseal(this.key, resolved.secret),
+      enabled: true,
+    }];
+    const started = performance.now();
+    try {
+      await traced('console', 'console', null, () => responder({ reply: { mode: 'model', systemPrompt: promptState.systemPrompt } }, {
+        pool: probePool, knowledge: this.knowledge,
+      })('连接测试，请回复 OK', [], undefined, {
+        purpose: 'connection_test',
+        cooldown: createCooldownStore(),
+      }));
+    } catch {
+      throw problem(502, '模型连接测试失败，请检查地址、模型名称、协议和 API Key');
+    }
+    return {
+      ok: true,
+      candidateId: resolved.id,
+      protocol: resolved.protocol,
+      hasKey: Boolean(resolved.secret),
+      latencyMs: Math.round(performance.now() - started),
+      revision: previous.revision,
+    };
   }
 
   async configure(input, save) {
     const previous = await this.model();
     if (input.revision !== previous.revision) throw problem(409, '设置已被更新，请刷新后重试');
+    const previousPool = normalizePool(previous);
+    const prevById = new Map(previousPool.map(item => [item.id, item]));
+    if (!save) return this.testCandidate(input, previous, prevById);
     if (!['fixed', 'model', 'knowledge'].includes(input.mode)) throw problem(422, '请选择回复模式');
-    if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1500) throw problem(422, '固定回复需为 1–1500 字');
+    if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1500) {
+      throw problem(422, '固定回复需为 1–1500 字');
+    }
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
     delete next.revision;
-    if (input.mode !== 'fixed' || !save) {
-      if (Object.hasOwn(input, 'systemPrompt')) {
-        if (typeof input.systemPrompt !== 'string' || input.systemPrompt.length > 2000 || input.systemPrompt.includes('\0')) {
-          throw problem(422, '系统提示词需要填写有效文本，最多 2000 字');
-        }
-        next.systemPrompt = input.systemPrompt.trim();
-      }
-      next.base = urlFor(input.base);
-      if (input.apiKey != null && typeof input.apiKey !== 'string') throw problem(422, 'API Key 需要填写文本');
-      next.model = typeof input.model === 'string' ? input.model.trim() : '';
-      if (!next.model || next.model.length > 160) throw problem(422, '请输入有效的模型名称');
-      if (previous.secret && next.base !== previous.base && !input.apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
-      if (input.apiKey) next.secret = seal(this.key, input.apiKey);
-      try {
-        await traced('console', 'console', null, () =>
-          this.answer({ ...next, mode: 'model' }, '连接测试，请回复 OK', [], undefined, { purpose: 'connection_test' }));
-      }
-      catch { throw problem(502, '模型连接测试失败，请检查地址、模型名称和 API Key'); }
+    if (input.mode !== 'fixed' || Object.hasOwn(input, 'systemPrompt')) {
+      validateSystemPrompt(input, next);
     }
-    if (save) {
-      const result = await this.pool.query('UPDATE console_model SET settings=$1,revision=revision+1 WHERE revision=$2', [next, previous.revision]);
-      if (!result.rowCount) throw problem(409, '设置已被更新，请刷新后重试');
+    if (Array.isArray(input.pool)) {
+      if (input.pool.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`);
+      const seenIds = new Set();
+      next.pool = input.pool.map(item => validateCandidate(item, prevById, this.key, seenIds));
+      if (input.mode !== 'fixed' && !next.pool.some(item => item.enabled)) {
+        throw problem(422, '请至少启用一个候选模型');
+      }
+      Object.assign(next, mirrorPrimary(next.pool));
+    } else if (input.mode !== 'fixed') {
+      const firstPrev = previousPool[0];
+      const single = validateCandidate({
+        id: firstPrev?.id ?? 'primary',
+        label: input.label ?? firstPrev?.label ?? '主模型',
+        base: input.base,
+        model: input.model,
+        apiKey: input.apiKey,
+        protocol: input.protocol,
+        webSearch: input.webSearch,
+        ttftTimeoutMs: input.ttftTimeoutMs,
+        enabled: true,
+      }, prevById, this.key);
+      next.pool = [single];
+      Object.assign(next, mirrorPrimary(next.pool));
     }
-    return this.publicModel({ ...next, revision: previous.revision + Number(save) });
+    const result = await this.pool.query(
+      'UPDATE console_model SET settings=$1,revision=revision+1 WHERE revision=$2',
+      [next, previous.revision],
+    );
+    if (!result.rowCount) throw problem(409, '设置已被更新，请刷新后重试');
+    resetPoolCooldown();
+    return this.publicModel({ ...next, revision: previous.revision + 1 });
   }
 }

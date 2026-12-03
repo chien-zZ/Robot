@@ -1,19 +1,42 @@
 import { upstreamStream } from './web-stream.mjs';
-import { clearTraceScope, modelPost, record, traced, traceScope, TraceCleanupUnavailable } from './agent-trace.mjs';
+import {
+  clearTraceScope,
+  modelPost,
+  record,
+  registerTraceSecrets,
+  traced,
+  traceScope,
+  TraceCleanupUnavailable,
+} from './agent-trace.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationId, conversationMemory, speakerPrefix, userText } from './conversation.mjs';
 import { preferenceIntent } from './preferences.mjs';
 import { ReminderService } from './reminders.mjs';
 import { reminderFollowUp } from './reminder-follow-up.mjs';
-import { chatText, supplementSearch, unavailableToolReply, webAnswer } from './web-answer.mjs';
+import { answerLimit, supplementSearch, webAnswer } from './web-answer.mjs';
 import { answerFromKnowledge, knowledgeQuestion, KnowledgeUnavailable } from './knowledge-answer.mjs';
 import { plainReply, replyFormatRule } from './reply-format.mjs';
 import { replyFallback } from './search-review.mjs';
 import { modelBudget } from './model-budget.mjs';
+import {
+  buildChatRequest,
+  buildResponsesRequest,
+  parseChatResponse,
+  parseResponsesResponse,
+  UpstreamFailoverError,
+} from './model-adapter.mjs';
+import {
+  createModelSession,
+  executeWithPool,
+  isFailoverHttpStatus,
+  normalizePool,
+  poolCooldown,
+} from './model-pool.mjs';
 
 const autoReplyNotice = '（该消息为机器人自动回复）';
 const modelTimeout = 150000;
 const currentDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });
+const chatOnly = /only supports? (?:the )?chat|responses.{0,50}(?:not supported|unsupported)|(?:unsupported|does not support).{0,50}responses/iu;
 
 export function outgoingReply(text) {
   let body = text.trimStart().startsWith(autoReplyNotice) ? text.trimStart() : text;
@@ -83,8 +106,12 @@ function commitReminder(session) {
 
 async function auditReply(review, options, signal) {
   const started = performance.now();
-  const approved = await review({ ...options, currentDate: currentDate.format(new Date()), outputFormat: options.turn ? 'markdown' : 'plain',
-    supplement: query => options.complete(query, undefined, 'search_supplement', { supplement: true }) });
+  const approved = await review({
+    ...options,
+    currentDate: currentDate.format(new Date()),
+    outputFormat: options.turn ? 'markdown' : 'plain',
+    supplement: query => options.complete(query, undefined, 'search_supplement', { supplement: true }),
+  });
   signal.throwIfAborted();
   record('reply.review', approved?.text ? 'approved' : 'blocked', { ms: Math.round(performance.now() - started) });
   return approved;
@@ -100,9 +127,9 @@ async function commitActions(authorized, preference, reminder, signal) {
   return reminder ? commitReminder(reminder) : {};
 }
 
-function modelCompletion(answer, current, signal, budget) {
+function modelCompletion(answer, current, signal, budget, modelSession) {
   return (data, instructions, purpose, extra) => answer(data, current, [], instructions, {
-    purpose, signal, ...extra, takeModelCall: purpose === 'preference' ? budget.generation : budget.review,
+    purpose, signal, modelSession, ...extra, takeModelCall: purpose === 'preference' ? budget.generation : budget.review,
   });
 }
 
@@ -124,10 +151,11 @@ async function preparePreference(event, window, memory, complete, authorized) {
   return { action };
 }
 
-function answerOptions(model, review, web, raw, event, session, signal, budget) {
+function answerOptions(model, review, web, raw, event, session, signal, budget, modelSession) {
   const evidence = { sources: [] };
-  const options = { webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
-    turn: web, outputFormat: web ? 'markdown' : 'plain', signal, takeModelCall: budget.generation,
+  const options = {
+    webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
+    turn: web, outputFormat: web ? 'markdown' : 'plain', signal, modelSession, takeModelCall: budget.generation,
     onSearch: model && review ? items => {
       evidence.excerpts = items;
       web?.step?.(`已检索到 ${items.length} 条资料`);
@@ -135,6 +163,25 @@ function answerOptions(model, review, web, raw, event, session, signal, budget) 
     onSources: (sources, sourceLabel) => Object.assign(evidence, { sources, sourceLabel }),
   };
   return { options, evidence };
+}
+
+function applyApproved(approved, { knowledge, web, followUp, session, pendingReminder }) {
+  let text = knowledge && approved.rewritten ? '这次回答未通过审核，请换个方式提问。' : approved.text;
+  let reminderContext = followUp?.proposal ? { proposal: followUp.proposal } : undefined;
+  let keepPreference = true;
+  let keepReminder = Boolean(pendingReminder);
+  if (approved.rewritten) {
+    if (web) text = '更正：' + text;
+    reminderContext = undefined;
+    if (followUp?.proposal) text = '本次改期确认未通过审核，请重新说明要改的提醒和时间。';
+    keepPreference = false;
+    if (keepReminder) {
+      record('reminder', 'audit_cancelled', { code: session.code });
+      text = '本次提醒更改未通过审核。';
+    }
+    keepReminder = false;
+  }
+  return { reply: text, reminderContext, keepPreference, keepReminder };
 }
 
 function replyHandler({ claim, release, memory, reminders, slot }, config, answer, review) {
@@ -165,13 +212,9 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     if (!admitReply(current, event, claim, key)) return;
     const model = ['model', 'knowledge'].includes(current.reply?.mode);
     const question = model ? userText(event, window) : event.text;
-    let reply;
-    let action;
-    let pendingPreference;
-    let selected = [];
-    let reminderContext;
-    let previous;
-    const complete = modelCompletion(answer, current, signal, budget);
+    const modelSession = createModelSession();
+    let reply, action, pendingPreference, selected = [], reminderContext, previous;
+    const complete = modelCompletion(answer, current, signal, budget, modelSession);
     try {
       if (model && review) signal.throwIfAborted();
       const raw = (event.text ?? '').trim().replace(/^@\S+\s+/u, '');
@@ -180,16 +223,20 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       const session = model && ownChat ? reminders.session(event, slot) : undefined;
       const followUp = reminderFollowUp(session, raw, previous && JSON.parse(previous.context));
       const knowledge = model && !followUp && knowledgeQuestion(current.reply.mode, raw) !== undefined;
-      if (model && !knowledge && !followUp) {
-        const preference = await preparePreference(event, window, memory, complete, authorized);
-        if (preference.blocked) return;
-        ({ action, pendingPreference, selected = [] } = preference);
-      }
-      const history = model && !action ? memory.history(window, question, event.sender, selected) : [];
-      const { options, evidence } = answerOptions(model, review, web, raw, event, session, signal, budget);
-      try { reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, options); }
-      catch (error) {
-        if (web) throw error;
+      let evidence;
+      let history = [];
+      try {
+        if (model && !knowledge && !followUp) {
+          const preference = await preparePreference(event, window, memory, complete, authorized);
+          if (preference.blocked) return;
+          ({ action, pendingPreference, selected = [] } = preference);
+        }
+        history = model && !action ? memory.history(window, question, event.sender, selected) : [];
+        const opt = answerOptions(model, review, web, raw, event, session, signal, budget, modelSession);
+        evidence = opt.evidence;
+        reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, opt.options);
+      } catch (error) {
+        if (web || error instanceof TraceCleanupUnavailable) throw error;
         if (error instanceof KnowledgeUnavailable) return deliver(send, error.message);
         if (model && review) return deliverFallback(send, authorized, 'service', signal.aborted);
         throw error;
@@ -197,23 +244,18 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       let pendingReminder = session?.pending;
       if (followUp?.proposal) reminderContext = { proposal: followUp.proposal };
       if (model && review) {
-        const approved = await auditReply(review, { turn: web, question, history, draft: reply, rules: replyRules(current.reply),
-          preference: action?.op, ...evidence, complete }, signal);
+        const approved = await auditReply(review, {
+          turn: web, question, history, draft: reply, rules: replyRules(current.reply),
+          preference: action?.op, ...evidence, complete,
+        }, signal);
         if (!approved?.text) {
           return rejected(approved?.fallback ?? 'service', web, send, authorized, session, pendingReminder, previous, window);
         }
-        reply = knowledge && approved.rewritten ? '这次回答未通过审核，请换个方式提问。' : approved.text;
-        if (approved.rewritten) {
-          if (web) reply = '更正：' + reply;
-          reminderContext = undefined;
-          if (followUp?.proposal) reply = '本次改期确认未通过审核，请重新说明要改的提醒和时间。';
-          pendingPreference = undefined;
-          if (pendingReminder) {
-            record('reminder', 'audit_cancelled', { code: session.code });
-            reply = '本次提醒更改未通过审核。';
-          }
-          pendingReminder = false;
-        }
+        const next = applyApproved(approved, { knowledge, web, followUp, session, pendingReminder });
+        reply = next.reply;
+        reminderContext = next.reminderContext;
+        if (!next.keepPreference) pendingPreference = undefined;
+        pendingReminder = next.keepReminder;
       }
       if (!web && model && (!action || reply !== action.reply)) reply = plainReply(reply);
       if (pendingPreference || pendingReminder) {
@@ -228,7 +270,9 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
         if (!authorized || await authorized()) return deliver(send, '本次偏好未遗忘，诊断正文清理失败，请稍后重试。');
         return;
       }
-      if (!web && model && review && (signal.aborted || error.name === 'TimeoutError')) return deliverFallback(send, authorized, 'service', signal.aborted);
+      if (!web && model && review && (signal.aborted || error.name === 'TimeoutError')) {
+        return deliverFallback(send, authorized, 'service', signal.aborted);
+      }
       release.run(key);
       if (previous) reminders.restoreContext.run(window, slot, previous.context);
       throw error;
@@ -260,51 +304,141 @@ async function deliver(send, reply) {
   return accepted;
 }
 
+function createPoolClient({ pool, secrets, session, signal, cooldown, now, takeModelCall, turn }) {
+  async function postCandidate(candidate, path, data, purpose, attemptCtx, { stream = false } = {}) {
+    attemptCtx.signal.throwIfAborted();
+    const wireBody = stream ? { ...data, stream: true } : data;
+    const response = await modelPost(path, data, purpose, async () => {
+      const res = await fetch(candidate.base + path, {
+        method: 'POST', redirect: 'error', signal: attemptCtx.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(candidate.apiKey && { Authorization: 'Bearer ' + candidate.apiKey }),
+        },
+        body: JSON.stringify(wireBody),
+      });
+      if (!res.ok) return res;
+      if (stream) {
+        return upstreamStream(res, path, turn, {
+          ttftTimeoutMs: attemptCtx.ttftTimeoutMs,
+          idleTimeoutMs: attemptCtx.idleTimeoutMs,
+          onConnected: () => { attemptCtx.clearTtft(); attemptCtx.pin(); },
+        });
+      }
+      attemptCtx.clearTtft();
+      return res;
+    }, secrets, { candidateId: candidate.id, protocol: candidate.protocol });
+    if (!response.ok) {
+      if (isFailoverHttpStatus(response.status)) {
+        throw new UpstreamFailoverError('模型请求失败 HTTP ' + response.status, {
+          code: 'http_' + response.status,
+          status: response.status,
+          retryAfter: response.headers?.get('retry-after'),
+          hasOutput: false,
+        });
+      }
+      attemptCtx.clearTtft();
+      attemptCtx.pin();
+      return { response, parsed: null };
+    }
+    let raw;
+    try { raw = await response.json(); }
+    catch (error) {
+      if (stream || session.pinned || error?.name === 'UpstreamFailoverError' || error?.name === 'TimeoutError' ||
+          error?.name === 'AbortError' || error?.status === 422) throw error;
+      throw new UpstreamFailoverError('上游响应格式异常', { code: 'invalid_json', hasOutput: false, cause: error });
+    }
+    const parsed = path === '/responses' ? parseResponsesResponse(raw) : parseChatResponse(raw);
+    return { response, parsed };
+  }
+
+  return {
+    postCandidate,
+    select(runCandidate, { purpose, stream = false }) {
+      signal.throwIfAborted();
+      takeModelCall(purpose);
+      return executeWithPool({ pool, session, parentSignal: signal, cooldown, now, stream, runCandidate });
+    },
+    postPinned(candidate, path, body, purpose, { stream = false } = {}) {
+      signal.throwIfAborted();
+      takeModelCall(purpose);
+      return executeWithPool({
+        pool: [candidate], session, parentSignal: signal, cooldown, now, stream,
+        runCandidate: (c, attemptCtx) => postCandidate(c, path, body, purpose, attemptCtx, { stream }),
+      });
+    },
+  };
+}
+
+async function runPlainCompletion(client, system, messages, purpose, { turn, signal }) {
+  const { runResponseAgent } = await import('./response-agent.mjs');
+  const stream = Boolean(turn && ['knowledge_answer', 'answer', 'rewrite'].includes(purpose));
+  return runResponseAgent({
+    messages,
+    signal,
+    generate: () => client.select(async (candidate, attemptCtx) => {
+      let result;
+      if (candidate.protocol === 'responses') {
+        const req = buildResponsesRequest(candidate.model, system, messages);
+        result = await client.postCandidate(candidate, req.path, req.body, purpose, attemptCtx, { stream });
+        if (purpose !== 'connection_test' && !result.response.ok && [400, 404, 405, 422].includes(result.response.status)) {
+          const details = await result.response.json().catch(() => ({}));
+          const err = [details.error?.code, details.error?.param, details.error?.message].join(' ');
+          if ([404, 405].includes(result.response.status) || chatOnly.test(err)) {
+            const fallback = buildChatRequest(candidate.model, system, messages);
+            result = await client.postPinned(candidate, fallback.path, fallback.body, purpose, { stream });
+          }
+        }
+      } else {
+        const req = buildChatRequest(candidate.model, system, messages);
+        result = await client.postCandidate(candidate, req.path, req.body, purpose, attemptCtx, { stream });
+      }
+      if (!result.response.ok) throw Error('模型请求失败 HTTP ' + result.response.status);
+      if (result.parsed.refused) {
+        turn?.block?.();
+        throw Error('模型回复被安全策略拦截');
+      }
+      if (result.parsed.protocol === 'responses' && result.parsed.finishReason !== 'completed') {
+        throw Error('模型回答未完成');
+      }
+      if (!result.parsed.text) throw Error('模型回复为空');
+      return result.parsed.text.slice(0, answerLimit);
+    }, { purpose, stream }),
+  });
+}
+
 export function responder(config, settings = process.env, timeoutMs = modelTimeout) {
   if (config.reply.mode === 'fixed') return async () => config.reply.text;
-  const { LLM_BASE_URL, LLM_MODEL, LLM_API_KEY } = settings;
-  if (!LLM_BASE_URL || !LLM_MODEL) throw Error('模型模式需要 LLM_BASE_URL 和 LLM_MODEL');
-  const base = LLM_BASE_URL.replace(/\/+$/, '');
+  const pool = normalizePool(settings);
+  if (!pool.length) throw Error('模型模式需要 LLM_BASE_URL 和 LLM_MODEL');
+  const secrets = pool.map(candidate => candidate.apiKey).filter(Boolean);
   return async (text, history = [], instructions, options = {}) => {
     const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
     signal.throwIfAborted();
+    registerTraceSecrets(secrets);
     const takeModelCall = options.takeModelCall ?? modelBudget().generation;
-    const post = async (path, data, purpose = options.purpose ?? 'answer') => {
-      signal.throwIfAborted();
-      takeModelCall(purpose);
-      const stream = options.turn && ['knowledge_answer', 'answer', 'rewrite'].includes(purpose);
-      return modelPost(path, data, purpose, async () => {
-        const response = await fetch(base + path, {
-          method: 'POST', redirect: 'error', signal,
-          headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY && { Authorization: 'Bearer ' + LLM_API_KEY }) },
-          body: JSON.stringify(stream ? { ...data, stream: true } : data),
-        });
-        return stream ? upstreamStream(response, path, options.turn) : response;
-      }, LLM_API_KEY);
-    };
+    const session = options.modelSession ?? createModelSession();
+    const cooldown = options.cooldown ?? poolCooldown;
+    const now = options.now ?? Date.now;
+    const client = createPoolClient({ pool, secrets, session, signal, cooldown, now, takeModelCall, turn: options.turn });
     if (options.supplement) {
-      return new URL(base).origin === 'https://api.nbility.ai' ? supplementSearch(post, LLM_MODEL, text, signal) : [];
+      if (session.pinned && (session.candidate.protocol !== 'responses' || !session.candidate.webSearch)) return [];
+      return supplementSearch(client, text, signal);
     }
     const input = [...history, { role: 'user', content: text || '对方在群里提到了你。' }];
     const rules = instructions ?? replyRules(config.reply, options.outputFormat);
-    const complete = async (system, messages, purpose) => {
-      const { runResponseAgent } = await import('./response-agent.mjs');
-      return runResponseAgent({ messages, signal,
-        generate: async () => chatText(await post('/chat/completions', {
-          model: LLM_MODEL, messages: [{ role: 'system', content: system }, ...messages],
-        }, purpose)),
-      });
-    };
+    const complete = (system, messages, purpose = options.purpose ?? 'answer') =>
+      runPlainCompletion(client, system, messages, purpose, { turn: options.turn, signal });
     const question = !instructions && options.includeKnowledge && knowledgeQuestion(config.reply.mode, options.knowledgeMessage ?? text);
     if (typeof question === 'string') {
-      return answerFromKnowledge({ question, history, rules, settings, signal, turn: options.turn,
-        complete: (system, content) => complete(system, [{ role: 'user', content }], 'knowledge_answer') });
+      return answerFromKnowledge({
+        question, history, rules, settings, signal, turn: options.turn,
+        complete: (system, content) => complete(system, [{ role: 'user', content }], 'knowledge_answer'),
+      });
     }
     if (options.webSearch) {
-      if (new URL(base).origin === 'https://api.nbility.ai') return webAnswer(post, LLM_MODEL, input, rules, { ...options, signal });
-      const notice = unavailableToolReply(text, options);
-      if (notice) return notice;
+      return webAnswer(client, input, rules, { ...options, signal });
     }
-    return complete(rules, input);
+    return complete(rules, input, options.purpose ?? 'answer');
   };
 }

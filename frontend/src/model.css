@@ -1,0 +1,222 @@
+/* Model Pool Settings */
+.model {
+  max-width: 56rem;
+}
+
+.model-section {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.model-section + .model-section {
+  margin-block-start: var(--space-lg);
+  padding-block-start: var(--space-lg);
+  border-block-start: 1px solid var(--separator);
+}
+
+.model-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.model-section-copy {
+  display: grid;
+  flex: 1 1 22rem;
+  gap: .2rem;
+  min-width: 0;
+}
+
+.model-section-copy h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.model-section-copy p {
+  margin: 0;
+  font-size: .84rem;
+  color: var(--text-secondary);
+}
+
+.model-pool-list {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.pool-card {
+  display: grid;
+  gap: var(--space-md);
+  padding: clamp(.875rem, 2vw, 1.25rem);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  transition: opacity 150ms ease, background-color 150ms ease;
+}
+
+.pool-card[data-enabled=false] {
+  opacity: .72;
+}
+
+.pool-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+  padding-block-end: var(--space-sm);
+  border-block-end: 1px solid var(--separator);
+}
+
+.pool-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.pool-rank {
+  display: inline-flex;
+  align-items: center;
+  padding: .1875rem .625rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: .78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pool-rank[data-primary=true] {
+  background: var(--selected-bg);
+  color: var(--accent);
+}
+
+.pool-card-name {
+  font-size: .95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pool-card-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.model label.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  margin-block-end: 0;
+  font-weight: 500;
+}
+
+.pool-card-controls .switch {
+  min-height: 2.125rem;
+  margin-inline-end: .125rem;
+}
+
+.pool-card-controls button {
+  min-height: 2.125rem;
+  padding: .25rem .625rem;
+  font-size: .84rem;
+}
+
+.pool-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm) var(--space-md);
+}
+
+.model .pool-grid label {
+  margin-block-end: 0;
+}
+
+.pool-grid .pool-field-wide {
+  grid-column: 1 / -1;
+}
+
+.model .pool-grid input[type=text],
+.model .pool-grid input[type=url],
+.model .pool-grid input[type=password],
+.model .pool-grid input[type=number],
+.model .pool-grid .select-box {
+  width: 100%;
+  font-weight: 400;
+}
+
+.pool-capability {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  padding-block-start: var(--space-xs);
+}
+
+.pool-capability .switch {
+  border-inline-end: 0;
+  padding-inline-end: 0;
+  margin-inline-end: 0;
+  margin-block-end: 0;
+  font-weight: 500;
+}
+
+.pool-capability small {
+  color: var(--text-secondary);
+}
+
+.model .pool-card-status[role=status]:empty {
+  display: none;
+}
+
+.model .pool-card-status[role=status]:not(:empty) {
+  margin: 0;
+  padding: .5rem .75rem;
+  border-radius: var(--control-radius);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: .84rem;
+  font-weight: 500;
+}
+
+.model .pool-card-status[role=status][data-tone=success]:not(:empty) {
+  background: var(--surface-tint);
+  color: var(--accent);
+}
+
+.model .pool-card-status[role=status][data-tone=error]:not(:empty) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pool-empty {
+  padding: var(--space-lg);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+}
+
+@media (max-width: 48rem) {
+  .pool-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pool-card-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .pool-card-controls button,
+  .pool-card-controls .switch {
+    min-height: 2.75rem;
+  }
+
+  .model-section-head button {
+    width: 100%;
+  }
+}

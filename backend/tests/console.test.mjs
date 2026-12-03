@@ -330,7 +330,7 @@ test('模型测试与保存：加密持久化、地址换 key、失败保留、�
   assert.notEqual((await store.model()).secret, input.apiKey);
   await assert.rejects(store.configure(input, true), { status: 409 });
   await assert.rejects(store.configure({ ...input, revision: 1, base: input.base + '/v1', apiKey: '' }, true), { status: 422 });
-  await assert.rejects(store.configure({ ...input, revision: 1, apiKey: 'wrong' }, true), { status: 502 });
+  await assert.rejects(store.configure({ ...input, revision: 1, apiKey: 'wrong' }, false), { status: 502 });
   assert.equal(await store.answer(await store.model(), '测试'), 'OK');
   for (const systemPrompt of [null, {}, '字'.repeat(2001)]) {
     await assert.rejects(store.configure({ ...input, revision: 1, systemPrompt }, true), { status: 422 });

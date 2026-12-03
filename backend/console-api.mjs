@@ -9,13 +9,13 @@ import { traceDetail, traceEventBody, traceList } from './trace-query.mjs';
 
 function digest(value) { return createHash('sha256').update(value).digest(); }
 
-async function input(req) {
+async function input(req, maxBytes = 16000) {
   if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw problem(415, '需要 JSON 请求');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16000) throw problem(413, '提交内容过长');
+    if (size > maxBytes) throw problem(413, '提交内容过长');
     chunks.push(chunk);
   }
   try {
@@ -210,7 +210,8 @@ export function consoleServer({ fleet, store, password, assets, provision, trace
     const post = req.method === 'POST';
     if (post && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
     if (matched?.access !== 'login') auth.require(req);
-    const data = post ? await input(req) : {};
+    const maxBytes = matched?.label?.startsWith('/api/model') ? 64000 : 16000;
+    const data = post ? await input(req, maxBytes) : {};
     return invokeRoute({ ...request, data });
   }
   return httpServer(assets, files, routes, { server, dispatch, knowledge });
