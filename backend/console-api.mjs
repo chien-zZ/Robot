@@ -187,6 +187,30 @@ export function chatServer({ store, assets, server, channel }) {
   return httpServer(assets, files, [chatRoute(store, channel)], { server });
 }
 
+const knowledgeAllowed = [
+  ['GET', /^library$/],
+  ['GET', /^folders$/],
+  ['POST', /^folders$/],
+  ['PATCH', /^folders\/[0-9a-f]{32}$/],
+  ['DELETE', /^folders\/[0-9a-f]{32}$/],
+  ['GET', /^folders\/[0-9a-f]{32}\/delete-preview$/],
+  ['POST', /^documents$/],
+  ['PATCH', /^documents\/[0-9a-f]{32}$/],
+  ['PUT', /^documents\/[0-9a-f]{32}$/],
+  ['DELETE', /^documents\/[0-9a-f]{32}$/],
+  ['GET', /^documents\/[0-9a-f]{32}\/chunks\/page$/],
+  ['GET', /^documents\/[0-9a-f]{32}\/source$/],
+  ['GET', /^documents\/[0-9a-f]{32}\/location$/],
+];
+
+function knowledgeAdminRoute(knowledge) {
+  return route('/api/knowledge/(管理)', undefined, knowledge?.admin && (({ req, res, url, params: [subpath] }) => {
+    const allowed = knowledgeAllowed.some(([method, pattern]) => method === req.method && pattern.test(subpath));
+    if (!allowed) throw problem(404, '未找到接口');
+    return knowledge.admin(req, res, '/v1/' + subpath + url.search);
+  }), { pattern: /^\/api\/knowledge\/(.+)$/, rawBody: true });
+}
+
 export function consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat, knowledge }) {
   const auth = sessions(password);
   const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
@@ -204,14 +228,17 @@ export function consoleServer({ fleet, store, password, assets, provision, trace
     route('/api/model', 'GET', async () => store.publicModel(await store.model())),
     route('/api/model/test', 'POST', ({ data }) => store.configure(data, false)),
     route('/api/model/save', 'POST', ({ data }) => store.configure(data, true)),
+    knowledgeAdminRoute(knowledge),
   ];
+  const mutating = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
   async function dispatch(request) {
     const { req, route: matched } = request;
-    const post = req.method === 'POST';
-    if (post && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
+    const writes = req.method === 'POST' || (matched?.rawBody && mutating.has(req.method));
+    if (writes && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
     if (matched?.access !== 'login') auth.require(req);
+    if (matched?.rawBody) return invokeRoute({ ...request, data: {} });
     const maxBytes = matched?.label?.startsWith('/api/model') ? 64000 : 16000;
-    const data = post ? await input(req, maxBytes) : {};
+    const data = req.method === 'POST' ? await input(req, maxBytes) : {};
     return invokeRoute({ ...request, data });
   }
   return httpServer(assets, files, routes, { server, dispatch, knowledge });

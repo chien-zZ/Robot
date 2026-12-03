@@ -11,9 +11,16 @@ from .embedding import (
     EmbeddingUnavailable,
 )
 from .parsing import ParseFailure
+from .folders import (
+    delete_folder_tree,
+    folder_delete_preview,
+    list_folders,
+    rename_folder,
+)
 from .http_contract import (
     Visibility,
     Caller,
+    EditFolder,
     FolderRequest,
     EditDocument,
     read_body,
@@ -42,6 +49,13 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
+    @app.get("/v1/folders")
+    def folders(caller: Caller = caller_dependency) -> list[dict]:
+        try:
+            return list_folders(database, caller)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+
     @app.post("/v1/folders", status_code=201)
     async def create_folder(request: Request, caller: Caller = caller_dependency) -> dict:
         require_writer(caller)
@@ -55,6 +69,28 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
             return await to_thread.run_sync(
                 insert_folder, database, caller, payload.parent_id, name
             )
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+
+    @app.patch("/v1/folders/{folder_id}")
+    async def edit_folder(folder_id: str, request: Request, caller: Caller = caller_dependency) -> dict:
+        require_writer(caller)
+        data = await read_body(request, 8192)
+        try:
+            payload = EditFolder.model_validate_json(data)
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid folder") from exc
+        name = display_name(payload.name)
+        try:
+            return await to_thread.run_sync(rename_folder, database, caller, folder_id, name)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+
+    @app.get("/v1/folders/{folder_id}/delete-preview")
+    def preview_delete_folder(folder_id: str, caller: Caller = caller_dependency) -> dict:
+        require_writer(caller)
+        try:
+            return folder_delete_preview(database, caller, folder_id)
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
@@ -153,6 +189,18 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                 raise HTTPException(503, "Embedding service unavailable") from exc
             except (OSError, RuntimeError, sqlite3.Error) as exc:
                 raise HTTPException(503, "Knowledge base unavailable") from exc
+
+    @app.delete("/v1/folders/{folder_id}", status_code=204)
+    def delete_folder(folder_id: str, caller: Caller = caller_dependency) -> Response:
+        require_writer(caller)
+        try:
+            removed = delete_folder_tree(database, caller, folder_id, remove_document)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+        response = Response(status_code=204)
+        if removed:
+            cleanup_status(response)
+        return response
 
     @app.delete("/v1/documents/{document_id}", status_code=204)
     def delete(document_id: str, caller: Caller = caller_dependency) -> Response:

@@ -63,6 +63,11 @@ class FolderRequest(BaseModel):
     parent_id: str | None = Field(default=None, max_length=128)
 
 
+class EditFolder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=200)
+
+
 class EditDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="", min_length=1, max_length=200)

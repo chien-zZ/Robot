@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forge Report — 知识库管理端批量文件上传</title>
+  <style>
+    :root {
+      --bg: #f6f3ee;
+      --paper: #fffdf9;
+      --ink: #1e242b;
+      --muted: #5a6470;
+      --line: #e4ddd3;
+      --accent: #1d5b4c;
+      --accent-soft: #e7f3ef;
+      --reject: #8f2d2d;
+      --reject-soft: #fbecec;
+      --warn: #8a5a12;
+      --warn-soft: #fcf4e4;
+      --shadow: 0 12px 32px rgba(28, 25, 20, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 36px 20px 64px;
+      background: radial-gradient(circle at top right, #efe9de 0%, var(--bg) 52%);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+    .sheet {
+      max-width: 920px;
+      margin: 0 auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      padding: 40px 44px;
+      position: relative;
+      overflow: hidden;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 24px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 24px;
+      margin-bottom: 28px;
+    }
+    .eyebrow {
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .goal {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 600px;
+    }
+    .seal-wrap {
+      flex-shrink: 0;
+      width: 132px;
+      height: 132px;
+    }
+    h2 {
+      font-size: 17px;
+      margin: 28px 0 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      letter-spacing: -0.01em;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .pill.locked { background: var(--accent-soft); color: var(--accent); }
+    .pill.rejected { background: var(--reject-soft); color: var(--reject); }
+    .pill.weak { background: var(--warn-soft); color: var(--warn); }
+    ul {
+      margin: 0;
+      padding-left: 20px;
+    }
+    li {
+      margin-bottom: 10px;
+    }
+    li strong {
+      color: var(--ink);
+    }
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    .persona-card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: #faf7f2;
+    }
+    .persona-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+    .persona-role {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .persona-note {
+      font-size: 13px;
+      color: #36404a;
+      margin: 0;
+    }
+    .footer {
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px dashed var(--line);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #f0ebe3;
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    @media (max-width: 680px) {
+      .sheet { padding: 24px 20px; }
+      .header { flex-direction: column-reverse; }
+      .seal-wrap { width: 108px; height: 108px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="sheet">
+    <header class="header">
+      <div>
+        <div class="eyebrow">BMad Forge Idea · Session Record</div>
+        <h1>知识库管理端批量文件上传</h1>
+        <p class="goal">在 <code>d:\Robot</code> 现有知识库架构上，通过多视角压力测试打磨支持多文件、文件夹、ZIP 压缩包、预览确认与断点续传的落地定稿方案。</p>
+      </div>
+      <div class="seal-wrap" aria-label="Status: HARDENED">
+        <svg viewBox="0 0 140 140" width="100%" height="100%" role="img">
+          <defs>
+            <radialGradient id="wax" cx="35%" cy="30%" r="70%">
+              <stop offset="0%" stop-color="#2e7d67" />
+              <stop offset="65%" stop-color="#1d5b4c" />
+              <stop offset="100%" stop-color="#123d33" />
+            </radialGradient>
+          </defs>
+          <path fill="url(#wax)" d="M70,6 C82,5 91,12 101,15 C111,18 121,23 125,33 C129,43 135,52 134,63 C133,74 136,85 130,95 C124,105 120,115 110,121 C100,127 91,134 79,134 C68,134 57,135 47,129 C37,123 26,120 20,110 C14,100 7,90 8,79 C9,68 4,57 10,47 C16,37 21,26 31,20 C41,14 58,7 70,6 Z" />
+          <circle cx="70" cy="70" r="50" fill="none" stroke="#d8efe8" stroke-width="1.6" stroke-dasharray="3 3" opacity="0.9" />
+          <circle cx="70" cy="70" r="43" fill="none" stroke="#d8efe8" stroke-width="1" opacity="0.65" />
+          <g transform="rotate(-12 70 70)">
+            <text x="70" y="65" text-anchor="middle" fill="#ffffff" font-size="16" font-weight="800" letter-spacing="2">HARDENED</text>
+            <text x="70" y="83" text-anchor="middle" fill="#cde8df" font-size="9.5" font-weight="600" letter-spacing="1.4">FORGE VERIFIED</text>
+          </g>
+        </svg>
+      </div>
+    </header>
+
+    <section>
+      <h2><span class="pill locked">Locked</span> 最终锁定决策</h2>
+      <ul>
+        <li><strong>入口与格式</strong>：支持多选文件、本地文件夹（Chromium 优先 <code>showDirectoryPicker</code> 保留空目录，降级 <code>webkitdirectory</code>）、拖拽文件夹/多文件、以及 <code>.zip</code> 压缩包（前端轻量解压、兼容 Windows GBK 中文名、校验路径穿越；嵌套 <code>.zip</code> 直接跳过）。</li>
+        <li><strong>保护阈值与过滤</strong>：单次最多 <strong>200 个文件</strong>、ZIP 上限 <strong>100 MB</strong>；单文件沿用 <code>.md</code> ≤ 4MB、<code>.txt/.docx/.pdf</code> ≤ 2MB；自动过滤 <code>__MACOSX/</code>、<code>.DS_Store</code>、<code>Thumbs.db</code>、<code>~$*</code> 及隐藏系统文件。</li>
+        <li><strong>目录结构与空子目录</strong>：默认连同顶层文件夹一并挂载在当前目录下，保留并创建所有空子目录；预览界面明确展示导入后的完整目标目录树（标注新建 / 空目录 / 复用已有）。</li>
+        <li><strong>全库严格去重与预检</strong>：维持现有全库 SHA-256 唯一不变量，<strong>零数据库迁移、零新表</strong>；后端仅新增 1 个受 ACL 保护的只读预检接口 <code>POST /v1/documents/preflight</code>（上限 200 条，严格按 <code>workspace + visibility + owner</code> 隔离）。与全库重复的文档逐条列出并标明已有目录，不可强制重复上传；同批次内部重复文件保留首份、跳过后续重复项。</li>
+        <li><strong>同目录同名不同内容</strong>：预览中单独标出，默认跳过防误覆盖，允许逐条勾选「覆盖替换」（底层复用 <code>PUT /v1/documents/{id}</code>；无修改权限或同目录已有多份同名则不可替换）。</li>
+        <li><strong>全局浮窗 + IndexedDB 批次续传（模式 3 + 模式 2）</strong>：上传执行器挂在管理端全局层，确认后收起为右下角进度浮窗（受控并发 2–3 路），站内切页不中断，支持停止剩余与失败项重试；未完成队列（待建目录 + 剩余文件二进制）暂存 IndexedDB，每成功一份即清除，断网/刷新可一键续传。退出登录或放弃时立即清空，24 小时自动过期，配额不足/无痕模式自动降级为纯内存执行。</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2><span class="pill rejected">Rejected</span> 已否决选项及理由</h2>
+      <ul>
+        <li><strong>本轮接入云存储</strong>：出于成本考虑暂不接入对象存储。</li>
+        <li><strong>跨目录允许物理重复上传</strong>：会带来存储与 Embedding 双倍开销、全局检索 Top-K 挤占与重复引用，以及后续文档改版时的新旧双版本幽灵副本风险。</li>
+        <li><strong><code>.rar</code> / <code>.7z</code> 压缩包支持</strong>：依赖过重、复杂度高，仅保留 <code>.zip</code>。</li>
+        <li><strong>字节分片续传（tus）与服务端后台 Job</strong>：单文件 ≤ 4MB、总批次 ≤ 100MB，字节分片与重型后台任务队列属过度设计。</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2><span class="pill weak">Weak Points</span> 经审视后保留的已知边界</h2>
+      <ul>
+        <li>IndexedDB 续传仅限本机同一浏览器；换设备或无痕模式无法跨端恢复，需重新拖入文件并依靠全库去重跳过已完成项。</li>
+        <li>非 Chromium 浏览器通过按钮选择文件夹时受 <code>&lt;input webkitdirectory&gt;</code> 限制无法读取纯空子目录（拖拽文件夹与 ZIP 压缩包在全浏览器均可保留空子目录）。</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>参与压力测试的角色与视角</h2>
+      <div class="card-grid">
+        <div class="persona-card">
+          <div class="persona-head">🏗️ Winston</div>
+          <div class="persona-role">System Architect · Installed Agent</div>
+          <p class="persona-note">指出跨目录物理双副本会引发 Embedding 双倍消耗与 RAG Top-K 挤占，推动收紧为全库严格去重并免除数据库迁移。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">👩🏻‍💼 林岚</div>
+          <div class="persona-role">一线知识库运维负责人 · Outside Voice</div>
+          <p class="persona-note">从制度改版场景揭示「影子副本」导致机器人混用旧版条款的运维隐患。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🌶️ Boundary</div>
+          <div class="persona-role">Edge-Case Hunter · Custom Persona</div>
+          <p class="persona-note">核查现有表无同目录文件名唯一约束，暴露重复上传更新目录时「同名新旧并存」边界。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🧑🏻‍💻 陈明</div>
+          <div class="persona-role">运营主管 · Outside Voice</div>
+          <p class="persona-note">提出增量更新文件夹时的真实预期：未改跳过、新增补齐、改动支持按需替换。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🎨 Sally</div>
+          <div class="persona-role">UX Designer · Installed Agent</div>
+          <p class="persona-note">指出长耗时批次导入下模态弹窗被误关或切页中断的体验风险。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🌐 周凯</div>
+          <div class="persona-role">远程管理员 · Outside Voice</div>
+          <p class="persona-note">在「不干等弹窗」与「不引入重型后台队列」之间拉紧了工程性价比约束。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🎯 Yui</div>
+          <div class="persona-role">The Craftsman · Custom Persona</div>
+          <p class="persona-note">拆清「字节分片续传」与「文件级批次续传」，砍掉对 4MB 小文件无意义的 tus 方案。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">👨🏻‍💻 林哲</div>
+          <div class="persona-role">网盘前端架构师 · Outside Voice</div>
+          <p class="persona-note">提出百 MB 级 Web 导入的甜点组合：全局右下角浮窗 + IndexedDB 持久化队列。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">🔒 Vex</div>
+          <div class="persona-role">Security Engineer · Custom Persona</div>
+          <p class="persona-note">补齐 IndexedDB 登出清空 / 24h 过期 / 配额降级，以及预检接口的严格 ACL 隔离。</p>
+        </div>
+        <div class="persona-card">
+          <div class="persona-head">💻 Amelia</div>
+          <div class="persona-role">Builder · Installed Agent</div>
+          <p class="persona-note">收口批次内部去重与嵌套 ZIP 跳过规则，使后端收敛为仅新增 1 个只读预检接口。</p>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>记录文件：<code>_bmad-output/forge-kb-batch-upload/forge-kb-batch-upload.md</code></span>
+      <span>Outcome: HARDENED · 2026-12-03</span>
+    </footer>
+  </main>
+</body>
+</html>

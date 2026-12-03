@@ -1,16 +1,29 @@
 import { api, button, element as el } from './ui.js';
 import { robots } from './robots.js';
 import { directory } from './directory.js';
+import { knowledge } from './knowledge.js';
 import { model } from './model.js';
 import { traces } from './traces.js';
 
 const $ = selector => document.querySelector(selector);
-const pages = { robots: '机器人', directory: '回复名单', model: '模型设置', traces: '请求追踪' };
+const pages = { robots: '机器人', directory: '回复名单', knowledge: '知识库', model: '模型设置', traces: '请求追踪' };
 let selectedId, generation = 0, timer;
 const filter = { kind: 'friends', term: '' };
+function setNavOpen(open, { restoreFocus = false } = {}) {
+  const shell = $('#shell');
+  const toggle = $('#nav-toggle');
+  const backdrop = $('#nav-backdrop');
+  if (!shell || !toggle || !backdrop) return;
+  shell.classList.toggle('nav-open', open);
+  toggle.setAttribute('aria-expanded', String(open));
+  backdrop.hidden = !open;
+  if (open) $('#masthead-drawer nav a[aria-current]')?.focus();
+  else if (restoreFocus) toggle.focus();
+}
 function login(message = '') {
   generation++;
   clearTimeout(timer);
+  setNavOpen(false);
   $('#shell').hidden = true;
   $('#login').hidden = false;
   $('#login-error').textContent = message;
@@ -40,7 +53,7 @@ async function load({ keepRobotList = false } = {}) {
     view.textContent = '正在加载…';
   }
   try {
-    const bots = page === 'traces' ? [] : await api('bots');
+    const bots = page === 'traces' || page === 'knowledge' ? [] : await api('bots');
     if (!fresh()) return;
     $('#login').hidden = true;
     $('#shell').hidden = false;
@@ -86,6 +99,7 @@ async function load({ keepRobotList = false } = {}) {
       if (rows && scrollTop !== undefined) rows.scrollTop = scrollTop;
     }
     else if (page === 'directory') await directory(ui, filter);
+    else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
     else if (page === 'model') await model(ui);
     else await traces(ui, new URLSearchParams(query));
     return fresh();
@@ -109,5 +123,16 @@ $('#credentials').onsubmit = async event => {
 };
 $('#logout').onclick = async () => { try { await api('logout', {}); login(); } catch (error) { fail(error); } };
 $('#refresh').onclick = load;
-window.onhashchange = load;
+$('#nav-toggle')?.addEventListener('click', () => setNavOpen(!$('#shell').classList.contains('nav-open')));
+$('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
+$('#nav-backdrop')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
+for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
+  link.addEventListener('click', () => setNavOpen(false));
+}
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && $('#shell')?.classList.contains('nav-open')) {
+    setNavOpen(false, { restoreFocus: true });
+  }
+});
+window.onhashchange = () => { setNavOpen(false); load(); };
 load();

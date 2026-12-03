@@ -30,18 +30,32 @@
   </div>
 </section>
 <div id="shell" hidden>
-  <aside class="masthead">
+  <header class="mobile-topbar">
+    <button class="quiet nav-toggle" id="nav-toggle" type="button" aria-label="打开导航菜单" aria-controls="masthead-drawer" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true" width="20" height="20"><path fill="currentColor" d="M3 5.25A.75.75 0 0 1 3.75 4.5h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 5.25Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 10Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75a.75.75 0 0 1-.75-.75Z"/></svg>
+    </button>
+    <div class="brand">
+      <b class="mark" aria-hidden="true">∿</b>
+      <span>回声</span>
+    </div>
+  </header>
+  <div class="nav-backdrop" id="nav-backdrop" hidden></div>
+  <aside class="masthead" id="masthead-drawer">
     <div class="masthead-inner">
-      <div class="brand">
-        <b class="mark" aria-hidden="true">∿</b>
-        <div class="brand-copy">
-          <span>回声</span>
-          <small>机器人管理台</small>
+      <div class="masthead-head">
+        <div class="brand">
+          <b class="mark" aria-hidden="true">∿</b>
+          <div class="brand-copy">
+            <span>回声</span>
+            <small>机器人管理台</small>
+          </div>
         </div>
+        <button class="quiet nav-close" id="nav-close" type="button" aria-label="关闭导航菜单">✕</button>
       </div>
       <nav aria-label="主导航">
         <a href="#robots">机器人</a>
         <a href="#directory">回复名单</a>
+        <a href="#knowledge">知识库</a>
         <a href="#model">模型设置</a>
         <a href="#traces">请求追踪</a>
       </nav>

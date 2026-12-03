@@ -2058,3 +2058,63 @@ retried
 ℹ pass 21
 ℹ fail 0
 ```
+
+
+## 2026-12-03 · 同步更新模型池文档与调用时序图
+- 时间：2026-12-03 17:11 +08:00。分支：main。基线：c8eb67d。
+- 目标：在项目文档中补充模型池故障切换 Mermaid 时序图，并同步修正旧单模型、Nbility 硬编码及保存强测说明。
+- 关键决策：将时序图与模型池机制写入 `docs/local-console.md` 的「模型与本地数据」章节，同步更新 `README.md` 摘要、`Responses API`/`Chat Completions` 双向本地工具说明、测试与保存解耦规则以及追踪脱敏字段说明。
+- 结果：文档与 `c8eb67d` 实现保持一致。
+- 改动文件：`README.md`、`docs/local-console.md`、`handoff.md`。
+- 影响：纯文档更新，不改动运行时代码。
+- 遗留：待用户确认是否提交并推送本轮文档更新。
+- 证据：`python scripts/check_agents.py` 通过（退出码 0），其余为静态文档校对。
+
+## 2026-12-03 · 管理台知识库文件与文件夹管理功能
+- 时间：2026-12-03 17:22 +08:00。分支：`feat/admin-knowledge-management`。基线：`c8eb67d`。
+- 目标：在管理台新增「知识库」页面，支持按多级文件夹管理知识文档，补齐文件夹重命名与级联删除（二次确认并列出同步删除的文件清单），上传默认可直接被机器人检索（`visibility=workspace`），暂不扩展新元数据表结构。
+- 关键决策：
+  - Python 知识库后端新增 `GET /v1/folders`、`PATCH /v1/folders/{id}`、`GET /v1/folders/{id}/delete-preview`、`DELETE /v1/folders/{id}`，级联删除在单事务中复用 `remove_document` 清理原文、全文/向量索引并入队追踪清理，并阻止删除含他人归属文档的目录。
+  - Node 管理台后端新增受 `robot_admin` Cookie 与同源校验保护的 `/api/knowledge/*` 白名单代理，内部复用 `knowledgeRuntime` 令牌以 `robot-chat / robot-admin / writer` 调用 Python，免手工配置 `MYPROJECT_KB_SERVICE_TOKEN` 且保留原 `/v1/*` 接口。
+  - 前端新增 `#knowledge` 主导航与双栏工作区（目录面包屑、筛选、文件夹操作、文档列表、右侧元数据详情与分页分片预览），删除文件夹前弹窗展示会被同步删除的子目录与文件清单。
+- 改动文件：`backend/knowledge/src/myproject_kb/{http_contract.py,folders.py,library_routes.py}`、`backend/knowledge/tests/test_folders.py`、`backend/{knowledge-runtime.mjs,console-api.mjs}`、`backend/tests/knowledge-admin.test.mjs`、`frontend/{index.html,src/app.js,src/app.css,src/knowledge-api.js,src/knowledge-dialogs.js,src/knowledge.js,src/knowledge.css,tests/knowledge.test.mjs}`、`handoff.md`。
+- 证据：
+  - `npm --prefix frontend run build && npm --prefix frontend test`：24 pass / 0 fail（退出码 0）。
+  - `node --test backend/tests/http-access-log.test.mjs backend/tests/knowledge-admin.test.mjs`：3 pass / 0 fail（退出码 0）；`backend/tests/console.test.mjs` 与 `console-settings.test.mjs` 全部通过。
+  - `backend\knowledge\.venv\Scripts\python.exe -m py_compile ...`：退出码 0。
+  - 浏览器目视审阅截图：`tmp/kb-ui/desktop-root.png`、`tmp/kb-ui/desktop-delete-folder-modal.png`、`tmp/kb-ui/desktop-empty-folder.png`、`tmp/kb-ui/mobile-root.png`；4 项检查通过（中文标签/按钮零非预期折行挤压、无生硬边框或死板定高内滚框、控件尺寸与圆角协调、表面层次清晰），审阅中发现 `#context-actions` 按钮间距与行内删除按钮红色优先级并已修复重建。
+- 未验证与残余风险：当前沙箱环境 Python `_ctypes` DLL 加载失败，无法在此沙箱内运行 `pytest backend/knowledge/tests/test_folders.py`（已在宿主机外围通过 `py_compile` 校验语法）；需在宿主机终端补跑 `uv run --project backend/knowledge --locked --extra dev pytest tests/test_folders.py`。
+
+## 2026-12-03 · 窄屏左侧菜单改为 Ant Design 抽屉模式
+- 时间：2026-12-03 17:46 +08:00。分支：`feat/admin-knowledge-management`。基线：`c8eb67d`。
+- 目标：修复窄屏下原 4 列网格菜单在新增第 5 项后折行到底部的问题，仿照 Ant Design `Layout.Sider` + 移动端 `Drawer` 模式重构窄屏导航。
+- 关键决策：桌面端保留固定左侧菜单栏；`≤ 48rem` 窄屏改为单行吸顶顶栏（汉堡菜单按钮 + 品牌标识），点击从左侧滑出带毛玻璃遮罩的垂直菜单抽屉（支持点击遮罩、关闭按钮、导航项与 `Esc` 关闭，并管理焦点回退）。
+- 改动文件：`frontend/index.html`、`frontend/src/app.js`、`frontend/src/app.css`、`handoff.md`。
+- 证据：`npm --prefix frontend run build && npm --prefix frontend test`（24 pass / 0 fail，退出码 0）；浏览器目视审阅截图 `tmp/kb-ui/mobile-topbar.png`、`tmp/kb-ui/mobile-drawer-open.png`、`tmp/kb-ui/desktop-polished.png`，4 项视觉检查全部通过且无控制台错误。
+
+
+## 2026-12-03 · 多视角代码评审（Thorough）15 项缺陷与测试缺口修复
+- 时间：2026-12-03 18:15 +08:00。分支：main。基线：c8eb67d。
+- 目标：落实 `bmad-code-review`（`blind-hunter` + `edge-case-hunter` + `verification-gap` + `intent-alignment`）检出的 15 项修复（6 高危、8 中危、1 低危）。
+- 关键决策：SSE 仅在可见文本/工具/拒绝/完成时锁死（角色空帧不再误锁）；非流式默认使用 45s 超时（同时尊重显式候选覆盖）；修复单行围栏 `fenceWrap` 与 Responses `status:'failed'` 识别；401/403/429/5xx 与非 SSE 200 立即 `cancel()` 响应体防连接泄漏；`supplementSearch` 在 `select` 前过滤 `responses+webSearch` 候选；已锁定候选故障也记入冷却，修复 `ModelBudgetExceeded` 与网络 `TypeError` 分类、`runPlainCompletion` 嵌套扣减、`console-store` 严格校验、前端陈旧测试与下拉层叠上下文、追踪 `attempts` 白名单与中文状态，并补齐全部 11 项测试缺口。
+- 结果：15 项修复全部勾选并验证通过，工作区未触碰并行的知识库改动。
+- 改动文件：`backend/{model-adapter,model-pool,reply,web-answer,console-store,trace-query}.mjs`、`backend/tests/{model-pool,model-pool-edge}.test.mjs`、`frontend/src/{model.js,model.css,traces.js}`、`frontend/tests/console.test.mjs`、`_bmad-output/plan-model-pool-failover.md`、`handoff.md`。
+- 影响：显著提升模型池流式切换可靠性、非流式超时稳定性、连接资源释放与边界测试覆盖。
+- 遗留：改动尚未提交推送；沙箱中 `knowledge-chat.test.mjs`（Python `_ctypes`）与 `pytest tests/test_backend.py`（`0xC0000142`）仍待宿主终端补跑。
+- 证据：后端 19 份 JS 测试 129 pass / 0 fail + `compare-memory.mjs` + `pytest tests/test_console_slots.py` exit 0；前端 `npm run build` + `console/chat` 测试 21 pass / 0 fail exit 0；静态行数/行宽检查 `BAD: []`。末尾输出：
+```text
+✔ 机器人列表直接展示全部 QQ 与微信实例且无平台切换器，选中账号在详情中提供操作 (19.7605ms)
+✔ 离开实例后，旧轮询的响应不会刷新当前视图 (11.1018ms)
+✔ 联系人按备注、昵称与号码搜索，失败时恢复已保存的开关 (25.4118ms)
+✔ friends 清理记忆绑定所选行，取消不提交，失败可重试，成功保留开关 (36.2651ms)
+✔ groups 清理记忆绑定所选行，取消不提交，失败可重试，成功保留开关 (31.0459ms)
+✔ 聊天记录按会话加载，迟到响应不串窗，失败可重试并区分空记录与无权 (75.7053ms)
+✔ 模型加载仅显示密钥状态，单候选测试失败时保留输入并允许重试 (24.9935ms)
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿与模型池 (30.0813ms)
+✔ 模型池支持添加、排序、协议切换联动、删除与 401 登录失效处理 (63.9563ms)
+✔ 模型表单关闭原生校验、TTFT 步长为 1，且单候选测试就地更新不销毁其他卡片编辑状态 (28.1177ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (38.1619ms)
+ℹ tests 21
+ℹ pass 21
+ℹ fail 0
+```
