@@ -22,7 +22,118 @@
 }
 
 .account-list .section-label h2 { font-size: 1rem; }
-.account-list .section-label .select-box { width: auto; min-width: 6.25rem; }
+
+.add-instance-dialog { padding: 0; }
+.add-instance-form { padding: 1.5rem; }
+.add-instance-dialog .add-instance-desc { margin-block-end: var(--space-md); }
+
+.platform-choices {
+  display: grid;
+  gap: var(--space-sm);
+  border: 0;
+  margin: 0 0 var(--space-sm);
+  padding: 0;
+}
+
+.platform-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  min-height: 3.5rem;
+  padding: .75rem 1rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.platform-choice:has(input:not(:disabled)):hover {
+  background: var(--hover-bg);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--control-border));
+}
+
+.platform-choice:has(input:checked) {
+  background: var(--selected-bg);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.platform-choice:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.platform-choice:has(input:disabled) {
+  background: var(--bg-subtle);
+  opacity: .62;
+  cursor: not-allowed;
+}
+
+.platform-choice input[type=radio] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--control-border);
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.platform-choice input[type=radio]::after {
+  content: "";
+  inline-size: .5rem;
+  block-size: .5rem;
+  border-radius: 50%;
+  background: var(--on-accent);
+  transform: scale(0);
+  transition: transform 150ms ease;
+}
+
+.platform-choice input[type=radio]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.platform-choice input[type=radio]:checked::after { transform: scale(1); }
+.platform-choice input[type=radio]:focus { outline: none; box-shadow: none; }
+.platform-choice input[type=radio]:checked:focus { border-color: var(--accent); }
+
+.platform-choice-copy {
+  display: grid;
+  gap: .125rem;
+  min-width: 0;
+}
+
+.platform-choice-copy strong {
+  font-size: .95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.platform-choice-copy small {
+  font-size: .8125rem;
+  color: var(--text-secondary);
+}
+
+.add-instance-dialog [role=alert]:not(:empty) {
+  margin-block-start: var(--space-xs);
+  margin-block-end: 0;
+}
+
+@media (forced-colors: active) {
+  .platform-choice:has(input:checked) {
+    outline: 2px solid SelectedItem;
+    outline-offset: -2px;
+  }
+}
 
 .account-rows {
   min-width: 0;
@@ -386,9 +497,6 @@
 }
 
 @media (max-width: 42rem) {
-  .account-list .section-label .actions { width: 100%; justify-content: space-between; }
-  .account-list .section-label .select-box { flex: 0 0 auto; }
-  .account-list .section-label .primary { flex: 1 1 auto; }
   .account-table th, .account-table td { padding-inline: .5rem; }
   .robot-detail .scan { justify-content: center; text-align: start; }
   .robot-detail .scan > div:not(.qr) { flex-basis: 100%; }

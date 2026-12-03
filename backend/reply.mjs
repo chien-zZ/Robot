@@ -1,3 +1,4 @@
+import { upstreamStream } from './web-stream.mjs';
 import { clearTraceScope, modelPost, record, traced, traceScope, TraceCleanupUnavailable } from './agent-trace.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationId, conversationMemory, speakerPrefix, userText } from './conversation.mjs';
@@ -82,7 +83,7 @@ function commitReminder(session) {
 
 async function auditReply(review, options, signal) {
   const started = performance.now();
-  const approved = await review({ ...options, currentDate: currentDate.format(new Date()), outputFormat: 'plain',
+  const approved = await review({ ...options, currentDate: currentDate.format(new Date()), outputFormat: options.turn ? 'markdown' : 'plain',
     supplement: query => options.complete(query, undefined, 'search_supplement', { supplement: true }) });
   signal.throwIfAborted();
   record('reply.review', approved?.text ? 'approved' : 'blocked', { ms: Math.round(performance.now() - started) });
@@ -123,15 +124,43 @@ async function preparePreference(event, window, memory, complete, authorized) {
   return { action };
 }
 
+function answerOptions(model, review, web, raw, event, session, signal, budget) {
+  const evidence = { sources: [] };
+  const options = { webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
+    turn: web, outputFormat: web ? 'markdown' : 'plain', signal, takeModelCall: budget.generation,
+    onSearch: model && review ? items => {
+      evidence.excerpts = items;
+      web?.step?.(`已检索到 ${items.length} 条资料`);
+    } : undefined,
+    onSources: (sources, sourceLabel) => Object.assign(evidence, { sources, sourceLabel }),
+  };
+  return { options, evidence };
+}
+
 function replyHandler({ claim, release, memory, reminders, slot }, config, answer, review) {
   async function finish(send, reply, window, context, turn) {
     // An interrupted send may already have reached the recipient. Keep the claim.
     if (await deliver(send, reply) === false) return;
     if (context) reminders.saveContext.run(window, slot, JSON.stringify(context));
-    if (turn) memory.remember(window, turn.question, reply, turn.sender, turn.selected);
+    if (turn) {
+      const row = memory.remember(window, turn.question, reply, turn.sender, turn.selected);
+      if (turn.web) turn.web.memory.row = row;
+    }
+  }
+
+  function rejected(reason, web, send, authorized, session, pendingReminder, previous, window) {
+    if (web && reason === 'service') throw Error('审核服务暂时不可用');
+    if (web && reason === 'policy') web.block();
+    if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
+    if (previous && reason === 'service') reminders.restoreContext.run(window, slot, previous.context);
+    if (web) return deliver(send, '更正：' + (replyFallback[reason] ?? replyFallback.facts));
+    return deliverFallback(send, authorized, reason);
   }
 
   async function respond(event, send, window, key, authorized, signal, budget) {
+    const web = event.platform === 'web' && event.turn;
+    if (web) signal.throwIfAborted();
+    if (web?.previous?.row) memory.revise(window, web.previous.row);
     const current = typeof config === 'function' ? await config(event) : config;
     if (!admitReply(current, event, claim, key)) return;
     const model = ['model', 'knowledge'].includes(current.reply?.mode);
@@ -157,15 +186,10 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
         ({ action, pendingPreference, selected = [] } = preference);
       }
       const history = model && !action ? memory.history(window, question, event.sender, selected) : [];
-      let sources = [];
-      let sourceLabel;
-      let excerpts;
-      const options = { webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
-        outputFormat: 'plain', signal, takeModelCall: budget.generation,
-        onSearch: model && review ? items => { excerpts = items; } : undefined,
-        onSources: (links, label) => { sources = links; sourceLabel = label; } };
+      const { options, evidence } = answerOptions(model, review, web, raw, event, session, signal, budget);
       try { reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, options); }
       catch (error) {
+        if (web) throw error;
         if (error instanceof KnowledgeUnavailable) return deliver(send, error.message);
         if (model && review) return deliverFallback(send, authorized, 'service', signal.aborted);
         throw error;
@@ -173,15 +197,14 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       let pendingReminder = session?.pending;
       if (followUp?.proposal) reminderContext = { proposal: followUp.proposal };
       if (model && review) {
-        const approved = await auditReply(review, { question, history, draft: reply, rules: replyRules(current.reply),
-          preference: action?.op, sources, sourceLabel, excerpts, complete }, signal);
+        const approved = await auditReply(review, { turn: web, question, history, draft: reply, rules: replyRules(current.reply),
+          preference: action?.op, ...evidence, complete }, signal);
         if (!approved?.text) {
-          if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
-          if (previous && approved?.fallback === 'service') reminders.restoreContext.run(window, slot, previous.context);
-          return deliverFallback(send, authorized, approved?.fallback ?? 'service');
+          return rejected(approved?.fallback ?? 'service', web, send, authorized, session, pendingReminder, previous, window);
         }
         reply = knowledge && approved.rewritten ? '这次回答未通过审核，请换个方式提问。' : approved.text;
         if (approved.rewritten) {
+          if (web) reply = '更正：' + reply;
           reminderContext = undefined;
           if (followUp?.proposal) reply = '本次改期确认未通过审核，请重新说明要改的提醒和时间。';
           pendingPreference = undefined;
@@ -192,7 +215,7 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
           pendingReminder = false;
         }
       }
-      if (model && (!action || reply !== action.reply)) reply = plainReply(reply);
+      if (!web && model && (!action || reply !== action.reply)) reply = plainReply(reply);
       if (pendingPreference || pendingReminder) {
         const committed = await commitActions(authorized, pendingPreference, pendingReminder ? session : undefined, signal);
         if (committed.blocked) return;
@@ -205,12 +228,12 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
         if (!authorized || await authorized()) return deliver(send, '本次偏好未遗忘，诊断正文清理失败，请稍后重试。');
         return;
       }
-      if (model && review && (signal.aborted || error.name === 'TimeoutError')) return deliverFallback(send, authorized, 'service', signal.aborted);
+      if (!web && model && review && (signal.aborted || error.name === 'TimeoutError')) return deliverFallback(send, authorized, 'service', signal.aborted);
       release.run(key);
       if (previous) reminders.restoreContext.run(window, slot, previous.context);
       throw error;
     }
-    const turn = model && !action ? { question, sender: event.sender, selected } : undefined;
+    const turn = model && !action ? { question, sender: event.sender, selected, web } : undefined;
     await finish(send, reply, window, reminderContext, turn);
   }
 
@@ -218,7 +241,8 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     if (!event || !event.account || !event.sender || !event.chat || !event.id || event.sender === event.account) return;
     const id = conversationId(event);
     const window = JSON.stringify(id);
-    const signal = AbortSignal.timeout(modelTimeout);
+    const timeout = AbortSignal.timeout(modelTimeout);
+    const signal = event.platform === 'web' && event.turn ? AbortSignal.any([timeout, event.turn.signal]) : timeout;
     return traced(event.platform, slot, traceScope(window), () =>
       memory.inOrder(window, () => respond(event, send, window, JSON.stringify([...id, event.id]), authorized, signal, modelBudget())));
   };
@@ -248,11 +272,15 @@ export function responder(config, settings = process.env, timeoutMs = modelTimeo
     const post = async (path, data, purpose = options.purpose ?? 'answer') => {
       signal.throwIfAborted();
       takeModelCall(purpose);
-      return modelPost(path, data, purpose, () => fetch(base + path, {
-        method: 'POST', redirect: 'error', signal,
-        headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY && { Authorization: 'Bearer ' + LLM_API_KEY }) },
-        body: JSON.stringify(data),
-      }), LLM_API_KEY);
+      const stream = options.turn && ['knowledge_answer', 'answer', 'rewrite'].includes(purpose);
+      return modelPost(path, data, purpose, async () => {
+        const response = await fetch(base + path, {
+          method: 'POST', redirect: 'error', signal,
+          headers: { 'Content-Type': 'application/json', ...(LLM_API_KEY && { Authorization: 'Bearer ' + LLM_API_KEY }) },
+          body: JSON.stringify(stream ? { ...data, stream: true } : data),
+        });
+        return stream ? upstreamStream(response, path, options.turn) : response;
+      }, LLM_API_KEY);
     };
     if (options.supplement) {
       return new URL(base).origin === 'https://api.nbility.ai' ? supplementSearch(post, LLM_MODEL, text, signal) : [];
@@ -269,7 +297,7 @@ export function responder(config, settings = process.env, timeoutMs = modelTimeo
     };
     const question = !instructions && options.includeKnowledge && knowledgeQuestion(config.reply.mode, options.knowledgeMessage ?? text);
     if (typeof question === 'string') {
-      return answerFromKnowledge({ question, history, rules, settings, signal,
+      return answerFromKnowledge({ question, history, rules, settings, signal, turn: options.turn,
         complete: (system, content) => complete(system, [{ role: 'user', content }], 'knowledge_answer') });
     }
     if (options.webSearch) {

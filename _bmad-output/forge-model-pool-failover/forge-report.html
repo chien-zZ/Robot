@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Forge Report — 模型池自动故障切换与响应格式统一</title>
+  <style>
+    :root {
+      --bg: #f6f3ec;
+      --paper: #fffdf9;
+      --ink: #1e1c1a;
+      --muted: #625c54;
+      --border: #e5dfd3;
+      --accent: #9f2d20;
+      --accent-soft: #f9ecea;
+      --ok: #1f6b47;
+      --ok-soft: #eaf5ef;
+      --warn: #945d14;
+      --warn-soft: #fdf4e4;
+      --reject: #7d3232;
+      --reject-soft: #faefef;
+      --shadow: 0 12px 32px rgba(30, 28, 26, 0.06);
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 40px 20px 72px;
+      background:
+        radial-gradient(circle at 12% 8%, rgba(159, 45, 32, 0.05), transparent 36%),
+        radial-gradient(circle at 88% 12%, rgba(31, 107, 71, 0.05), transparent 32%),
+        var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+
+    .page {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+
+    .hero {
+      position: relative;
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px 36px 32px;
+      box-shadow: var(--shadow);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 28px;
+      align-items: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 5px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 640px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .meta-row span strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .seal-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .seal-caption {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .section {
+      margin-top: 26px;
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 28px 32px;
+      box-shadow: var(--shadow);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 19px;
+      letter-spacing: -0.01em;
+    }
+
+    .badge {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
+    .badge-reject { background: var(--reject-soft); color: var(--reject); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+    .badge-neutral { background: #efebe2; color: #544e46; }
+
+    .decision-list {
+      display: grid;
+      gap: 14px;
+    }
+
+    .decision-card {
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--ok);
+      border-radius: 10px;
+      padding: 15px 18px;
+      background: #fcfbf8;
+    }
+
+    .decision-title {
+      font-weight: 700;
+      font-size: 15px;
+      margin: 0 0 6px;
+      color: var(--ink);
+    }
+
+    .decision-body {
+      margin: 0;
+      font-size: 14px;
+      color: #3a3631;
+    }
+
+    .decision-body ul {
+      margin: 6px 0 0;
+      padding-left: 20px;
+    }
+
+    .decision-body li {
+      margin-bottom: 4px;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .reject-card {
+      border: 1px solid #edd9d9;
+      border-left: 4px solid var(--reject);
+      border-radius: 10px;
+      padding: 13px 16px;
+      background: var(--reject-soft);
+    }
+
+    .reject-card strong {
+      display: block;
+      font-size: 14px;
+      color: var(--reject);
+      margin-bottom: 4px;
+    }
+
+    .reject-card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: #4f2c2c;
+    }
+
+    .weak-list {
+      display: grid;
+      gap: 12px;
+    }
+
+    .weak-card {
+      border: 1px solid #f0dfc0;
+      border-left: 4px solid var(--warn);
+      border-radius: 10px;
+      padding: 14px 16px;
+      background: var(--warn-soft);
+      font-size: 14px;
+      color: #54380f;
+    }
+
+    .persona-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .persona-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+      background: #fcfbf8;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+
+    .persona-icon {
+      font-size: 22px;
+      line-height: 1;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .persona-meta {
+      min-width: 0;
+    }
+
+    .persona-name {
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 3px;
+    }
+
+    .persona-tag {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: #ede8dd;
+      color: #554f46;
+    }
+
+    .persona-voice {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      background: #efeae0;
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #362f28;
+    }
+
+    footer {
+      margin-top: 24px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 760px) {
+      .hero {
+        grid-template-columns: 1fr;
+        text-align: left;
+        padding: 26px 22px;
+      }
+      .seal-wrap {
+        align-items: flex-start;
+      }
+      .section {
+        padding: 22px 20px;
+      }
+      .grid-2,
+      .persona-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <div>
+        <div class="eyebrow">BMad Forge Idea · 压测定稿报告</div>
+        <h1>模型池自动故障切换与响应格式统一</h1>
+        <p class="subtitle">
+          当上游模型连通失败（无响应、超时、限流、鉴权失效或服务端异常）时，自动按优先级切到候选模型池中的下一个可用模型；同时通过统一响应与 <code>tool_calls</code> 适配层抹平多模型格式差异，保持个人项目极简、零额外探活消耗。
+        </p>
+        <div class="meta-row">
+          <span><strong>目标项目：</strong><code>d:\Robot</code></span>
+          <span><strong>结论状态：</strong>HARDENED（已定稿）</span>
+          <span><strong>压测轮次：</strong>7 轮</span>
+          <span><strong>日期：</strong>2026-12-03</span>
+        </div>
+      </div>
+
+      <div class="seal-wrap" aria-label="Outcome stamp: HARDENED">
+        <svg width="138" height="138" viewBox="0 0 140 140" role="img" aria-labelledby="seal-title">
+          <title id="seal-title">HARDENED Wax Seal</title>
+          <defs>
+            <radialGradient id="waxGrad" cx="35%" cy="30%" r="70%">
+              <stop offset="0%" stop-color="#c94637" />
+              <stop offset="58%" stop-color="#9f2d20" />
+              <stop offset="100%" stop-color="#6c1a11" />
+            </radialGradient>
+            <filter id="waxShadow" x="-12%" y="-12%" width="124%" height="124%">
+              <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#3a120d" flood-opacity="0.28" />
+            </filter>
+          </defs>
+          <path
+            filter="url(#waxShadow)"
+            fill="url(#waxGrad)"
+            d="M70,7 C78,7 84,11 91,10 C99,9 106,15 111,22 C117,28 125,33 127,42 C130,50 134,58 132,67 C131,75 133,84 128,92 C124,100 121,108 113,113 C106,119 100,126 91,128 C82,130 75,134 66,132 C58,130 49,131 41,126 C34,121 26,118 21,110 C16,103 10,96 9,87 C8,78 5,70 8,61 C10,53 11,44 16,37 C21,30 25,22 33,18 C41,13 48,8 57,8 C62,8 66,7 70,7 Z"
+          />
+          <circle cx="70" cy="70" r="50" fill="none" stroke="#f5d5c8" stroke-opacity="0.65" stroke-width="1.8" stroke-dasharray="4 3" />
+          <circle cx="70" cy="70" r="43" fill="none" stroke="#f5d5c8" stroke-opacity="0.85" stroke-width="1.4" />
+          <g transform="rotate(-11 70 70)">
+            <rect x="20" y="54" width="100" height="32" rx="6" fill="#7c1d13" fill-opacity="0.88" stroke="#f8dfd4" stroke-width="1.6" />
+            <text x="70" y="75" text-anchor="middle" fill="#fff5ef" font-size="16" font-weight="800" letter-spacing="2.2">HARDENED</text>
+          </g>
+          <text x="70" y="42" text-anchor="middle" fill="#f7ddd1" font-size="8.5" font-weight="700" letter-spacing="1.6">BMAD FORGE</text>
+          <text x="70" y="106" text-anchor="middle" fill="#f7ddd1" font-size="8.5" font-weight="700" letter-spacing="1.2">2026·12·03</text>
+        </svg>
+        <div class="seal-caption">Verified Decision Record</div>
+      </div>
+    </header>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>锁定决策（Locked）</h2>
+        <span class="badge badge-ok">6 项已锁定</span>
+      </div>
+      <div class="decision-list">
+        <article class="decision-card">
+          <h3 class="decision-title">1. 协议边界：仅 OpenAI 兼容协议 + 能力显式声明</h3>
+          <p class="decision-body">
+            池内所有候选模型限定为 OpenAI 兼容协议，逐候选显式声明 <code>protocol: 'chat' | 'responses'</code> 与 <code>webSearch: boolean</code>，移除 <code>reply.mjs</code> 对 <code>https://api.nbility.ai</code> 的域名硬编码；不支持联网搜索的备选模型沿用现有降级提示。
+          </p>
+        </article>
+
+        <article class="decision-card">
+          <h3 class="decision-title">2. 失败切换边界：只负责上游连通/可用性故障</h3>
+          <p class="decision-body">
+            仅在<strong>上游连通失败</strong>时自动切下一个候选（网络/连接错误、建连或首字超时、HTTP <code>408/429/5xx</code>、<code>401/403</code>、HTTP <code>200</code> 包裹错误 JSON、非预期坏包）。<strong>一旦接通成功进入正常响应</strong>：无论流式中途断流、内容不完整、审核不通过、审核/偏好 JSON 格式违规、安全拦截（<code>content_filter</code> / <code>refusal</code>）还是用户主动取消，均<strong>不切换模型</strong>，全部按现有业务兜底处理。
+          </p>
+        </article>
+
+        <article class="decision-card">
+          <h3 class="decision-title">3. 选模机制（方案 1）：首请求即选模、整轮锁死</h3>
+          <p class="decision-body">
+            不发额外前置探活请求，也不做任务中途切模型。将选模挂在每轮<strong>首次触发模型调用的统一入口</strong>（覆盖 <code>preference</code> / <code>knowledge_answer</code> / <code>answer</code>），按优先级顺位（Priority Failover）直接用首笔真实请求试探；接通后立刻锁定该候选跑完本轮全部步骤（流式正文、工具回传总结、审核与重写）。
+          </p>
+        </article>
+
+        <article class="decision-card">
+          <h3 class="decision-title">4. 超时拆分与内存短期冷却</h3>
+          <p class="decision-body">
+            保留单轮总超时 <code>150s</code>，为单次候选尝试拆分独立首字超时（默认约 <code>15s</code>，支持单候选覆盖以兼容慢思考模型）与单次总超时（非流式 <code>45s</code> / 流式空闲 <code>20s</code>）。配备内存级短期冷却（连续失败约 <code>60s</code>、<code>429</code> 参考 <code>Retry-After</code>、<code>401/403</code> 较长冷却且重新保存配置即重置；全冷却时放行最先到期候选防止死锁）。
+          </p>
+        </article>
+
+        <article class="decision-card">
+          <h3 class="decision-title">5. 统一响应与本地 <code>tool_calls</code> 适配层</h3>
+          <div class="decision-body">
+            新建 <code>model-adapter.mjs</code>，重试循环放在“协议适配之前”，每次切换按目标候选协议重新组装请求，向上统一暴露 <code>{ text, toolCalls, finishReason, refused }</code> 与统一流式事件：
+            <ul>
+              <li>抹平 <code>/chat/completions</code> 与 <code>/responses</code> 的文本结构差异（string / content 数组分段）；</li>
+              <li>自动剥离思考内容（<code>reasoning_content</code> / <code>reasoning</code> / <code>commentary</code> / 流式 <code>&lt;think&gt;</code> 状态机过滤）；</li>
+              <li>放宽流式收尾判定（兼容 <code>stop</code> / <code>length</code> / <code>[DONE]</code> 各自单独结束）；</li>
+              <li>完整双向适配本地 <code>tool_calls</code>（工具定义、流式按 <code>index</code> 拼装与工具结果回传），确保备选模型可用取时、读网页、提醒工具；</li>
+              <li>强化 <code>search-review</code> / <code>preferences</code> / <code>reply-review</code> 的容错提取（去代码块围栏与首尾标点），解析仍失败则走业务兜底而不切换。</li>
+            </ul>
+          </div>
+        </article>
+
+        <article class="decision-card">
+          <h3 class="decision-title">6. 配置存储、密钥安全与管理台解耦</h3>
+          <p class="decision-body">
+            沿用 <code>console_model.settings</code> JSONB 存 <code>pool[]</code>（每项含稳定 <code>id</code>、<code>label</code>、<code>base</code>、<code>model</code>、独立加密 <code>secret</code>、<code>protocol</code>、<code>webSearch</code>、<code>enabled</code>、可选超时），读取时向后兼容旧单模型配置。按候选 <code>id</code> 强制“修改 <code>base</code> 必重填 <code>apiKey</code>”，<code>publicModel()</code> 逐项剥离 <code>secret</code> 仅返回 <code>hasKey</code>。<strong>保存模型池仅校验格式与安全</strong>，连通测试交由独立的单模型测试按钮，避免主模型故障时管理员无法救场；<code>agent-trace.mjs</code> 记录实际命中的 <code>candidateId</code>、<code>protocol</code> 及切换原因。
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>否决方案与理由（Rejected）</h2>
+        <span class="badge badge-reject">9 项已排除</span>
+      </div>
+      <div class="grid-2">
+        <div class="reject-card">
+          <strong>多厂商原生协议直连适配</strong>
+          <p>同时维护 Anthropic/Gemini/OpenAI 原生协议适配面过大，维护与排障成本过高。</p>
+        </div>
+        <div class="reject-card">
+          <strong>引入外部代理网关（LiteLLM / OneAPI）</strong>
+          <p>破坏当前单项目自包含部署，平添独立运维组件。</p>
+        </div>
+        <div class="reject-card">
+          <strong>Web 流式已出字后下发 reset 事件重打</strong>
+          <p>需改动前后端流式协议，且屏幕上内容突然清空重打体验割裂。</p>
+        </div>
+        <div class="reject-card">
+          <strong>审核/内容格式不合规时触发切模型</strong>
+          <p>违背“自动切换只解决上游连通失败”的清晰边界，质量问题应走业务兜底。</p>
+        </div>
+        <div class="reject-card">
+          <strong>任务中途跨步骤切模型</strong>
+          <p>工具第 2 轮、审核、重写阶段切模型过度复杂化，复杂度远高于小项目收益。</p>
+        </div>
+        <div class="reject-card">
+          <strong>后台定时健康检查（方案 3）</strong>
+          <p>个人小项目低频使用，固定间隔定时探测会平白无故持续消耗接口额度。</p>
+        </div>
+        <div class="reject-card">
+          <strong>每轮回答前发额外轻量探活包（方案 2）</strong>
+          <p>95%+ 正常请求白增一次延迟与 RPM/费用消耗，且存在探活过但真请求挂的假阳性。</p>
+        </div>
+        <div class="reject-card">
+          <strong>随机 / 加权负载均衡选模</strong>
+          <p>容易把流量打到昂贵兜底模型，导致成本与回复风格不可预测。</p>
+        </div>
+        <div class="reject-card">
+          <strong>保存模型池时强制全池连通测试</strong>
+          <p>主模型故障时管理员进后台无法保存新备选或调换顺位，造成运维死锁。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>仍需关注的薄弱点（Surviving Weak Points）</h2>
+        <span class="badge badge-warn">实现期重点防线</span>
+      </div>
+      <div class="weak-list">
+        <div class="weak-card">
+          <strong>1. 中转站 <code>tool_calls</code> 流式方言差异：</strong>部分 OpenAI 兼容中转站在流式分片按 <code>index</code> 拼接 <code>arguments</code> 及校验 <code>tool_call_id</code> 时存在非标实现，<code>model-adapter.mjs</code> 必须补足多方言单元测试。
+        </div>
+        <div class="weak-card">
+          <strong>2. 首次撞上主模型黑洞时的首包等待：</strong>方案 1 不做前置短探活，主模型刚断联的第一条消息会等满首字超时（约 <code>15s</code>）后才切换（此后 <code>60s</code> 内由内存冷却直接跳过）。
+        </div>
+        <div class="weak-card">
+          <strong>3. 慢思考推理模型的首字超时调优：</strong>若池中混用长思考模型，默认 <code>15s</code> 首字超时可能偏紧，落地时需暴露单候选自定义首字超时配置。
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>参与压测的角色与视角（Personas Credited）</h2>
+        <span class="badge badge-neutral">14 个视角</span>
+      </div>
+      <div class="persona-grid">
+        <div class="persona-card">
+          <div class="persona-icon">🏗️</div>
+          <div class="persona-meta">
+            <div class="persona-name">Winston <span class="persona-tag">System Architect · BMad</span></div>
+            <p class="persona-voice">拆开“协议格式差异”与“能力不对等”，收住协议边界避免适配层膨胀。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">⚡</div>
+          <div class="persona-meta">
+            <div class="persona-name">沈默 <span class="persona-tag">一线值班 SRE · 外部视角</span></div>
+            <p class="persona-voice">警示异构解析器与“200 包裹错误体”导致故障切换反向引发雪崩。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🌶️</div>
+          <div class="persona-meta">
+            <div class="persona-name">Boundary <span class="persona-tag">Edge-Case Hunter · 自定义</span></div>
+            <p class="persona-voice">厘清可切换 vs 禁切换分类，隔离用户取消、安全拦截与真实上游故障。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">👩‍💻</div>
+          <div class="persona-meta">
+            <div class="persona-name">林小鱼 <span class="persona-tag">Web 聊天高频用户 · 外部视角</span></div>
+            <p class="persona-voice">指出流式打字机已出字后中途切模型带来的错乱拼接与重刷体验问题。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">😤</div>
+          <div class="persona-meta">
+            <div class="persona-name">Grumbal <span class="persona-tag">The Adversary · 自定义</span></div>
+            <p class="persona-voice">击穿 150s 单轮共享超时导致备选零机会，以及无冷却重复撞墙的隐患。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">💰</div>
+          <div class="persona-meta">
+            <div class="persona-name">老周 <span class="persona-tag">成本与配额精算师 · 外部视角</span></div>
+            <p class="persona-voice">推动严格优先级顺位，避免随机路由把流量打进高价兜底模型。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">💻</div>
+          <div class="persona-meta">
+            <div class="persona-name">Amelia <span class="persona-tag">Builder · BMad</span></div>
+            <p class="persona-voice">逐行定位 <code>web-answer.mjs</code> / <code>web-stream.mjs</code> / <code>search-review.mjs</code> / <code>reply-review.mjs</code> 的解析硬编码。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🧪</div>
+          <div class="persona-meta">
+            <div class="persona-name">陈默 <span class="persona-tag">中转站兼容性测试 · 外部视角</span></div>
+            <p class="persona-voice">暴露数组 <code>content</code>、<code>&lt;think&gt;</code> 泄露、非标流式 EOF 与 200 错包等真实方言坑。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🔒</div>
+          <div class="persona-meta">
+            <div class="persona-name">Vex <span class="persona-tag">Security Engineer · 自定义</span></div>
+            <p class="persona-voice">守住按候选 <code>id</code> 独立加密密钥及“改 <code>base</code> 必重填 <code>apiKey</code>”的防泄密红线。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🧭</div>
+          <div class="persona-meta">
+            <div class="persona-name">老林 <span class="persona-tag">管理台运维管理员 · 外部视角</span></div>
+            <p class="persona-voice">提出测试与保存解耦，防止主模型宕机时管理员无法修改模型池。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🎯</div>
+          <div class="persona-meta">
+            <div class="persona-name">Yui <span class="persona-tag">The Craftsman · 自定义</span></div>
+            <p class="persona-voice">响应极简方向，砍掉中途切模型复杂状态机，收敛到起步选模、整轮锁死。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">⏱️</div>
+          <div class="persona-meta">
+            <div class="persona-name">阿凯 <span class="persona-tag">计费与延迟控 · 外部视角</span></div>
+            <p class="persona-voice">量化反驳每轮前置探活的延迟税、RPM 消耗与假阳性误判。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🪵</div>
+          <div class="persona-meta">
+            <div class="persona-name">Splinter <span class="persona-tag">Consensus Challenger · 自定义</span></div>
+            <p class="persona-voice">客观摆出方案 2 的独有优势与方案 1 的 3 个真实落地注意点，防止草率共识。</p>
+          </div>
+        </div>
+        <div class="persona-card">
+          <div class="persona-icon">🔧</div>
+          <div class="persona-meta">
+            <div class="persona-name">小赵 <span class="persona-tag">个人自部署开发者 · 外部视角</span></div>
+            <p class="persona-voice">立足低频自用小项目视角，锁定零额外探活开销 + 轻量冷却的最终平衡点。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      产物路径：<code>_bmad-output/forge-model-pool-failover/forge-model-pool-failover.md</code> · 本报告由 BMad Forge Idea 生成，可直接交付 <code>bmad-agent-po</code>（Sofia）或 <code>bmad-build</code> 进入规划与实现。
+    </footer>
+  </main>
+</body>
+</html>

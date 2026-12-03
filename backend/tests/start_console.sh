@@ -7,12 +7,13 @@ trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
 mkdir -p scripts bin
 cp "$project/start.sh" .
-cp "$project/scripts/"{prepare_console.sh,setup_console.py} scripts/
+cp "$project/scripts/"{prepare_console.sh,console_runtime.sh,setup_console.py} scripts/
 export REAL_PYTHON=$(command -v python3)
 export PATH="$PWD/bin:$PATH"
 cat > bin/driver <<'SH'
 #!/usr/bin/env bash
 set -eu
+printf '%s %s\n' "$(basename "$0")" "$*" >> commands.log
 case "$(basename "$0")" in
   sudo) exec "$@" ;;
   apt-get)
@@ -21,23 +22,30 @@ case "$(basename "$0")" in
       [[ "$*" == "install -y $expected" ]]
       rm missing.ensurepip
     fi ;;
-  node|npm) exit 0 ;;
+  sleep|node|npm) exit 0 ;;
   install) cp .qq-console/qq-console.service installed.service ;;
   systemctl)
     case "$1" in
       stop) rm -f service.active ;;
-      restart) touch service.active ;;
+      show) if [[ -e installed.service ]]; then echo "$PWD"; fi ;;
+      start|restart) touch service.active ;;
       is-active) test -f service.active ;;
     esac ;;
   docker)
     case "$*" in
       'image inspect '*--format*) sed -n 's/^expected=//p' scripts/prepare_console.sh ;;
-      *'config --services'|*'--status running --services')
+      *'config --format json') echo '{"volumes":{"database":{"name":"fixture-db"}}}' ;;
+      'volume inspect fixture-db') test ! -e volume.missing ;;
+      *'--status running --services') cat running.services ;;
+      *'config --services')
         "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
+      *'up -d --pull never --no-build --no-recreate') touch qq.started ;;
+      *pg_isready*) test ! -e database.down ;;
       *'up -d') test -e migration.applied; touch qq.started ;;
     esac ;;
   curl)
-    test -e service.active && test -e qq.started
+    test -e service.active
+    test -e qq.started
     printf '%s\n' "${@: -1}" >> web.probes ;;
   python3)
     if [[ "$1 ${2:-}" == '-c import venv, ensurepip' && -f missing.ensurepip ]]; then exit 1; fi
@@ -55,9 +63,13 @@ case "$(basename "$0")" in
 esac
 SH
 chmod +x bin/driver
-for name in sudo apt-get node npm install systemctl docker curl python3; do ln -s driver "bin/$name"; done
+for name in sudo apt-get node npm install systemctl docker curl python3 sleep; do ln -s driver "bin/$name"; done
+if bash start.sh; then exit 1; fi
+test ! -e .qq-console
+if bash start.sh --invalid; then exit 1; fi
+printf 'database\n' > running.services
 touch missing.ensurepip
-bash start.sh
+bash start.sh --deploy
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
@@ -65,15 +77,54 @@ printf '%s\n' 'http://127.0.0.1:8080/healthz' 'http://127.0.0.1:8080/' | diff - 
 python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
 cp .qq-console/settings.json original.json
 cp .qq-console/admin-password.txt original-password
-bash start.sh
+bash start.sh --deploy
 cmp original.json .qq-console/settings.json
 cmp original-password .qq-console/admin-password.txt
+"$REAL_PYTHON" - <<'PY'
+import json
+from pathlib import Path
+path = Path('.qq-console/compose.json')
+config = json.loads(path.read_text())
+config['services']['qq-01'] = {}
+path.write_text(json.dumps(config))
+PY
+printf 'qq-01\n' >> running.services
+rm service.active qq.started
+: > commands.log
+bash start.sh
+bash start.sh
+test -e service.active
+deploy_only='npm|node|apt-get|python |install |python3 (-m venv|scripts/)|systemctl (stop|restart|enable|daemon-reload)|docker (run|image|load|pull)'
+if grep -Eq "^($deploy_only)" commands.log; then
+  echo 'Daily startup invoked a deployment command' >&2
+  exit 1
+fi
+cmp original.json .qq-console/settings.json
+cmp original-password .qq-console/admin-password.txt
+rm service.active
+touch volume.missing
+rm qq.started
+if bash start.sh; then exit 1; fi
+test ! -e qq.started
+test ! -e service.active
+rm volume.missing
+printf 'database\n' > running.services
+if bash start.sh 2> failed.probe; then exit 1; fi
+grep -F '容器 qq-01 未运行' failed.probe
+rm service.active
+touch database.down
+if bash start.sh; then exit 1; fi
+test ! -e service.active
+rm database.down
 rm migration.applied qq.started
 touch migration.fail
-if bash start.sh; then echo 'Expected migration failure' >&2; exit 1; fi
+if bash start.sh --deploy; then echo 'Expected migration failure' >&2; exit 1; fi
+test ! -e service.active
+test ! -e qq.started
+if bash start.sh; then exit 1; fi
 test ! -e service.active
 test ! -e qq.started
 rm migration.fail
-bash start.sh
+bash start.sh --deploy
 test -e service.active
-echo 'PASS: first start, repeated deployment, migration failure and recovery'
+echo 'PASS: first deployment, repeated daily startup, database timeout, migration failure and recovery'

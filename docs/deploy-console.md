@@ -27,7 +27,7 @@ python3 --version && docker compose version
 在服务器项目根目录使用原部署用户运行：
 
 ```bash
-bash start.sh
+bash start.sh --deploy
 ```
 
 该命令会按以下顺序准备并启动服务。已有环境升级时使用[更新与备份](#6-更新与备份)中的命令。
@@ -47,18 +47,15 @@ bash start.sh
 
 ### 后续启动与停止
 
-首次部署成功后，Docker 和 systemd 会在开机时恢复常驻服务。手动停过服务或容器时，在项目根目录启动容器并检查数据库。
+首次部署成功后，Docker 和 systemd 会在开机时恢复常驻服务。日常启动时，在项目根目录运行：
 
 ```bash
-docker compose -f .qq-console/compose.json up -d
-docker compose -f .qq-console/compose.json exec -T database pg_isready -h 127.0.0.1 -U postgres -d qq_console
+bash start.sh
 ```
 
-看到 `accepting connections` 后启动管理台。数据库尚未就绪时，稍等后重试检查命令。用 root 操作时可省略 `sudo`。
+脚本使用本机镜像启动已配置的容器，等待 PostgreSQL 接受连接，再启动已安装的管理服务并检查网页和容器。重复执行会复用正在运行的实例。上次部署中断时，先修复原因并重新运行部署命令。
 
-```bash
-sudo systemctl start qq-console.service
-```
+首次安装或版本升级使用 `bash start.sh --deploy`，由部署流程安装依赖、构建和迁移数据库。
 
 容器正常运行时，单独重启管理台用 `sudo systemctl restart qq-console.service`。手动停止时先停止管理台，再按需停止 PostgreSQL 和 QQ 容器。容器卷会保留。
 
@@ -105,5 +102,5 @@ journalctl -u qq-console.service -n 40 --no-pager
 ```bash
 cd "$HOME/robot"
 git rev-parse HEAD
-git pull --ff-only origin main && bash start.sh
+git pull --ff-only origin main && bash start.sh --deploy
 ```

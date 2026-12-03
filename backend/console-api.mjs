@@ -154,6 +154,7 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
         if (matched?.access === 'raw' && matched.handle) return await invokeRoute(request);
         if (!path.startsWith('/api/') && matched?.access !== 'public') throw problem(404, '未找到页面');
         const value = await (matched?.access === 'public' ? invokeRoute(request) : dispatch(request));
+        if (res.writableEnded || res.destroyed) return;
         res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
         res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
       } catch (error) {

@@ -5,6 +5,7 @@ import { directory } from '../src/directory.js';
 import { model } from '../src/model.js';
 import { robots } from '../src/robots.js';
 import { traces } from '../src/traces.js';
+import { enhanceSelect } from '../src/select.js';
 import { visibleRows } from '../src/ui.js';
 
 function setup(t) {
@@ -100,33 +101,90 @@ test('微信取码失败就地显示原因，重试提交新登录请求', async
   assert.equal(attempts, 1);
 });
 
-test('空列表可选择微信并手动添加，提交平台和选中新实例', async t => {
+function stubDialog(dialog) {
+  dialog.showModal = () => dialog.setAttribute('open', '');
+  dialog.close = () => {
+    if (!dialog.hasAttribute('open')) return;
+    dialog.removeAttribute('open');
+    dialog.dispatchEvent(new document.defaultView.Event('close'));
+  };
+  return dialog;
+}
+
+test('点击添加按钮弹出平台选择，取消不创建，选择微信确认后提交并选中新实例', async t => {
   const ui = setup(t);
   ui.bots = [];
   ui.selected = undefined;
   let selected;
+  let requests = 0;
   ui.select = id => { selected = id; };
   globalThis.fetch = async (path, options) => {
+    requests++;
     assert.equal(path, '/api/bots/add');
     assert.deepEqual(JSON.parse(options.body), { platform: 'wechat' });
     return response({ slot: 'wechat-01' });
   };
   robots(ui);
   assert.match(ui.view.textContent, /还没有机器人实例/);
-  const platform = ui.view.querySelector('select');
-  platform.value = 'wechat';
-  platform.dispatchEvent(new document.defaultView.Event('change'));
-  [...ui.view.querySelectorAll('button')].find(node => node.textContent === '添加 微信 实例').click();
+  assert.equal(ui.view.querySelector('.account-list select'), null);
+  const opener = [...ui.view.querySelectorAll('button')].find(node => node.textContent === '添加');
+  const dialog = stubDialog(ui.view.querySelector('.add-instance-dialog'));
+  opener.click();
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector('input[value="qq"]').checked, true);
+  assert.equal(dialog.querySelector('input[value="wechat"]').disabled, false);
+  assert.equal(dialog.querySelector('[type=submit]').textContent, '确认');
+
+  [...dialog.querySelectorAll('button')].find(node => node.textContent === '取消').click();
+  assert.equal(dialog.open, false);
+  assert.equal(requests, 0);
+  assert.equal(document.activeElement, opener);
+
+  opener.click();
+  const wechatRadio = dialog.querySelector('input[value="wechat"]');
+  wechatRadio.checked = true;
+  dialog.querySelector('[type=submit]').click();
   await tick();
+  assert.equal(requests, 1);
+  assert.equal(dialog.open, false);
   assert.equal(selected, 'wechat-01');
+});
+
+test('添加弹窗沿用微信单实例禁用规则，失败保留弹窗并支持重试', async t => {
+  const ui = setup(t);
+  ui.bots = [{ ...ui.selected, slot: 'wechat-01', platform: 'wechat', nickname: '微信测试' }];
+  ui.selected = ui.bots[0];
+  let attempts = 0;
+  let selected;
+  ui.select = id => { selected = id; };
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, '/api/bots/add');
+    assert.deepEqual(JSON.parse(options.body), { platform: 'qq' });
+    return ++attempts === 1 ? response({ message: '实例启动失败' }, 503) : response({ slot: 'qq-02' });
+  };
+  robots(ui);
+  const opener = [...ui.view.querySelectorAll('button')].find(node => node.textContent === '添加');
+  const dialog = stubDialog(ui.view.querySelector('.add-instance-dialog'));
+  opener.click();
+  const wechatRadio = dialog.querySelector('input[value="wechat"]');
+  assert.equal(wechatRadio.disabled, true);
+  assert.match(dialog.textContent, /已有微信实例/);
+
+  dialog.querySelector('[type=submit]').click();
+  await tick();
+  assert.equal(dialog.open, true);
+  assert.match(dialog.querySelector('[role=alert]').textContent, /实例启动失败/);
+
+  dialog.querySelector('[type=submit]').click();
+  await tick();
+  assert.equal(dialog.open, false);
+  assert.equal(selected, 'qq-02');
 });
 
 test('删除对话框绑定选中实例，取消不提交，失败可重试，删空仍可添加', async t => {
   const ui = setup(t);
   robots(ui);
-  const dialog = document.querySelector('dialog');
-  dialog.showModal = () => dialog.setAttribute('open', '');
-  dialog.close = () => dialog.removeAttribute('open');
+  const dialog = stubDialog(document.querySelector('.remove-control dialog'));
   const opener = document.querySelector('.remove-control > button');
   let attempts = 0, reloads = 0;
   ui.reload = () => { reloads++; };
@@ -148,13 +206,18 @@ test('删除对话框绑定选中实例，取消不提交，失败可重试，�
   assert.equal(reloads, 1);
   ui.view.replaceChildren();
   robots({ ...ui, selected: undefined, bots: [] });
-  assert.match(ui.view.textContent, /添加 QQ 实例/);
-  assert.equal(ui.view.querySelector('dialog'), null);
+  assert.match(ui.view.textContent, /添加/);
+  assert.equal(ui.view.querySelector('.remove-control'), null);
 });
 
-test('机器人列表按名称、平台和状态区分账号，选中账号在详情中提供操作', t => {
+test('机器人列表直接展示全部 QQ 与微信实例且无平台切换器，选中账号在详情中提供操作', t => {
   const ui = setup(t);
+  const wechat = { ...ui.selected, slot: 'wechat-01', platform: 'wechat', account: 'wx-1', nickname: '微信测试' };
+  ui.bots = [ui.selected, wechat];
   robots(ui);
+  const list = ui.view.querySelector('.account-list');
+  assert.equal(list.querySelector('select'), null);
+  assert.equal(list.querySelector('.select-trigger'), null);
   const table = document.querySelector('.account-table');
   assert.deepEqual(Array.from(table.tHead.rows[0].cells, cell => cell.textContent), ['实例名称', '平台', '状态']);
   assert.equal(table.tBodies[0].rows.length, 2);
@@ -162,8 +225,9 @@ test('机器人列表按名称、平台和状态区分账号，选中账号在�
   assert.equal(selected.querySelector('strong').textContent, '测试甲');
   assert.equal(selected.closest('tr').cells[1].textContent, 'QQ');
   assert.equal(selected.closest('tr').cells[2].textContent, '回复已授权');
+  assert.equal(table.tBodies[0].rows[1].cells[1].textContent, '微信');
   assert.match(ui.view.querySelector('.robot-detail').textContent, /暂停自动回复/);
-  assert.match(ui.view.querySelector('.account-list').textContent, /添加 QQ 实例/);
+  assert.match(list.textContent, /添加/);
 });
 
 test('离开实例后，旧轮询的响应不会刷新当前视图', async t => {
@@ -347,11 +411,17 @@ test('系统提示词可回显、试用和清空，固定回复隐藏草稿', as
 
 test('自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态', async t => {
   const ui = setup(t);
-  ui.bots = [{ ...ui.selected, slot: 'wechat-01', platform: 'wechat', nickname: '微信测试' }];
-  ui.selected = ui.bots[0];
-  robots(ui);
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', '测试选项');
+  for (const [value, label, disabled] of [['qq', 'QQ', false], ['wechat', '微信', true]]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    option.disabled = disabled;
+    select.append(option);
+  }
+  ui.view.append(enhanceSelect(select));
 
-  const select = ui.view.querySelector('select');
   const trigger = ui.view.querySelector('.select-trigger');
   const menu = ui.view.querySelector('.select-popover');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false');

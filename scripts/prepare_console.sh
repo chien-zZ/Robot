@@ -2,29 +2,17 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 umask 077
-unit=qq-console.service
+source scripts/console_runtime.sh
 stage=环境检查
-trap 'rc=$?; printf "启动失败（%s，退出码 %s）。修复后可重新执行 bash start.sh。\n" "$stage" "$rc" >&2; exit "$rc"' ERR
-die() { echo "$*" >&2; exit 1; }
+trap 'rc=$?; printf "启动失败（%s，退出码 %s）。修复后可重新执行 bash start.sh --deploy。\n" "$stage" "$rc" >&2; exit "$rc"' ERR
 
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || die '此部署入口需要 Linux x86_64。'
 for tool in docker systemctl curl python3 flock sha256sum; do
   command -v "$tool" >/dev/null || die "缺少 $tool，请先安装服务器运行环境。"
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die '需要 Python 3.10+。'
-if [[ -e .qq-console/settings.json && "$(stat -c %u .qq-console/settings.json)" != "$(id -u)" ]]; then
-  die '请使用原安装用户执行，以保留配置文件的所有权。'
-fi
 mkdir -p .qq-console
-exec 9>.qq-console/start.lock
-flock -n 9 || die '另一个启动任务正在执行。'
-admin=()
-if (( EUID != 0 )); then admin=(sudo); fi
-manage() { "${admin[@]}" systemctl "$@"; }
-existing_dir=$(systemctl show "$unit" -p WorkingDirectory --value 2>/dev/null || true)
-if [[ -n "$existing_dir" && "$existing_dir" != "$(pwd -P)" && "$existing_dir" != "$PWD" ]]; then
-  die "此主机的 $unit 属于 $existing_dir，请在原部署目录执行。"
-fi
+lock_console
 if ! python3 -c 'import venv, ensurepip' 2>/dev/null; then
   stage=安装Python虚拟环境组件
   python_version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
@@ -83,6 +71,8 @@ fi
 [[ "$(docker image inspect "$image" --format '{{.Id}}')" == "$expected" ]] || die '已有 NapCat 镜像与发布版本不符，请核对固定版本镜像。'
 
 stage=准备管理台
+# Daily startup must not run a partially deployed release.
+touch .qq-console/deploy.pending
 # npm ci replaces live dependencies. Stop the old worker before replacing them.
 if systemctl is-active --quiet "$unit"; then manage stop "$unit"; fi
 npm --prefix backend ci --omit=dev
@@ -93,14 +83,9 @@ python3 -m venv .venv
 python3 scripts/setup_console.py
 
 stage=启动数据库
-dc=(docker compose -f .qq-console/compose.json)
 "${dc[@]}" config --quiet
 "${dc[@]}" up -d database
-for attempt in {1..45}; do
-  if "${dc[@]}" exec -T database pg_isready -h 127.0.0.1 -q -U postgres -d qq_console; then break; fi
-  if (( attempt == 45 )); then die '数据库尚未就绪，请执行 docker compose -f .qq-console/compose.json logs database'; fi
-  sleep 2
-done
+wait_for_database
 stage=迁移qq_console数据库
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini upgrade head
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini current
@@ -145,15 +130,6 @@ manage enable "$unit"
 manage restart "$unit"
 
 stage=检查服务
-port=$(python3 -c 'import json; print(int(json.load(open(".qq-console/settings.json"))["port"]))')
-url="http://127.0.0.1:$port/"
-curl -fsS --max-time 4 --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null "${url}healthz"
-curl -fsS --max-time 4 -o /dev/null "$url"
-systemctl is-active --quiet "$unit" || die "后台未就绪，请执行 journalctl -u $unit -n 40 --no-pager"
-running=$("${dc[@]}" ps --status running --services)
-configured=$("${dc[@]}" config --services)
-while IFS= read -r service; do
-  grep -Fxq "$service" <<< "$running" || die "容器 $service 未运行，请执行 docker compose -f .qq-console/compose.json ps -a"
-done <<< "$configured"
-"${dc[@]}" ps
-printf '数据库迁移完成，管理台 %s 已启动。\n管理员口令文件：%s/.qq-console/admin-password.txt\n' "$url" "$PWD"
+check_console
+rm -f .qq-console/deploy.pending
+printf '管理员口令文件：%s/.qq-console/admin-password.txt\n' "$PWD"

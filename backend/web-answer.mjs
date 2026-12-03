@@ -4,6 +4,7 @@ import { toolFailure, toolSuccess } from './tool-result.mjs';
 import { ModelBudgetExceeded } from './model-budget.mjs';
 
 const limit = 1500;
+export { limit as answerLimit };
 const offline = '本轮无法访问网络。涉及最新或需查证的信息，请说明无法核实，不要声称已经搜索。';
 const clockUnavailable = '本轮无法确认实时时间。';
 const defaultTimeZone = 'Asia/Shanghai';
@@ -203,6 +204,7 @@ async function runWebAgent(post, input, firstResponse, options, needsClock, loca
 
   async function generate(messages) {
     round++;
+    if (options.turn) options.turn.preparing = Boolean(local.intent || (needsClock && !timeRead) || (local.requiresPage && !local.links.size));
     let response;
     if (round === 0) {
       const initial = await firstResponse();
@@ -217,10 +219,11 @@ async function runWebAgent(post, input, firstResponse, options, needsClock, loca
       errors = [...new Set(errors)];
       try { response = await post('/responses', body); }
       catch (error) {
-        if (error instanceof ModelBudgetExceeded) throw error;
+        if (options.turn || error instanceof ModelBudgetExceeded) throw error;
         return failure();
       }
     }
+    if (!response.ok && options.turn) throw Error('模型暂时无法回答');
     if (!response.ok) return failure();
     const data = await response.json();
     attempt = attemptId(response);
@@ -236,7 +239,12 @@ async function runWebAgent(post, input, firstResponse, options, needsClock, loca
           (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return failure();
       if (local.intent && local.intent !== 'list_reminders') {
         const draft = textParts(data.output).map(part => part.text).join(' ').trim();
-        return draft.length <= 250 && /[？?]$/u.test(draft) ? '本轮没有更改提醒。\n' + draft : noConfirmation(local.intent);
+        if (draft.length <= 250 && /[？?]$/u.test(draft)) {
+          const clarification = '本轮没有更改提醒。\n' + draft;
+          options.turn?.delta?.(clarification);
+          return clarification;
+        }
+        return noConfirmation(local.intent);
       }
       return readAnswer(data, options, earlierOutput.flat(), errors, [...local.links]);
     }
@@ -254,6 +262,7 @@ async function runWebAgent(post, input, firstResponse, options, needsClock, loca
   async function runTool(id) {
     const call = calls[Number(id.split(':')[1])];
     const execution = await executeWebTool(call, local, options.now, timeRead, details(call));
+    if (execution.result?.ok) options.turn?.step?.('已取得查询结果');
     if (execution.result?.ok && call.name === timeTool.name) timeRead = true;
     if (execution.result?.error) {
       errors.push(execution.result.error.message);

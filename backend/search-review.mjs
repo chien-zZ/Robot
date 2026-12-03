@@ -57,7 +57,7 @@ function failureReason(verdict) {
   return 'facts';
 }
 
-export async function reviewSearchReply({ question, history, draft, rules, excerpts, currentDate, complete, supplement, outputFormat }) {
+export async function reviewSearchReply({ question, history, draft, rules, excerpts, currentDate, complete, supplement, outputFormat, turn }) {
   let evidence = evidenceEntries(excerpts);
   const material = () => ({ history, question, currentDate, draft, evidence });
   const instructions = auditRules + '\n管理员规则：' + JSON.stringify(rules);
@@ -69,6 +69,7 @@ export async function reviewSearchReply({ question, history, draft, rules, excer
   const passes = verdict => verdict.policy === 'PASS' && verdict.evidence === 'SUPPORTED';
   try {
     const verdict = await judge('audit');
+    if (turn && verdict.policy !== 'PASS') return { fallback: 'policy' };
     if (passes(verdict)) return accepted(draft, evidence, verdict, false);
     if (verdict.needsSearch || !evidence.length) {
       if (!verdict.needsSearch || !supplement) return { fallback: failureReason(verdict) };
@@ -83,7 +84,8 @@ export async function reviewSearchReply({ question, history, draft, rules, excer
       '只回答用户所问，事实须有证据支持，并标注证据编号，如 [S1]。',
       replyFormatRule(outputFormat)].filter(Boolean).join('\n');
     record('reply.correction', verdict.needsSearch ? 'supplemented' : 'existing_evidence');
-    draft = await complete(JSON.stringify({ question, history, currentDate, evidence, issue: verdict.issue }), rewrite, 'rewrite');
+    turn?.correct?.();
+    draft = await complete(JSON.stringify({ question, history, currentDate, evidence, issue: verdict.issue }), rewrite, 'rewrite', { turn });
     const final = await judge('reaudit');
     return passes(final) ? accepted(draft, evidence, final, true) : { fallback: failureReason(final) };
   } catch {

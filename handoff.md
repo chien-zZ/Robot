@@ -1704,6 +1704,231 @@ tests\test_console_slots.py .                                            [100%]
 - 目视检查 `tmp/chat-source-tabs/visual.png`（欢迎、错误、回复六图）：中文标签和按钮无意外折行挤压，无生硬边框或死板内滚框，控件尺寸与圆角协调，页面层次清晰。
 - 影响仅限网页聊天链接。刷新或关闭聊天页后的历史恢复仍取决于单独的会话保存功能。
 
+## Linux 管理台日常启动入口
+- 时间：2026-12-02（Asia/Shanghai）
+- 分支：main
+- 基线：8041e52c7485f8b43848ecec65ad7c6c75b50fe2
+- 目标：让 `bash start.sh` 默认复用手册的日常启动流程。
+- 关键决策：复用原部署锁、数据库就绪及健康检查。`--deploy` 显式安装或升级。日常使用本地镜像，先检查已部署的数据库卷，遇到中断部署提示恢复。
+- 结果：隔离覆盖首次部署、重复启动、卷丢失、实例未运行、数据库超时和中断恢复。
+- 改动文件：`start.sh`、`scripts/{prepare_console,console_runtime}.sh`、`backend/tests/start_console.sh`、`docs/deploy-console.md`、`_bmad-output/implementation-artifacts/spec-daily-console-start.md`、`handoff.md`。
+- 证据：`wsl -d Ubuntu-22.04 --cd /mnt/d/Robot bash backend/tests/start_console.sh` 退出码 0，输出尾部：
+```text
+无法访问已部署的数据库卷，请检查 Docker 权限和备份。
+容器 qq-01 未运行，请执行 docker compose -f .qq-console/compose.json ps -a
+数据库尚未就绪，请执行 docker compose -f .qq-console/compose.json logs database
+管理实例 0 个。启动配置已写入 .qq-console/compose.json。
+启动失败（迁移qq_console数据库，退出码 23）。修复后可重新执行 bash start.sh --deploy。
+上次部署尚未完成，请修复后重新运行 bash start.sh --deploy。
+管理实例 0 个。启动配置已写入 .qq-console/compose.json。
+管理台 http://127.0.0.1:8080/ 已启动。
+管理员口令文件：/tmp/tmp.9iabdu6k7a/.qq-console/admin-password.txt
+PASS: first deployment, repeated daily startup, database timeout, migration failure and recovery
+```
+- 证据：`cd D:\Robot\backend && ..\.venv\Scripts\python -m pytest` 退出码 0，6 passed in 20.88s。
+- 影响：原使用无参数启动执行发布的调用方改用 `--deploy`。回滚时还原本轮入口、脚本、测试与手册改动，恢复原命令。
+- 遗留：未验证目标服务器的 Docker 与 systemd 集成，本轮在 WSL 临时目录中替代真实服务与安装器。
+
+### 2026-12-02 (Asia/Shanghai) | Web chat streaming build: publication decision
+- Branch `main`, baseline `f90b2829e0d20f8d6b5bbf350c61a75cec612058`; scoped to planning the agreed basic conversation experience.
+- Followed the deployed web channel to full-draft policy/evidence review and final delivery. A rejected draft must not be mistaken for publishable body text.
+- Result: draft spec at `_bmad-output/implementation-artifacts/spec-web-chat-streaming.md`; frontend and backend unchanged in this step.
+- Evidence: static inspection of `backend/console-fleet.mjs`, `backend/reply.mjs`, `backend/reply-review.mjs`, `backend/search-review.mjs`, and `frontend/src/chat.js`. No runtime tests or browser checks for this documentation-only change.
+- Changed files: that spec and this appended handoff entry. Impact: no runtime change. Rollback: discard only this entry and the new draft.
+- Pending: choose the web publication boundary before implementation. Preserve unrelated daily-start and Forge work.
+
+## 聊天消息操作改用 SVG 图标
+- 时间：2026-12-02（Asia/Shanghai）；分支：main；基线：f90b2829e0d20f8d6b5bbf350c61a75cec612058。
+- 目标：按参考图展示复制、编辑操作，不显示按钮文字。关键决策：复用项目线描 SVG 创建函数，气泡外右对齐，保留中文 aria-label 和悬停提示。
+- 结果：问题有双页复制与最近一条的铅笔编辑，回答仅显示复制。无障碍名称与业务文字分离，不改剪贴板、编辑或模型行为。
+- 改动文件：frontend/src/{chat.js,chat.css,select.js}、frontend/tests/chat.test.mjs、handoff.md。
+- 证据：`cd D:\Robot\frontend && npm run build && npm test` 退出码 0；输出尾部：
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (43.2944ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (28.7579ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2263.7808
+```
+- 浏览器：`ego-browser nodejs -e "await import('file:///D:/Robot/tmp/chat-stream-acceptance/browser-toolbar.mjs')"` 退出码 0；真实本地网页、可控模型流，两尺寸都完成编辑/取消和图标无文字断言。
+- 截图：tmp/chat-stream-acceptance/1280-toolbar-complete.png、375-toolbar-complete.png（同目录另有 empty、partial、failure 等状态），message-actions.png 为桌面裁切。
+- 目视：中文标签和按钮无意外折行挤压；操作区无生硬边框或新固定内滚框；图标大小与圆角协调；消息气泡与次要操作层次清晰。
+- 影响：仅消息操作外观及可访问性；回滚：仅撤销本条所述图标、气泡底部布局和断言，不撤销流式改动。遗留：未连接真实模型，本次图标验收不需要。
+
+### 2026-12-02 19:18 +08:00 | Interruptible browser conversation — implementation handoff
+- Branch: main. Baseline: f90b2829e0d20f8d6b5bbf350c61a75cec612058. Goal: display the real web answer before generation completes, with scoped progress and cancellation.
+- Production browser POST opts into NDJSON; the ordinary JSON route, GET reminders and non-browser review/delivery policies remain intact. Only publishable model output is public; tool preparation, verdicts and reasoning are not body events.
+- Backend files: backend/{console-api,console-fleet,conversation,knowledge-answer,reply-review,reply,search-review,web-answer,web-chat,web-stream}.mjs and backend/tests/console.test.mjs.
+- Browser files: frontend/chat.html, frontend/src/{chat.js,chat.css}, frontend/tests/chat.test.mjs. The separately recorded icon pass also uses frontend/src/select.js.
+- Result: immediate turns, partial Markdown, observed steps, stop/disconnect/error separation, scoped safety withdrawal, draft editing with latest-turn revision, and copy from original message text. Stop does not reverse real-world actions.
+- Verification commands, exit codes and 10-line tails: tmp/chat-stream-acceptance/streaming-verification.txt. Backend npm 113/113, pytest 6/6; frontend build and npm 17/17, all exit 0.
+- Browser evidence: tmp/chat-stream-acceptance/{1280,375}-toolbar-{empty,pending,steps,partial,complete,stop,blocked,failure}.png. Local synthetic HTTP/model only; no private data or model key.
+- Visual check: Chinese controls fit, without unintended wrapping; no extra nested scroll box or harsh borders; control size/radius proportions match the composer; the answer remains dominant and its toolbar secondary.
+- Rollback: reversible patches in tmp/chat-stream-acceptance/{generation,transport,interface}.patch (163/192/330 added+removed lines); git apply --reverse --check passed for all three. Reverse interface, transport, generation in that order for full rollback. The interface patch includes the final icon pass. Preserve unrelated edits and handoff history.
+- Remaining deployment check: actual provider SSE compatibility and reverse-proxy buffering. Previously seen or copied text cannot be recalled on a later safety withdrawal. No commit, deployment or shared configuration change.
+
+## 输入框 SVG 操作
+- 时间：2026-12-02（上海）。分支：main。基线：f90b2829e0d20f8d6b5bbf350c61a75cec612058。
+- 目标：发送、停止和编辑状态的按钮使用 SVG。关键决策：复用消息图标及中文提示机制。发送和停止在同一位置切换，编辑时提供取消及重新生成。
+- 结果：桌面按钮保持等宽高，触屏操作区 44×44 CSS 像素。改动文件：frontend/chat.html、frontend/src/chat.js、frontend/src/chat.css、frontend/tests/chat.test.mjs、handoff.md。
+- 证据：`cd D:\Robot\frontend && npm run build && npm test` 退出码 0，输出尾部如下。
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (25.2721ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (35.7659ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1202.5142
+```
+- 浏览器命令 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/composer-icons/check-final.mjs')"` 退出码 0，1280 和 375 像素窗口均覆盖发送、停止、修订、取消和错误恢复。
+- 截图在 tmp/composer-icons/{1280,375}-{send,stop,edit,error}.png。目视检查显示中文控件无挤压折行，未新增生硬边框或定高滚动容器，圆形控件比例协调，主次操作分明。
+- 影响：网页聊天输入区。回滚本次 UI 变更可运行 `git apply -R tmp/composer-icons/composer.patch`，反向检查通过。遗留：无。
+
+## 前端实现交接给 Antigravity CLI
+- 时间：2026-12-02（上海）。分支：main。基线：f90b2829e0d20f8d6b5bbf350c61a75cec612058。
+- 目标：建立本机前端任务入口。关键决策：Antigravity 实现 UI 及对应测试，Codex 负责接口、后端、差异检查和独立验收。
+- 改动文件：AGENTS.md §7.4、scripts/frontend_ui.py、handoff.md。结果：真实 CLI 在 frontend 工作目录内成功读取和编辑测试文件。
+- 证据：`python -X utf8 scripts/frontend_ui.py --smoke` 返回 ROBOT_UI_READY，退出码 0。本机 agy --version 为 1.5.21。
+- `python -X utf8 scripts/frontend_ui.py --plan "请用原生文件读取工具直接读取 D:/Robot/frontend/chat.html（无需运行终端命令），只回复 composer 表单和停止按钮在 HTML 中的两个 id。"` 返回 composer、stop，退出码 0。
+- `python -X utf8 scripts/frontend_ui.py "仅用原生文件工具修改当前前端工作区内的 dist/agy-probe-a09b0f04.html，把 probe-before 改为 probe-after；保留其余内容。只处理此测试文件。"` 退出码 0。独立读回 `<button>probe-after</button>`，随后清理临时文件。
+- 影响：后续 UI 任务从前端目录启动，工作区范围及工具权限由本机 CLI 控制。遗留：无交互模式下的命令权限依本机配置，遇到本次实测的权限拒绝时封装返回非零。
+- 回滚：移除 §7.4 和脚本，保留既有工作区改动。
+
+## 前端设计分工与输入区交接试验
+- 时间：2026-12-02（上海）。分支：main。基线：f90b2829e0d20f8d6b5bbf350c61a75cec612058。
+- 目标：把前端设计决定权明确交给 Antigravity。关键决策：Codex 说明功能目标、转达用户要求、协调接口、核对行为及证据。
+- 〔已否决〕由 Codex 用验收条件指定设计。理由是这会替前端负责人决策。典型误用是交接输入区操作时规定按钮位置或面积。正确做法是指明组件，具体设计由 Antigravity 决定。
+- 结果：已更新 §7.4。实际交接两次，首次终端命令被拒，重试在 read_file 权限请求处退出（码 1）。
+- 改动文件：AGENTS.md、handoff.md。影响：后续前端交接与反馈方式。
+- 证据：`python -X utf8 scripts/frontend_ui.py '请调整聊天页最近新增的输入区操作组件。相关文件在当前目录的 chat.html、src/chat.css 和 src/chat.js。请使用原生文件工具，终端验证由我协调。'`；CLI 输出 `a tool required the "read_file" permission that headless mode cannot prompt for`。与 tmp/agy-composer-trial-213754/before.csv 对比，27 个文件的 SHA256 均一致。
+- 遗留：实际组件调整受本机 CLI 无交互读取权限阻断。回滚本轮规则可恢复 §7.4 上一版措辞。
+
+## 前端 CLI 改为交互交接
+- 时间：2026-12-02（上海）。分支：main。基线：f90b2829e0d20f8d6b5bbf350c61a75cec612058。
+- 目标：所有 Antigravity 交接使用可回应权限提示的终端。关键决策：编辑、规划及启动探针都使用 `--prompt-interactive` 并继承终端输入输出。
+- 改动文件：AGENTS.md §7.4、scripts/frontend_ui.py、handoff.md。影响：从终端或 PTY 启动，非交互调用会收到操作提示。
+- 结果：在真实 PTY 运行 `python -X utf8 scripts/frontend_ui.py --smoke`，看到工作目录信任提示，选择 No, exit 后退出码 0。探针只验证了交互启动和输入。
+- 证据：`python -m py_compile scripts/frontend_ui.py` 退出码 0。`python scripts/check_agents.py` 输出如下（退出码 0）。
+```
+```
+- 遗留：实际组件编辑另行交接。回滚范围为脚本启动方式和 §7.4 交互要求。
+```text
+AGENTS.md self-check
+- lines: 101/120
+- bytes: 10968/12288
+- rules: 30/40
+- S+T share: 18/30 = 60.0% (min 60%)
+- A+R share: 12/30 = 40.0% (max 40%)
+- appendix A: 14/14 filled
+- baseline: 0 files within limits
+- handoff: 64 record(s), latest complete
+- taste skill: found
+- result: PASS
+```
+
+## Antigravity 交互调整聊天输入区
+- 时间：2026-12-02（上海）。分支：main。基线：f90b282。本轮以前端工作区快照为差异基线。
+- 目标：将发送、停止生成组件交给 Antigravity 自主调整。关键决策：通过交互终端下发用户的 SVG 要求，设计与实现由 Antigravity 完成。
+- 结果：更新发送、停止、取消与重新生成的图标、按钮状态及生成时的建议入口保护。
+- 改动文件：frontend/chat.html、frontend/src/chat.css、frontend/src/chat.js、handoff.md。
+- 证据：`cd D:/Robot/frontend && npm run build && npm test`。输出尾部如下。
+```
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (32.0339ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (27.0637ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1093.9507
+```
+- 退出码：0。
+- 浏览器命令 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/agy-composer-interactive/check.mjs')"` 退出码 0，1280px / 375px 均完成发送、读取部分正文、停止和错误提示验证。
+- 截图：tmp/agy-composer-interactive/{1280,375}-{empty,stream,error}.png。目视检查中文无意外挤压折行、未见生硬边框或定高内滚框、控件比例协调，消息与输入区层次清晰。
+- 影响：公开聊天输入区。任务提示与回滚所需的变更前文件位于 tmp/agy-composer-interactive/。遗留：无。
+
+## 获取 Ant Design X 并明确前端分工
+- 时间：2026-12-02（上海） · 分支：main · 基线：f90b282（含已有未提交修改）
+- 目标：安装组件库，更新 §7.1 的职责与冲突裁决。
+- 关键决策：沿用 npm 和锁文件，把库及 peer 依赖声明为直接依赖。全局主题映射复用项目令牌，组件差异使用公开语义样式接口。
+- 结果：安装 @ant-design/x 2.10.0、antd 6.1.1、react 与 react-dom 19.3.1。
+- 改动文件：AGENTS.md、frontend/package.json、frontend/package-lock.json、handoff.md。
+- 影响：现有聊天入口继续使用原生 JS。遗留：页面采用 X 组件及应用全局主题属于后续 UI 工作。
+- 回滚：撤销本轮 §7.1 修改、依赖清单与锁文件改动，恢复前端依赖后追加回滚记录。
+- 证据：在仓库根运行 `cmd /d /c "cd frontend && npm.cmd run build && npm.cmd test"`，退出码 0。输出末 10 行如下。
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (30.4173ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (21.6875ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1123.7001
+```
+- 规则检查：`python scripts/check_agents.py`，退出码 0。输出末 10 行如下。
+```text
+- lines: 101/120
+- bytes: 11337/12288
+- rules: 30/40
+- S+T share: 18/30 = 60.0% (min 60%)
+- A+R share: 12/30 = 40.0% (max 40%)
+- appendix A: 14/14 filled
+- baseline: 0 files within limits
+- handoff: 66 record(s), latest complete
+- taste skill: found
+- result: PASS
+```
+
+## Antigravity 按新版 §7 调整公开聊天页
+- 时间：2026-12-03 00:06（上海） · 分支：main · 基线：f90b282 + 本轮开始时已有的工作区修改。
+- 目标：将新版 AGENTS.md 应用于实际网页聊天流程，保留已有业务行为。
+- 关键决策：通过 scripts/frontend_ui.py 的 PTY 由 Antigravity 实现；Welcome、Prompts、Sender 使用 XProvider 与项目令牌，保留生产 CSP、消息渲染与流协议。
+- 结果：本轮 5 个前端文件 +257/-101；已修复中间版本的流式错误白屏、页面底部额外输入框和推荐文字挤小问题。
+- 改动文件：frontend/chat.html、frontend/src/chat-ui.jsx、frontend/src/chat.js、frontend/src/chat.css、frontend/tests/chat.test.mjs、handoff.md。
+- 影响：公开聊天页；管理后台、后端接口、CSP 与依赖清单均无本轮修改。遗留：本轮不迁移历史消息气泡；未验证非 Chromium 浏览器，跨浏览器布局仍有风险。
+- 回滚：按证据目录 before-sha256.txt 的原路径从 before.zip 恢复上述 4 个既有前端文件，移除本轮新增 chat-ui.jsx，再构建、测试；保留其它未提交改动。
+- 证据：tmp/agy-x-pages-20261202-230613/；从根运行 `cmd /d /c "cd frontend && npm run build && npm test"`，退出码 0，输出末 10 行：
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (15.6916ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (27.5414ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2839.8687
+```
+- 浏览器：`node tmp/chat-stream-acceptance/live-v2.mjs` 启动本地隔离服务，`ego-browser nodejs -e "await import('file:///D:/Robot/tmp/agy-x-pages-20261202-230613/browser-final.mjs')"` 退出码 0；输出末 10 行：
+```text
+你
+
+整理出差材料
+
+回声
+
+请先保存电子客票原件。
+stopped
+retried
+375 error
+```
+- 截图：tmp/agy-x-pages-20261202-230613/{1280,375}-{empty,stream,error}.png；目视汇总 review-final.png。中文按钮无意外折行或挤压，未见生硬边框或多余内滚框，控件尺寸与圆角协调，消息、状态与输入区层次清晰。
+
 ## 2026-12-03 管理后台桌面与手机适配
 - 分支 main，基线 f90b282 和本轮前工作区快照。Antigravity 实现管理 UI，复用账号、名单、模型、追踪接口。
 - 改动 frontend/src 下 app.css、app.js、confirmation.css、directory.js、history.css、history.js、model.js、robots.js、select.css、traces.css、traces.js、views.css。共 12 个源码文件，+289/-84。
@@ -1740,3 +1965,58 @@ tests\test_console_slots.py .                                            [100%]
 375 error {"viewport":375,"page":375}
 375 forbidden {"viewport":375,"page":375}
 ```
+
+## 2026-12-03 · 管理台机器人统一列表与确认创建
+- 分支 main，基线 16a62c7dc7d4c2af220effaf0a77b27d0e80f173。
+- 列表直接展示 QQ、微信。点击“添加”选择平台，确认创建后选中新实例。保留微信单实例约束。
+- 复用原有列表与 POST /api/bots/add 接口。前端和测试由本机 Antigravity 交互会话实现。
+- 改动 frontend/src/robots.js、frontend/src/views.css、frontend/tests/console.test.mjs、handoff.md。
+- 命令 `cd D:/Robot/frontend && npm run build && npm test`，退出码 0，完整输出 tmp/robots-add-20261203/frontend.log。
+- 浏览器命令 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/robots-add-20261203/verify.mjs')"`，退出码 0。使用隔离的模拟 API，确认前零请求、确认后一个微信请求。
+- 视觉证据 tmp/robots-add-20261203/{1280,375}-review.jpg，涵盖混合列表、选择、微信限制、空、错误、无权。两种宽度中文标签按钮未受挤压，无多余硬边框或定高内滚框，控件尺寸和圆角协调，列表与弹窗层次清晰。
+- 影响与遗留：仅管理台机器人前端，真实账号开通及扫码登录未在本次验收中执行。
+- 测试输出末尾：
+```text
+✔ 系统提示词可回显、试用和清空，固定回复隐藏草稿 (30.8074ms)
+✔ 自定义下拉框同步选项、支持键盘与点击选择，并跳过禁用项和同步禁用状态 (27.9516ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3011.9105
+```
+
+
+## 2026-12-03 · 完成 BMad v7.1.0 项目初始化与旧版清理
+- 时间：2026-12-03 12:28 +08:00。分支：main。基线：16a62c7。
+- 目标：修复 BMad v6/v7 混装冲突，刷新 `_bmad/` 运行时脚本，使全局 v7.1.0 技能正常生效。
+- 关键决策：确认默认模块配置（`core-tools.design_system=""`、`method.repo_topology="monorepo"`），移除 `.agents/skills/` 下 10 个已退役与 19 个重复旧副本，备份后清理 `_bmad/` 中 v6 遗留文件与过时键，个人环境配置写入 `_bmad/custom/config.user.toml`（gitignored）。
+- 结果：`setup.py --status` 返回 `current: true`、`next: null`；`knowledge.py --digest` 完整识别 2 模块、24 技能、33 主题、36 模板；`_bmad/method/scripts/tickets.py` 可正常执行。
+- 改动文件：`_bmad/config.toml`、`_bmad/scripts/*`、`_bmad/method/*`、`_bmad/{_config,core,bmm}/*`（已备份至 `.v6-v7-migration-backup-20261203-1227` 后清理）、`.agents/skills/bmad-*`（清理 29 个旧副本）、`_bmad/custom/config.user.toml`（本地忽略）、`handoff.md`。
+- 影响与遗留：仅涉及 BMad 工具链与技能目录，未改动业务前后端代码；`_bmad-output/implementation-artifacts/` 下既有 `spec-*.md` 暂未迁移，后续按需可运行 `bmad migrate method`。
+- 证据：`setup.py --status` 与 `knowledge.py --digest` 均退出码 0；后者尾部输出如下：
+```text
+- `method/review-choices`: bmad-build review depths (none/quick/thorough), lenses
+- `method/team-rollout`: Two-Week AI Sprint rollout and token-burn diagnostics
+- `method/ticketing-and-epics`: Fractal tree (program/init/epic), tickets.toml, stories
+- `method/ticketing-setup`: Ticket store setup, active_initiative, Jira/Linear sync
+- `method/v6-to-v7`: Retired v6 skills/files & bmad migrate method
+- `method/validation-skills`: code-review vs walkthrough vs qa e2e tests vs ux-audit vs retro
+- `method/why-bmad-and-sdd`: bloated vs frameworks, SDD/spec, need active_initiative
+- `method/working-in-an-organization`: Org coding standards, DESIGN.md, Jira, multi-team
+
+--- END DIGEST (2 modules, 24 skills, 33 topics) ---
+```
+
+
+## 2026-12-03 · Forge Idea 定稿：模型池自动故障切换与响应格式统一
+- 时间：2026-12-03 13:08 +08:00。分支：main。基线：16a62c7。
+- 目标：使用 `bmad-forge-idea` 压测并定稿 `d:\Robot` 的候选模型池自动故障切换与多模型响应统一方案。
+- 关键决策：限定 OpenAI 兼容协议（支持 `chat`/`responses` 与显式 `webSearch` 声明）；自动切换仅处理上游连通失败，采用方案 1（首笔真实请求选模 + 内存短期冷却 + 整轮锁死，零额外探活且中途不切换）；新建统一响应与 `tool_calls` 适配层抹平多方言与思考段；保存模型池与单模型连通测试解耦，按候选 `id` 独立加密密钥并防换址泄密。
+- 结果：状态置为 `hardened`，生成精炼决策记录与独立可浏览 HTML 报告。
+- 改动文件：`_bmad-output/forge-model-pool-failover/forge-model-pool-failover.md`、`_bmad-output/forge-model-pool-failover/forge-report.html`、`handoff.md`。
+- 证据：本轮仅产出设计决策文档，未改业务代码；已核查 `backend/{reply,web-stream,web-answer,reply-review,search-review,preferences,console-store,model-budget}.mjs` 作为事实基线。未验证：方案尚未进入编码与自动化测试。
+- 影响与遗留：仅新增 `_bmad-output/forge-model-pool-failover/` 产出，可直接作为 `bmad-agent-po` 或 `bmad-build` 输入进入实现。

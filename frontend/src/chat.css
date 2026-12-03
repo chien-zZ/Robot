@@ -104,6 +104,11 @@
   width: fit-content;
   max-inline-size: min(86%, 36rem);
   margin-inline-start: auto;
+  text-align: end;
+}
+.chat article:has(> p) > p {
+  text-align: start;
+  overflow-wrap: anywhere;
   padding: .65rem 1rem;
   border: 1px solid var(--user-bubble-border);
   border-radius: 1.125rem 1.125rem .3rem 1.125rem;
@@ -186,9 +191,9 @@
 .composer-shell {
   display: grid;
   gap: .35rem;
-  padding: .625rem .75rem .5rem .95rem;
+  padding: .75rem .75rem .625rem 1rem;
   border: 1px solid var(--control-border);
-  border-radius: 1.125rem;
+  border-radius: 1.375rem;
   background: var(--bg-elevated);
   box-shadow: var(--shadow-card);
   transition: border-color 150ms ease, box-shadow 150ms ease;
@@ -218,21 +223,92 @@
   gap: var(--space-sm);
 }
 .composer-hint {
+  margin-inline-end: auto;
   font-size: .75rem;
   color: var(--text-tertiary);
 }
 .composer-send {
-  min-height: 2.125rem;
-  padding: .35rem 1rem;
-  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.375rem;
+  block-size: 2.375rem;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 120ms ease;
+}
+.composer-send:active:not(:disabled) { transform: scale(0.95); }
+.composer-send .action-glyph svg { width: 1.125rem; height: 1.125rem; }
+.composer-send .action-glyph path { stroke-width: 1.9; }
+
+.composer-shell:has(#question:placeholder-shown) .composer-send.primary {
+  background: var(--bg-subtle);
+  color: var(--text-tertiary);
+  border-color: var(--separator);
+  box-shadow: none;
+}
+.composer-shell:has(#question:placeholder-shown) .composer-send.primary:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.composer-stop {
+  background: var(--text-primary);
+  color: var(--bg-elevated);
+  border: 1px solid transparent;
+  box-shadow: 0 1px 3px rgba(16, 24, 20, 0.16);
+}
+.composer-stop:hover:not(:disabled) {
+  box-shadow: 0 0 0 3px var(--control-border);
+}
+#stop .action-glyph path { fill: currentColor; stroke: none; }
+
+.composer-secondary {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--control-border);
+  font: inherit;
   font-size: .875rem;
+  cursor: pointer;
+}
+.composer-secondary:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+  border-color: var(--text-tertiary);
 }
 
 .chat form > p { margin: 0; font-size: .84rem; padding-inline: .25rem; }
 .chat #chat-status { color: var(--text-secondary); }
 .chat #chat-error { color: var(--danger); font-weight: 500; }
 .chat #chat-error:empty, .chat #chat-status:empty { display: none; }
-.chat-answer[aria-hidden="true"] { white-space: pre-wrap; }
+.chat .message-action, .chat summary, .chat article > small { color: var(--text-secondary); font-size: .82rem; }
+.chat .message-action {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: var(--space-xl);
+  height: var(--space-xl);
+  min-height: 0;
+  padding: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: none;
+}
+.action-glyph, .action-glyph svg { display: block; }
+.message-action .action-glyph svg { width: 1rem; height: 1rem; }
+.message-action .action-glyph path { stroke-width: 1.35; }
+.chat .message-action:not(:disabled):hover { background: var(--hover-bg); }
+.chat .message-action, .chat summary, .composer-bar button { white-space: nowrap; }
+.chat summary { cursor: pointer; }
+.chat .message-action:hover, .chat summary:hover { color: var(--accent); }
+.chat [hidden] { display: none; }
+.chat article > small:not(:empty) { display: block; }
+@media (pointer: coarse), (max-width: 36rem) {
+  .chat .message-action, .composer-send { width: 44px; height: 44px; }
+  .chat .message-action, .chat summary, .composer-bar button { min-height: 44px; }
+}
 
 @media (max-width: 36rem) {
   .composer-hint { display: none; }
@@ -244,4 +320,30 @@
   .chat { grid-template-rows: auto auto auto; }
   .chat #messages { max-block-size: var(--data-scroll-limit); }
   .chat textarea { max-height: none; }
+}
+
+/* Ant Design X welcome & composer layout adjustments under strict CSP */
+textarea[name="hiddenTextarea"] { display: none !important; }
+.chat-empty { display: grid; justify-items: center; gap: var(--space-md); max-width: 32rem; }
+.chat-welcome { display: flex; flex-direction: column; align-items: center; gap: .5rem; padding: 0; background: transparent; }
+.welcome-title { margin: 0 !important; font-size: 1.25rem !important; font-weight: 650 !important; color: var(--text-primary) !important; }
+.welcome-desc { display: block; font-size: .9rem; line-height: 1.65; color: var(--text-secondary); }
+.chat-suggestions { width: 100%; }
+.chat-suggestions-list { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem !important; }
+.suggestion-chip { display: inline-flex; align-items: center; justify-content: center; font: inherit; cursor: pointer; }
+.suggestion-chip h6 { margin: 0; font: inherit; color: inherit; line-height: inherit; }
+.composer-shell { display: flex; flex-direction: column; gap: .35rem; }
+.composer-content { display: flex; align-items: flex-end; gap: var(--space-sm); width: 100%; }
+.composer-input { flex: 1 1 auto; min-width: 0; width: 100%; field-sizing: content; min-height: 2.25rem !important; padding: .2rem 0 !important; }
+.composer-actions { flex: none; display: flex; align-items: center; }
+.composer-footer { display: flex; align-items: center; }
+.composer-edit-banner { padding: .4rem .625rem; border-radius: var(--radius-md); background: var(--surface-tint); color: var(--accent); font-size: .8125rem; }
+.composer-actions-group { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.composer-shell .composer-send { min-width: 2.375rem !important; border-radius: 50% !important; border: 1px solid transparent; }
+.composer-shell .composer-primary-btn { background: var(--accent); color: var(--on-accent); }
+.composer-shell .composer-primary-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.composer-shell .composer-primary-btn:disabled { background: var(--bg-subtle); color: var(--text-tertiary); border-color: var(--separator); opacity: 1; }
+.composer-shell .composer-stop { background: var(--text-primary) !important; color: var(--bg-elevated) !important; }
+@media (pointer: coarse), (max-width: 36rem) {
+  .composer-shell .composer-send { width: 44px !important; height: 44px !important; min-width: 44px !important; }
 }

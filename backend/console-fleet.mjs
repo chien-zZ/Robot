@@ -12,10 +12,10 @@ function webChannel(replies, store) {
   const handle = replies.handler(event => ({ web: { friends: [event.chat] }, reply: event.settings }),
     (text, cfg, ...args) => store.answer(cfg.reply, text, ...args), reviewReply, webAccount);
   return {
-    async answer(id, messageId, text, settings) {
+    async answer(id, messageId, text, settings, turn) {
       let answer;
-      await handle({ platform: 'web', account: webAccount, kind: 'friend', chat: id, sender: id, id: messageId, text, settings },
-        reply => { answer = reply; });
+      await handle({ platform: 'web', account: webAccount, kind: 'friend', chat: id, sender: id, id: messageId, text, settings, turn },
+        reply => { if (turn?.signal?.aborted) return false; answer = reply; }, turn ? () => !turn.signal.aborted : undefined);
       if (typeof answer !== 'string') throw problem(502, '网页未收到回复，请重试。');
       return answer;
     },

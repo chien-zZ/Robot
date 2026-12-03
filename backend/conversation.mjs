@@ -59,8 +59,9 @@ export function conversationMemory(db) {
   function transaction(work) {
     db.exec('BEGIN IMMEDIATE');
     try {
-      work();
+      const value = work();
       db.exec('COMMIT');
+      return value;
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -68,10 +69,11 @@ export function conversationMemory(db) {
   }
 
   function remember(window, question, reply, member = '', prefs = []) {
-    transaction(() => {
+    return transaction(() => {
       const turn = insert.run(window, question, reply).lastInsertRowid;
       profiles.tag(turn, member, prefs);
       prune.run(window, window, retainedTurns);
+      return turn;
     });
   }
 
@@ -83,6 +85,7 @@ export function conversationMemory(db) {
   }
 
   return { inOrder, history, remember, clear, profiles,
+    revise: (window, turn) => db.prepare('DELETE FROM conversation_turns WHERE window=? AND turn=?').run(window, turn),
     drain: () => Promise.allSettled(pending.values()),
     transcript: window => transcript.all(window, retainedTurns).reverse(),
     ownRecent: (window, prefix) => own.all(prefix, window, prefix, prefix).map(row => row.text),

@@ -1,36 +1,119 @@
 import { api, button, element as el, status } from './ui.js';
 import { removeControl } from './remove.js';
-import { enhanceSelect } from './select.js';
+
+function buildPlatformChoices(hasWechat) {
+  const group = el('fieldset', null, 'platform-choices');
+  group.append(el('legend', '选择平台', 'sr-only'));
+  const options = [
+    { value: 'qq', title: 'QQ', hint: '支持创建多个 QQ 机器人实例', disabled: false },
+    { value: 'wechat', title: '微信', hint: hasWechat ? '已有微信实例，暂不可重复创建' : '支持 1 个个人微信实例', disabled: hasWechat },
+  ];
+  const radios = [];
+  for (const item of options) {
+    const choice = el('label', null, 'platform-choice');
+    const radio = el('input');
+    radio.type = 'radio';
+    radio.name = 'platform';
+    radio.value = item.value;
+    radio.checked = item.value === 'qq';
+    radio.disabled = item.disabled;
+    const copy = el('span', null, 'platform-choice-copy');
+    copy.append(el('strong', item.title), el('small', item.hint));
+    choice.append(radio, copy);
+    group.append(choice);
+    radios.push(radio);
+  }
+  return { group, radios };
+}
+
+function addInstanceDialog(ui) {
+  const { bots, select } = ui;
+  const hasWechat = bots.some(bot => bot.platform === 'wechat');
+  const dialog = el('dialog', null, 'confirmation add-instance-dialog');
+  const panel = el('form', null, 'add-instance-form');
+  const heading = el('h2', '添加机器人实例');
+  heading.id = 'add-instance-heading';
+  const desc = el('p', '选择要创建的实例平台，创建后使用对应手机端扫码登录。', 'add-instance-desc');
+  desc.id = 'add-instance-desc';
+  dialog.setAttribute('aria-labelledby', heading.id);
+  dialog.setAttribute('aria-describedby', desc.id);
+
+  const { group, radios } = buildPlatformChoices(hasWechat);
+  const error = el('p');
+  error.setAttribute('role', 'alert');
+  const cancel = button('取消', () => dialog.close());
+  const confirm = el('button', '确认', 'primary');
+  confirm.type = 'submit';
+  const actions = el('div', null, 'actions');
+  actions.append(cancel, confirm);
+  panel.append(heading, desc, group, error, actions);
+  dialog.append(panel);
+
+  let busy = false;
+  let handled = false;
+  let trigger = null;
+  const setDisabled = locked => {
+    cancel.disabled = confirm.disabled = locked;
+    radios[0].disabled = locked;
+    radios[1].disabled = locked || hasWechat;
+  };
+  dialog.addEventListener('click', event => { if (!busy && event.target === dialog) dialog.close(); });
+  dialog.oncancel = event => { if (busy) event.preventDefault(); };
+  dialog.addEventListener('close', () => { if (!handled && trigger?.isConnected) trigger.focus(); });
+  panel.onsubmit = async event => {
+    event.preventDefault();
+    if (busy) return;
+    const platform = radios.find(radio => radio.checked)?.value || 'qq';
+    busy = true;
+    setDisabled(true);
+    confirm.textContent = '正在创建…';
+    error.textContent = '';
+    try {
+      const result = await api('bots/add', { platform });
+      handled = true;
+      dialog.close();
+      if (ui.fresh()) await select(result.slot);
+    } catch (failure) {
+      if (failure.status === 401) {
+        handled = true;
+        dialog.close();
+        if (ui.fresh()) ui.fail(failure);
+      } else error.textContent = failure.message;
+    } finally {
+      busy = false;
+      setDisabled(false);
+      confirm.textContent = '确认';
+    }
+  };
+  return {
+    dialog,
+    open(opener) {
+      trigger = opener ?? trigger;
+      handled = false;
+      radios[0].checked = true;
+      radios[1].checked = false;
+      setDisabled(false);
+      error.textContent = '';
+      dialog.showModal();
+      radios[0].focus();
+    },
+  };
+}
 
 function accountList(ui) {
-  const { bots, selected, select, run } = ui;
+  const { bots, selected, select } = ui;
   const list = el('section', null, 'account-list');
   list.setAttribute('aria-labelledby', 'account-list-title');
   const bar = el('div', null, 'section-label');
-  const platform = el('select');
-  platform.setAttribute('aria-label', '实例平台');
-  for (const [value, label] of [['qq', 'QQ'], ['wechat', '微信']]) {
-    const option = el('option', label);
-    option.value = value;
-    option.disabled = value === 'wechat' && bots.some(bot => bot.platform === 'wechat');
-    platform.append(option);
-  }
-  const addLabel = () => '添加 ' + platform.selectedOptions[0].textContent + ' 实例';
-  const add = button('添加 QQ 实例', () => run(async () => {
-    add.disabled = platform.disabled = true;
-    add.textContent = '正在启动…';
-    try { const result = await api('bots/add', { platform: platform.value }); select(result.slot); }
-    finally { add.disabled = platform.disabled = false; add.textContent = addLabel(); }
-  }), 'primary');
-  platform.onchange = () => { add.textContent = addLabel(); };
-  const actions = el('div', null, 'actions');
-  actions.append(enhanceSelect(platform), add);
+  const addDialog = addInstanceDialog(ui);
+  const add = button('添加', () => addDialog.open(add), 'primary');
+  add.setAttribute('aria-label', '添加实例');
   const title = el('h2', '账号实例 · ' + bots.length);
   title.id = 'account-list-title';
-  bar.append(title, actions);
-  list.append(bar);
+  bar.append(title, add);
+  list.append(bar, addDialog.dialog);
   if (!bots.length) {
-    list.append(el('p', '当前尚无受管实例，请在右上方选择平台并添加。', 'robot-empty-hint'));
+    list.append(el('p', '当前尚无受管实例，请点击右上方“添加”创建。', 'robot-empty-hint'));
     return list;
   }
   const rows = el('div', null, 'account-rows');
@@ -121,7 +204,7 @@ export function robots(ui) {
   view.append(workspace);
   if (!selected) {
     const empty = el('section', null, 'panel empty-state');
-    empty.append(el('h2', '还没有机器人实例'), el('p', '选择 QQ 或微信并添加第一个实例，再用手机扫码登录。'));
+    empty.append(el('h2', '还没有机器人实例'), el('p', '点击“添加”选择 QQ 或微信创建第一个实例，再用手机扫码登录。'));
     workspace.append(accounts, empty);
     return;
   }
