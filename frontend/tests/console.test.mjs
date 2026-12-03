@@ -462,7 +462,7 @@ test('模型池支持添加、排序、协议切换联动、删除与 401 登录
   setVal(cards[1], 'input[placeholder*="gpt-4.1"]', 'm-second');
   setVal(cards[1], 'input[type=password]', 'k-second');
 
-  // Switch candidate 2 to responses and enable webSearch, then move it up to #1
+  // Switch candidate 2 to responses and enable webSearch, then verify switching back to chat resets webSearch
   const proto2 = cards[1].querySelector('select');
   const webSearch2 = cards[1].querySelector('.pool-capability input[type=checkbox]');
   assert.equal(webSearch2.disabled, true);
@@ -471,19 +471,31 @@ test('模型池支持添加、排序、协议切换联动、删除与 401 登录
   assert.equal(webSearch2.disabled, false);
   webSearch2.checked = true;
   webSearch2.onchange();
+  proto2.value = 'chat';
+  proto2.onchange();
+  assert.equal(webSearch2.checked, false);
+  assert.equal(webSearch2.disabled, true);
+  proto2.value = 'responses';
+  proto2.onchange();
+  webSearch2.checked = true;
+  webSearch2.onchange();
 
   cards[1].querySelector('button[aria-label="上移候选 2"]').click();
   const reordered = ui.view.querySelectorAll('.pool-card');
   assert.equal(reordered[0].querySelector('input[type=url]').value, 'https://second.test/v1');
   assert.equal(reordered[0].querySelector('.pool-rank').textContent, '#1 主用');
 
+  // Delete second candidate and confirm only #1 remains in DOM and saved payload
+  reordered[1].querySelector('button[aria-label="删除候选 2"]').click();
+  assert.equal(ui.view.querySelectorAll('.pool-card').length, 1);
+
   // Save pool
   ui.view.querySelector('[type=submit]').click();
   await tick();
+  assert.equal(savedPayload.pool.length, 1);
   assert.equal(savedPayload.pool[0].model, 'm-second');
   assert.equal(savedPayload.pool[0].protocol, 'responses');
   assert.equal(savedPayload.pool[0].webSearch, true);
-  assert.equal(savedPayload.pool[1].model, 'm-first');
   assert.equal(ui.view.querySelectorAll('.pool-card')[0].querySelector('[type=password]').value, '');
 
   // Trigger 401 on test

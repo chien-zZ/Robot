@@ -1,0 +1,47 @@
+﻿sequenceDiagram
+    autonumber
+    participant User as "QQ / 微信 / Web 用户"
+    participant Reply as "reply.mjs [CHANGED]"
+    participant Pool as "model-pool.mjs [NEW]"
+    participant Adapter as "model-adapter.mjs [NEW]"
+    participant WebAns as "web-answer.mjs [CHANGED]"
+    participant Cand1 as "候选 #1 (responses)"
+    participant Cand2 as "候选 #2 (chat)"
+
+    User->>Reply: sends message into respond()
+    Reply->>Pool: creates per-turn modelSession (unpinned)
+
+    rect rgb(246, 243, 236)
+        Note over Reply,Cand2: 起手选模阶段：本轮首次模型调用（preference / knowledge_answer / answer）
+        Reply->>Pool: calls executeWithPool() (deducts 1 logical modelBudget)
+        Pool->>Pool: calls orderCandidates() (skips cooled-down; earliest-expiry if all cooled)
+
+        Pool->>Adapter: builds /responses request before retry fetch (15s TTFT)
+        Adapter->>Cand1: posts /responses
+        Cand1-->>Adapter: fails connectivity (TTFT timeout / 5xx / 429 / 401 / 200 error)
+        Pool->>Pool: calls markFailure() (sets cooldown) & logs attempt_failed
+
+        Pool->>Adapter: rebuilds /chat/completions request with Chat tools[]
+        Adapter->>Cand2: posts /chat/completions (SSE with monotonic ttftDeadline)
+        Cand2-->>Adapter: streams response (strips think tags, merges delta.tool_calls)
+        Adapter-->>Pool: returns normalized text, toolCalls, finishReason, refused
+        Pool->>Pool: pins modelSession to Cand2, calls markSuccess(), logs switched
+    end
+
+    rect rgb(234, 245, 239)
+        Note over Reply,Cand2: 整轮锁死阶段：后续工具回传与审核只调 Cand2，不再切模型
+        opt toolCalls returned
+            WebAns->>WebAns: executes local turnTools (time / url / reminder / calc)
+            WebAns->>Pool: calls postPinned(Cand2) with normalized tool_calls + role tool
+            Pool->>Cand2: posts directly to pinned Cand2 (no failover)
+            Cand2-->>WebAns: returns final answer
+        end
+
+        Reply->>Pool: calls auditReply() on pinned Cand2 (no failover)
+        Pool->>Cand2: posts audit request
+        Cand2-->>Adapter: returns verdict or JSON
+        Adapter-->>Reply: calls extractVerdict() / extractJson()
+        Note over Reply,Cand2: 已接通后的断流 / content_filter / 审核失败一律走现有业务兜底
+    end
+
+    Reply-->>User: delivers approved reply or service fallback

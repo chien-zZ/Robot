@@ -70,6 +70,9 @@ function validateCandidate(raw, prevById, key, seenIds) {
   const enabled = raw.enabled !== false;
   let ttftTimeoutMs;
   if (raw.ttftTimeoutMs !== undefined && raw.ttftTimeoutMs !== null && raw.ttftTimeoutMs !== '') {
+    if (!['number', 'string'].includes(typeof raw.ttftTimeoutMs)) {
+      throw problem(422, '首字超时需为 3000–120000 毫秒的整数');
+    }
     const num = Number(raw.ttftTimeoutMs);
     if (!Number.isInteger(num) || num < 3000 || num > 120000) {
       throw problem(422, '首字超时需为 3000–120000 毫秒的整数');
@@ -78,7 +81,9 @@ function validateCandidate(raw, prevById, key, seenIds) {
   }
   if (raw.apiKey != null && typeof raw.apiKey !== 'string') throw problem(422, 'API Key 需要填写文本');
   const apiKey = raw.apiKey ?? '';
-  if (prev?.secret && base !== prev.base && !apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
+  if (/[\r\n\0]/u.test(apiKey) || apiKey.length > 512) throw problem(422, 'API Key 格式无效');
+  const prevBase = prev?.base ? (() => { try { return urlFor(prev.base); } catch { return prev.base; } })() : '';
+  if (prev?.secret && base !== prevBase && !apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
   const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
   return {
     id, label, base, model, secret, protocol, webSearch, enabled,
@@ -219,7 +224,8 @@ export class ConsoleStore {
       raw = input.pool.find(item => item?.id === input.candidateId);
       if (!raw) throw problem(422, '未找到要测试的候选模型');
     } else {
-      const firstPrev = [...prevById.values()][0];
+      const prevList = [...prevById.values()];
+      const firstPrev = prevList.find(item => item.enabled) ?? prevList[0];
       raw = {
         id: firstPrev?.id ?? 'primary',
         label: input.label ?? firstPrev?.label ?? '主模型',
@@ -283,7 +289,7 @@ export class ConsoleStore {
       }
       Object.assign(next, mirrorPrimary(next.pool));
     } else if (input.mode !== 'fixed') {
-      const firstPrev = previousPool[0];
+      const firstPrev = previousPool.find(item => item.enabled) ?? previousPool[0];
       const single = validateCandidate({
         id: firstPrev?.id ?? 'primary',
         label: input.label ?? firstPrev?.label ?? '主模型',

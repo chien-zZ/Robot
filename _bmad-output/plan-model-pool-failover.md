@@ -129,3 +129,31 @@ context:
 
 **Manual checks (if no CLI):**
 - Render `#model` in real browser (`ego-browser`) at desktop (`1280px`) and narrow (`375px`) viewports covering populated pool, empty/add candidate, test error, save success, and 401 state; save screenshots to `tmp/` and visually inspect against `AGENTS.md` §7.3's 4 checks.
+
+
+## Code Review
+
+### 2026-12-03
+
+**Code review complete.** 0 `decision-needed`, 15 `patch`, 0 `defer`, 3 rejected.
+
+- [x] [Review][Patch] F1 (high): SSE `markConnected()` pins prematurely on role-only/reasoning/commentary frames before visible content, tool_calls, refusal, or completion (`state.hasOutput` unused) [backend/model-adapter.mjs:345]
+- [x] [Review][Patch] F2 (high): Unpinned non-streaming calls arm 15s `ttftTimeoutMs` instead of 45s `nonStreamTimeoutMs`, prematurely aborting healthy slower non-streaming requests [backend/model-pool.mjs:198]
+- [x] [Review][Patch] F3 (high): `fenceWrap` regex consumes single-line fenced verdicts like ```` ```ALLOW``` ```` as language tag, causing valid audit verdicts to fail [backend/model-adapter.mjs:8]
+- [x] [Review][Patch] F4 (high): `upstreamErrorPayload` misses Responses `{ status: 'failed', output: [], error: null }` and `handleResponsesEvent` omits `item.response?.error?.message` [backend/model-adapter.mjs:105]
+- [x] [Review][Patch] F5 (high): Throwing on failover HTTP statuses or non-SSE 200 without cancelling `response.body` leaks undici keep-alive connections [backend/reply.mjs:331]
+- [x] [Review][Patch] F6 (high): Unpinned `supplementSearch` returns `{ skip: true }` inside `client.select`, pinning a non-search candidate and skipping eligible `responses+webSearch` candidates [backend/web-answer.mjs:516]
+- [x] [Review][Patch] F7 (medium): SSE EOF drops trailing frame lacking blank line; null `response.body` / `data: null` / non-array `content` / null `tool_calls` entries throw raw `TypeError`; `readWithIdleTimeout` timer lacks `.unref()` [backend/model-adapter.mjs:381]
+- [x] [Review][Patch] F8 (medium): `ModelBudgetExceeded` check via `error.name` is dead code; pinned mid-turn connectivity failures skip `cooldown.markFailure`; overly broad `error instanceof TypeError` classifies internal bugs as `network_error` [backend/model-pool.mjs:159]
+- [x] [Review][Patch] F9 (medium): `runPlainCompletion` calls `client.postPinned` inside `client.select` on `/responses` -> `/chat/completions` fallback, double-counting budget and nesting timers [backend/reply.mjs:384]
+- [x] [Review][Patch] F10 (medium): Legacy `api.nbility.ai` with explicit `protocol: 'chat'` and omitted `webSearch` sets `webSearch: true` [backend/model-pool.mjs:51]
+- [x] [Review][Patch] F11 (medium): `console-store.mjs` accepts single-element array in `ttftTimeoutMs`, allows `\r/\n/\0` in `apiKey`, compares unnormalized `prev.base`, and matches disabled `pool[0]` on legacy fallback [backend/console-store.mjs:72]
+- [x] [Review][Patch] F12 (medium): Frontend in-flight `test` finishing after `submitPoolSave` can overwrite new card status; non-finite `ttftTimeoutMs` serializes as `null`; `.pool-card[data-enabled=false]` opacity traps `.select-popover` [frontend/src/model.js:99]
+- [x] [Review][Patch] F13 (medium): `trace-query.mjs` omits `attempts` from metadata allowlist; `frontend/src/traces.js` lacks Chinese labels for `attempt_failed` and `switched` [backend/trace-query.mjs:83]
+- [x] [Review][Patch] F14 (medium): Fill 11 verified test coverage gaps (64 KB HTTP POST limit, actual trace secret echo redaction, `degradeChatRoute`, `runPlainCompletion` fallback, disabled candidates & 422 pool validation, `webSearch: false` & `supplementSearch` gating, `parentSignal.aborted` isolation, `testCandidate` cooldown isolation, `non_sse`/`invalid_json` failover, `search-review.mjs` fenced JSON, frontend delete & `responses`->`chat` reset) [backend/tests/model-pool.test.mjs:1]
+- [x] [Review][Patch] F15 (low): Preserve `reasoning_content` and round-scoped synthetic `call_${round}_${index}` in `buildNextBody`; clean unused `unavailableToolReply`/`chatText` exports if unreferenced [backend/web-answer.mjs:215]
+
+**Rejected**
+- Multi-chunk implicit `</think>` full-stream buffering (`backend/model-adapter.mjs:236`) — low / rejected: suppressing arbitrary chunks before seeing a later `</think>` requires buffering the entire stream and breaks real-time streaming.
+- Single-endpoint `backend/knowledge/src/myproject_kb` (`intent-alignment` Reading 4) — false / out of scope: Robot's reply runtime only calls `/v1/evidence` retrieval and runs LLM generation in Node.
+- Legacy `api.nbility.ai` default heuristic (`intent-alignment` Reading 5) — false / out of scope: explicitly preserved by `plan-model-pool-failover.md` Design Notes for backward-compatible hydration of legacy rows.

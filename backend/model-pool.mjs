@@ -1,4 +1,5 @@
 import { record } from './agent-trace.mjs';
+import { ModelBudgetExceeded } from './model-budget.mjs';
 
 export const DEFAULT_TTFT_TIMEOUT_MS = 15000;
 export const DEFAULT_NON_STREAM_TIMEOUT_MS = 45000;
@@ -48,9 +49,8 @@ export function normalizePool(settings = {}) {
   const protocol = settings?.protocol === 'responses' || settings?.protocol === 'chat'
     ? settings.protocol
     : (isNbility ? 'responses' : 'chat');
-  const webSearch = typeof settings?.webSearch === 'boolean'
-    ? (protocol === 'responses' && settings.webSearch)
-    : isNbility;
+  const webSearch = protocol === 'responses' &&
+    (typeof settings?.webSearch === 'boolean' ? settings.webSearch : isNbility);
   return [{
     id: 'primary',
     label: '主模型',
@@ -156,7 +156,9 @@ export function createModelSession() {
 export function classifyFailoverError(error, parentSignal) {
   if (parentSignal?.aborted) return { eligible: false, reason: 'parent_aborted' };
   if (!error) return { eligible: false, reason: 'unknown' };
-  if (error.name === 'ModelBudgetExceeded') return { eligible: false, reason: 'budget_exceeded' };
+  if (error instanceof ModelBudgetExceeded || error.name === 'ModelBudgetExceeded') {
+    return { eligible: false, reason: 'budget_exceeded' };
+  }
   if (error.name === 'UpstreamFailoverError') {
     return {
       eligible: Boolean(error.failoverEligible && !error.hasOutput),
@@ -172,7 +174,9 @@ export function classifyFailoverError(error, parentSignal) {
     return { eligible: !error.hasOutput, reason: 'timeout' };
   }
   const causeCode = error.cause?.code ?? error.code;
-  if (error instanceof TypeError || (typeof causeCode === 'string' && networkErrorCodes.has(causeCode))) {
+  const isFetchTypeError = error instanceof TypeError &&
+    (/fetch|network|connect|socket|econn|enotfound|dns|tls|ssl|abort|timeout/iu.test(error.message) || Boolean(error.cause));
+  if (isFetchTypeError || (typeof causeCode === 'string' && networkErrorCodes.has(causeCode))) {
     return { eligible: !error.hasOutput, reason: 'network_error' };
   }
   return { eligible: false, reason: 'non_failover' };
@@ -195,7 +199,8 @@ async function runAttempt(candidate, { parentSignal, stream, pinned, pin, runCan
     timer.unref?.();
   };
 
-  armTimer(pinned && !stream ? nonStreamTimeoutMs : ttftTimeoutMs, pinned && !stream ? 'Attempt' : 'TTFT');
+  const initialMs = stream ? ttftTimeoutMs : (pinned ? nonStreamTimeoutMs : (candidate.ttftTimeoutMs ?? nonStreamTimeoutMs));
+  armTimer(initialMs, stream ? 'TTFT' : 'Attempt');
 
   const clearTtft = () => {
     if (timer) { clearTimeout(timer); timer = null; }
@@ -228,9 +233,15 @@ export async function executeWithPool({
 }) {
   parentSignal?.throwIfAborted();
   if (session.pinned && session.candidate) {
-    return runAttempt(session.candidate, {
-      parentSignal, stream, pinned: true, pin: () => {}, runCandidate,
-    });
+    try {
+      return await runAttempt(session.candidate, {
+        parentSignal, stream, pinned: true, pin: () => {}, runCandidate,
+      });
+    } catch (error) {
+      const info = classifyFailoverError(error, parentSignal);
+      if (info.eligible) cooldown.markFailure(session.candidate, info, now());
+      throw error;
+    }
   }
   const ordered = orderCandidates(pool, cooldown, now()).slice(0, maxAttempts);
   if (!ordered.length) throw Error('没有可用的候选模型');

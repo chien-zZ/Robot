@@ -56,7 +56,11 @@
 }
 
 .pool-card[data-enabled=false] {
-  opacity: .72;
+  background: var(--bg-subtle);
+}
+
+.pool-card[data-enabled=false] .pool-card-name {
+  color: var(--text-secondary);
 }
 
 .pool-card-head {

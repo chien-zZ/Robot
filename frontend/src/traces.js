@@ -10,6 +10,7 @@ const statuses = {
   POLICY_VIOLATION: '违反回复规则', ALLOW: '审核通过', timeout: '模型超时', network_error: '模型网络错误',
   http_error: 'HTTP 请求失败', invalid_json: '模型响应格式错误', running: '处理中', ended: '处理结束',
   failed: '处理失败', sent: '提醒已发送', revoked: '已撤销', prepare_failed: '发送准备失败',
+  attempt_failed: '候选尝试失败', switched: '已切换备选模型',
 };
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
 const label = (labels, key) => Object.hasOwn(labels, key) ? labels[key] : key;

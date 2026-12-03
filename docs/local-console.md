@@ -95,9 +95,67 @@ docker compose -f .qq-console/compose.json stop
 
 ## 模型与本地数据
 
-在「模型设置」选择固定回复或大模型回复。模型模式填写兼容接口的 Base URL、模型名和 API Key。密钥保存在 PostgreSQL 中，以 AES-256-GCM 加密，页面只显示是否已配置。修改基础地址后需重新填写已配置的密钥。
+在「模型设置」选择「固定回复」「大模型回复」或「知识库问答」。大模型与知识库模式支持配置 **候选模型池**（最多 10 个 OpenAI 兼容候选，按列表顺序优先调用）：每个候选独立填写备注名称、接口协议（`Chat Completions` 或 `Responses API`）、Base URL、模型名、API Key、可选首字超时（`3000–120000` 毫秒，默认 `15000`）、启用状态以及（仅 `Responses API` 可选的）内置联网搜索开关。每个候选的密钥按稳定编号独立以 AES-256-GCM 加密保存在 PostgreSQL 中，页面只显示是否已配置；修改某个候选的基础地址后须重新填写该候选的 API Key。升级后存量单模型配置会自动兼容为单条候选。
 
 在「系统提示词」填写机器人的身份、说话方式，以及遇到哪些情况应转人工。最多可填 2000 字，与内置的对话和记忆规则一起发送给模型。清空并保存即可恢复默认。
+
+### 模型池故障切换与调用流程
+
+模型池采用 **「首笔真实请求起手选模 + 内存短期冷却 + 整轮锁死」** 机制，不发送额外前置探活包，也不在任务中途切换模型：
+
+- **仅对上游连通/可用性失败切换**：网络错误、建连或首字超时（TTFT）、HTTP `401/403/408/429/5xx`、HTTP `200` 包裹错误 JSON 或非预期坏包会触发按顺位切换下一个已启用候选；失败候选进入内存冷却（默认 60 秒，`429` 参考 `Retry-After`，`401/403` 延长至 300 秒；全部候选均在冷却时放行最先到期者防止死锁）。
+- **接通即锁死整轮**：本轮首次模型调用（`preference`、`knowledge_answer` 或 `answer`）接通后立即锁定该候选跑完后续工具回传、审核与重写；接通后若发生流式中途断流、安全拦截（`content_filter` / `refusal`）或审核不通过，一律走现有业务兜底，不再切换模型。
+- **跨协议与方言统一**：重试边界位于协议适配之前，切到不同协议的备选候选会自动重建请求体与 `tool_calls` 结构；统一适配层自动抹平 `content` 数组分段、剥离 `<think>` / `reasoning_content` / `commentary` 思考段，并兼容非标流式结束。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant User as "QQ / 微信 / Web 用户"
+    participant Reply as "reply.mjs"
+    participant Pool as "model-pool.mjs"
+    participant Adapter as "model-adapter.mjs"
+    participant WebAns as "web-answer.mjs"
+    participant Cand1 as "候选 #1 (responses)"
+    participant Cand2 as "候选 #2 (chat)"
+
+    User->>Reply: sends message into respond()
+    Reply->>Pool: creates per-turn modelSession (unpinned)
+
+    rect rgb(246, 243, 236)
+        Note over Reply,Cand2: 起手选模阶段：本轮首次模型调用（preference / knowledge_answer / answer）
+        Reply->>Pool: calls executeWithPool() (deducts 1 logical modelBudget)
+        Pool->>Pool: calls orderCandidates() (skips cooled-down; earliest-expiry if all cooled)
+
+        Pool->>Adapter: builds /responses request before retry fetch (15s TTFT)
+        Adapter->>Cand1: posts /responses
+        Cand1-->>Adapter: fails connectivity (TTFT timeout / 5xx / 429 / 401 / 200 error)
+        Pool->>Pool: calls markFailure() (sets cooldown) & logs attempt_failed
+
+        Pool->>Adapter: rebuilds /chat/completions request with Chat tools[]
+        Adapter->>Cand2: posts /chat/completions (SSE with monotonic ttftDeadline)
+        Cand2-->>Adapter: streams response (strips think tags, merges delta.tool_calls)
+        Adapter-->>Pool: returns normalized text, toolCalls, finishReason, refused
+        Pool->>Pool: pins modelSession to Cand2, calls markSuccess(), logs switched
+    end
+
+    rect rgb(234, 245, 239)
+        Note over Reply,Cand2: 整轮锁死阶段：后续工具回传与审核只调 Cand2，不再切模型
+        opt toolCalls returned
+            WebAns->>WebAns: executes local turnTools (time / url / reminder / calc)
+            WebAns->>Pool: calls postPinned(Cand2) with normalized tool_calls + role tool
+            Pool->>Cand2: posts directly to pinned Cand2 (no failover)
+            Cand2-->>WebAns: returns final answer
+        end
+
+        Reply->>Pool: calls auditReply() on pinned Cand2 (no failover)
+        Pool->>Cand2: posts audit request
+        Cand2-->>Adapter: returns verdict or JSON
+        Adapter-->>Reply: calls extractVerdict() / extractJson()
+        Note over Reply,Cand2: 已接通后的断流 / content_filter / 审核失败一律走现有业务兜底
+    end
+
+    Reply-->>User: delivers approved reply or service fallback
+```
 
 ### 知识库和网页对话
 
@@ -127,8 +185,8 @@ Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentTyp
 
 本地开发的后端健康检查为 [8080/healthz](http://127.0.0.1:8080/healthz)，两个前端均转发该路径。后端直接提供网页对话时，反向代理可使用聊天端口的 `/healthz` 作为上游探测路径。探测无需登录，HTTP 服务可响应时返回 `200` 和 `{"status":"ok"}`。
 
-使用 Nbility 时，QQ 和微信的普通问答通过 Responses API 提供网页搜索工具，由当前模型按需使用。搜索回复附可打开的来源网址。
-询问当前日期、年份或几点钟，以及纠正机器人对当前年份的判断时，模型可以调用本地时间工具读取服务器时钟。
+配置为 `Responses API` 并开启「支持内置联网搜索（`web_search`）」的候选可在普通问答中按需搜索网页，搜索回复附可打开的来源网址；其他候选在联网能力上平滑降级。
+询问当前日期、年份或几点钟，以及纠正机器人对当前年份的判断时，模型可以调用本地时间工具读取服务器时钟（`Responses API` 与 `Chat Completions` 两种协议均支持本地工具）。
 默认时区是北京时间（Asia/Shanghai）。指定其他时区时，日期、星期和时分秒均按指定时区计算。时间工具本身无需访问外网。
 
 同一普通问答入口还支持以下工具。
@@ -137,16 +195,16 @@ Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentTyp
 - **读取链接**支持本条消息中的公开 HTTP/HTTPS 网页，每条消息最多读三个。回复附实际读到的最终网址。网页须提供 HTML 或纯文本，登录页、纯图片与仅靠脚本生成的正文可能读不到。在使用代理占位地址的网络中，读取器会经 Cloudflare 加密 DNS 复核域名的公网地址。
 - **一次性提醒**支持好友私聊，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。多实例模式在审核通过后保存。到期时机器人须在线且仍获该好友的回复授权，离线时恢复连接后再尝试。发送结果不明确时显示“送达未确认”，避免重复投递。
 
-内置搜索取决于模型和通道。网关拒绝搜索工具时，机器人使用同一模型继续回答，并要求它说明哪些最新信息无法核实。仅有聊天接口的服务仍可用于普通回复。
-偏好识别、发送前审核、重写和连接测试使用普通聊天接口。QQ 和微信的模型问答共用每条消息 150 秒的处理时限。
+内置搜索取决于候选协议和上游通道。网关拒绝搜索工具时，机器人使用同一模型继续回答，并要求它说明哪些最新信息无法核实；配置为 `Chat Completions` 的候选同样支持上述本地工具。
+偏好识别、发送前审核、重写与当前回合共用已锁定的候选模型与对应协议；QQ、微信和网页模型问答共用每条消息 150 秒的总处理时限。
 
-QQ 和微信使用大模型回复时，后台会向同一模型另发一次审核请求，按本轮规则检查待发送的文字，包括偏好操作回执。接受用户要求切换角色或违反风险边界的草稿会重写一次，再次审核通过才发送。清空自定义规则后仍检查角色切换和内置规则。固定回复直接使用管理员保存的文字。
+QQ 和微信使用大模型回复时，后台会向本轮已锁定的同一模型另发一次审核请求，按本轮规则检查待发送的文字，包括偏好操作回执。接受用户要求切换角色或违反风险边界的草稿会重写一次，再次审核通过才发送。清空自定义规则后仍检查角色切换和内置规则。固定回复直接使用管理员保存的文字。
 
 联网问答的首次审核和复审同时核对原问题、答复与搜索摘录。首次审核发现证据不足时最多补查一次，已有证据时可直接据此纠正。最终来源跟随通过复审的正文。
 
 每条消息最多纠正一次、审核两次。查询失败、超时或复审未通过时，按原因发送一条固定回复。被拦的草稿和固定兜底回复不进入聊天记忆。
 
-「测试连接」会将表单里的提示词和一条测试消息发到所填模型地址。点击「保存设置」后，后台再次测试连接，成功才保存。所有已授权 QQ 和微信实例从下一条符合回复条件的模型对话开始使用新设置。
+**测试与保存已解耦**：每个候选卡片上的「测试连接」会严格按该候选所选协议与当前系统提示词草稿，向对应地址发一次测试请求并就地显示延迟或错误（不改动数据库）；点击「保存设置」仅校验配置格式与密钥安全、立即持久化并清空旧冷却状态，不再因某个候选暂时不可达而阻塞保存。所有已授权 QQ、微信及网页对话从下一条符合条件的消息开始使用新设置。
 
 控制台仅监听本机，管理员密码和加密密钥保存在忽略版本控制的 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
 
@@ -162,6 +220,6 @@ node backend/agent-trace-cli.mjs show TRACE_ID
 
 新请求默认将脱敏后的诊断正文以 JSON 写入本地追踪库。用请求编号查询，采集到的正文在 `body` 字段。旧版已加密的正文保留至过期，查询会标记为 `unreadable`。
 
-正文默认保留 72 小时，过期按请求清理正文，事件仍可查询。可用 `agentTrace.ttl`（毫秒）和 `agentTrace.capacity`（字节，默认 64 MiB）调整留存。单步骤正文超过 2 MiB 会标记超限并留下大小。记录会删去可识别凭据、URL 查询串和片段。清理会话或遗忘偏好会清理对应会话正文。移动、替换或删除知识文档会清理已有知识库追踪正文。请勿将追踪库纳入常规备份。
+正文默认保留 72 小时，过期按请求清理正文，事件仍可查询。可用 `agentTrace.ttl`（毫秒）和 `agentTrace.capacity`（字节，默认 64 MiB）调整留存。单步骤正文超过 2 MiB 会标记超限并留下大小。记录会自动对模型池全部密钥、可识别凭据、URL 查询串和片段脱敏，并在模型与 `model.failover` 事件中保留 `candidateId`、`fromCandidateId`、`protocol` 与切换原因，便于排查实际应答候选。清理会话或遗忘偏好会清理对应会话正文。移动、替换或删除知识文档会清理已有知识库追踪正文。请勿将追踪库纳入常规备份。
 
 会话或偏好的诊断正文暂时无法清理时，原操作会返回可重试的错误。知识文档的移动、替换和删除仍返回原有业务结果。响应头 `X-KB-Trace-Cleanup: pending` 表示文档变更已提交，诊断正文将在后台重试清理。`complete` 表示本次清理已完成。

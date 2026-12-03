@@ -330,6 +330,7 @@ function createPoolClient({ pool, secrets, session, signal, cooldown, now, takeM
     }, secrets, { candidateId: candidate.id, protocol: candidate.protocol });
     if (!response.ok) {
       if (isFailoverHttpStatus(response.status)) {
+        response.body?.cancel?.().catch(() => {});
         throw new UpstreamFailoverError('模型请求失败 HTTP ' + response.status, {
           code: 'http_' + response.status,
           status: response.status,
@@ -353,11 +354,15 @@ function createPoolClient({ pool, secrets, session, signal, cooldown, now, takeM
   }
 
   return {
+    pool,
+    session,
     postCandidate,
-    select(runCandidate, { purpose, stream = false }) {
+    select(runCandidate, { purpose, stream = false, candidates = pool }) {
       signal.throwIfAborted();
+      if (session.pinned && !candidates.some(c => c.id === session.candidate?.id)) return Promise.resolve(null);
+      if (!candidates.length) return Promise.resolve(null);
       takeModelCall(purpose);
-      return executeWithPool({ pool, session, parentSignal: signal, cooldown, now, stream, runCandidate });
+      return executeWithPool({ pool: candidates, session, parentSignal: signal, cooldown, now, stream, runCandidate });
     },
     postPinned(candidate, path, body, purpose, { stream = false } = {}) {
       signal.throwIfAborted();
@@ -386,7 +391,7 @@ async function runPlainCompletion(client, system, messages, purpose, { turn, sig
           const err = [details.error?.code, details.error?.param, details.error?.message].join(' ');
           if ([404, 405].includes(result.response.status) || chatOnly.test(err)) {
             const fallback = buildChatRequest(candidate.model, system, messages);
-            result = await client.postPinned(candidate, fallback.path, fallback.body, purpose, { stream });
+            result = await client.postCandidate(candidate, fallback.path, fallback.body, purpose, attemptCtx, { stream });
           }
         }
       } else {

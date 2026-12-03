@@ -79,32 +79,40 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const body = JSON.parse(options.body);
     calls.push({ url, model: body.model });
-    if (url.startsWith('https://primary.test')) return Response.json({ error: { message: 'down' } }, { status: 503 });
+    if (url.startsWith('https://primary.test')) {
+      return Response.json({ error: { message: 'down secret-one' } }, { status: 503 });
+    }
     const sys = body.messages[0].content;
     if (sys.startsWith('判断当前发言人')) return chatOk('<think>分析</think>\n```json\n{"op":"none"}\n```');
     if (sys.startsWith('你负责发送前审核')) return chatOk('<think>检查</think>ALLOW。');
-    return chatOk('备模型正常回复');
+    return chatOk('备模型正常回复 secret-one secret-two');
   });
 
   const answer = responder(config, { pool });
   const handle = createHandler(config, ':memory:', (text, _, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
   await handle(qqEvent('1', '以后帮我推荐一下午饭？'), text => sent.push(text));
-  assert.deepEqual(sent, ['备模型正常回复']);
+  assert.deepEqual(sent, ['备模型正常回复 secret-one secret-two']);
   // First call (preference) failed on c1, switched to c2, then answer + audit stayed pinned on c2 (never hit c1 again)
   assert.deepEqual(calls.map(c => c.model), ['m1', 'm2', 'm2', 'm2']);
 
   const reader = new DatabaseSync(tracePath, { readOnly: true });
   let traceRow;
-  try { traceRow = reader.prepare('SELECT id FROM trace LIMIT 1').get(); }
-  finally { reader.close(); }
+  let bodies;
+  try {
+    traceRow = reader.prepare('SELECT id FROM trace LIMIT 1').get();
+    bodies = reader.prepare('SELECT content FROM body').all().map(r => r.content).join('\n');
+  } finally { reader.close(); }
   const detail = traceDetail(tracePath, traceRow.id);
   const switched = detail.events.find(e => e.stage === 'model.failover' && e.status === 'switched');
   assert.equal(switched.detail.fromCandidateId, 'c1');
   assert.equal(switched.detail.candidateId, 'c2');
   assert.equal(switched.detail.protocol, 'chat');
   assert.equal(switched.detail.reason, 'http_503');
+  assert.equal(switched.detail.attempts, 2);
   assert.doesNotMatch(JSON.stringify(detail), /secret-one|secret-two/u);
+  assert.match(bodies, /\[redacted\]/u);
+  assert.doesNotMatch(bodies, /secret-one|secret-two/u);
 });
 
 test('TTFT 超时、429 Retry-After、401 长冷却与全冷却最先到期放行', async t => {
@@ -306,7 +314,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   assert.equal((await store.model()).revision, 1);
   assert.equal((await store.model()).pool[0].base, 'http://127.0.0.1:1');
 
-  // Single-candidate test on down-1 -> 502 without mutating DB
+  // Single-candidate test on down-1 -> 502 without mutating DB or global poolCooldown
   await assert.rejects(store.configure({
     revision: 1,
     candidate: {
@@ -315,6 +323,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
     },
   }, false), { status: 502 });
   assert.equal((await store.model()).revision, 1);
+  assert.deepEqual(poolCooldown.snapshot(), {});
 
   // Single-candidate test on up-2 reusing stored encrypted key -> 200 ok
   const tested = await store.configure({
@@ -330,7 +339,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   assert.equal(legacy[0].protocol, 'responses');
   assert.equal(legacy[0].webSearch, true);
 
-  // Verify HTTP API body limit > 16KB allowed for /api/model/save
+  // Verify HTTP API body limit > 16KB allowed (200) and > 64KB rejected (413) for /api/model/save
   const dir = mkdtempSync(join(tmpdir(), 'console-api-limit-'));
   const server = consoleServer({ fleet: { ids: [] }, store, password: 'test-password', assets: dir }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -344,6 +353,29 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   const got = await (await fetch(origin + '/api/model', { headers: { Cookie: cookie } })).json();
   assert.equal(got.pool.length, 2);
   assert.equal(got.pool[0].secret, undefined);
+
+  const largePool = Array.from({ length: 10 }, (_, i) => ({
+    id: `cand_${i}`, label: `候选_${i}`, base: goodBase, model: `m-${i}`,
+    apiKey: 'k'.repeat(200), protocol: 'chat', webSearch: false, enabled: true,
+  }));
+  const largeBody = JSON.stringify({
+    revision: 1, mode: 'model', text: '固定'.repeat(500),
+    systemPrompt: '规'.repeat(1900), pool: largePool,
+    pad: 'x'.repeat(12000),
+  });
+  assert.ok(Buffer.byteLength(largeBody) > 16000 && Buffer.byteLength(largeBody) < 64000);
+  const saveBig = await fetch(origin + '/api/model/save', {
+    method: 'POST',
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: largeBody,
+  });
+  assert.equal(saveBig.status, 200);
+  const tooBig = await fetch(origin + '/api/model/save', {
+    method: 'POST',
+    headers: { Origin: origin, Cookie: cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ revision: 2, mode: 'fixed', text: '固定', pad: 'x'.repeat(65000) }),
+  });
+  assert.equal(tooBig.status, 413);
 });
 
 test('预算公平性：起手跨 2 个故障候选切换至第 3 个候选仅计 1 次逻辑预算', async t => {

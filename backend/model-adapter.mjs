@@ -5,7 +5,7 @@ const thinkBlock = /<think\b[^>]*>[\s\S]*?<\/think>/giu;
 const openThink = /<think\b[^>]*>[\s\S]*$/iu;
 const closeThink = /<\/think>/giu;
 const reasoningTypes = new Set(['reasoning', 'thinking', 'thought']);
-const fenceWrap = /^`{3}(?:[a-z0-9_-]+)?\s*\r?\n?([\s\S]*?)\r?\n?`{3}$/iu;
+const fenceWrap = /^`{3}(?:[a-z0-9_-]+(?=\s*\r?\n))?\s*\r?\n?([\s\S]*?)\r?\n?`{3}$/iu;
 
 export class UpstreamFailoverError extends Error {
   constructor(message, { code = 'upstream_error', status, retryAfter, hasOutput = false, cause } = {}) {
@@ -102,8 +102,8 @@ export function upstreamErrorPayload(data) {
       : data.error.message || data.error.code || data.error.type || '上游模型返回错误';
     return String(detail);
   }
-  if (data.status === 'failed' && !Array.isArray(data.output)) {
-    return String(data.error?.message || '上游模型执行失败');
+  if (data.status === 'failed') {
+    return String(data.error?.message || data.error?.code || '上游模型执行失败');
   }
   return null;
 }
@@ -150,7 +150,7 @@ export function buildResponsesRequest(model, instructions, input, { tools = [], 
 
 function normalizeChatToolCalls(message) {
   if (Array.isArray(message?.tool_calls) && message.tool_calls.length) {
-    return message.tool_calls.map((call, index) => ({
+    return message.tool_calls.filter(call => call && typeof call === 'object').map((call, index) => ({
       call_id: call.id || `call_${index}`,
       name: call.function?.name ?? call.name ?? '',
       arguments: typeof call.function?.arguments === 'string'
@@ -202,11 +202,12 @@ export function parseResponsesResponse(data) {
   }
   const output = data.output.filter(part => part?.phase !== 'commentary');
   const texts = output.filter(item => item?.type === 'message')
-    .flatMap(item => item.content ?? [])
+    .flatMap(item => (Array.isArray(item.content) ? item.content : []))
     .filter(part => part?.type === 'output_text' && typeof part.text === 'string')
     .map(part => part.text);
   const hasRefusal = data.incomplete_details?.reason === 'content_filter' ||
-    output.some(item => item?.type === 'message' && (item.content ?? []).some(part => part?.type === 'refusal'));
+    output.some(item => item?.type === 'message' && Array.isArray(item.content) &&
+      item.content.some(part => part?.type === 'refusal'));
   const toolCalls = output.filter(item => item?.type === 'function_call').map(call => ({
     call_id: call.call_id,
     name: call.name,
@@ -293,7 +294,16 @@ export function createThinkFilter(onText) {
 function mergeStreamToolCalls(map, deltas) {
   if (!Array.isArray(deltas)) return;
   for (const item of deltas) {
-    const index = Number.isInteger(item?.index) ? item.index : 0;
+    if (!item || typeof item !== 'object') continue;
+    let index;
+    if (Number.isInteger(item.index)) {
+      index = item.index;
+    } else if (item.id) {
+      const existing = [...map.entries()].find(([, entry]) => entry.id === item.id);
+      index = existing ? existing[0] : map.size;
+    } else {
+      index = map.size ? Math.max(...map.keys()) : 0;
+    }
     const entry = map.get(index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
     if (item.id) entry.id = item.id;
     if (item.type) entry.type = item.type;
@@ -334,7 +344,8 @@ function handleResponsesEvent(item, state, emitDelta, turn, markConnected) {
     turn?.block?.();
   }
   if (item.type === 'error' || item.type === 'response.failed') {
-    throw new UpstreamFailoverError(item.error?.message || '模型回答未完成', {
+    const message = item.response?.error?.message || item.error?.message || '模型回答未完成';
+    throw new UpstreamFailoverError(message, {
       code: 'upstream_stream_error', hasOutput: state.connected,
     });
   }
@@ -343,13 +354,14 @@ function handleResponsesEvent(item, state, emitDelta, turn, markConnected) {
     throw Error('模型回答未完成');
   }
   if (item.type === 'response.output_item.added') {
-    markConnected();
     if (item.item?.type === 'message' && item.item.phase !== 'commentary') {
       state.messages.add(item.output_index);
+    } else if (item.item?.type === 'function_call') {
+      markConnected();
     }
   }
+  if (item.type === 'response.function_call_arguments.delta') markConnected();
   if (item.type === 'response.output_text.delta' && state.messages.has(item.output_index)) {
-    markConnected();
     emitDelta(item.delta);
   }
   if (item.type === 'response.completed') {
@@ -367,15 +379,21 @@ function handleChatEvent(item, state, emitDelta, turn, markConnected) {
   }
   const choice = item.choices?.find(value => (value?.index ?? 0) === 0);
   if (!choice) return;
-  markConnected();
   if (choice.finish_reason === 'content_filter' || choice.delta?.refusal) {
+    markConnected();
     state.refused = true;
     turn?.block?.();
   }
   const content = extractContentText(choice.delta?.content);
   if (content) emitDelta(content);
-  if (choice.delta?.tool_calls) mergeStreamToolCalls(state.toolMap, choice.delta.tool_calls);
-  if (choice.finish_reason) state.finishReason = choice.finish_reason;
+  if (Array.isArray(choice.delta?.tool_calls) && choice.delta.tool_calls.length) {
+    markConnected();
+    mergeStreamToolCalls(state.toolMap, choice.delta.tool_calls);
+  }
+  if (choice.finish_reason) {
+    markConnected();
+    state.finishReason = choice.finish_reason;
+  }
 }
 
 function readWithIdleTimeout(reader, idleMs) {
@@ -386,6 +404,7 @@ function readWithIdleTimeout(reader, idleMs) {
       reader.cancel(error).catch(() => {});
       reject(error);
     }, idleMs);
+    timer.unref?.();
     reader.read().then(
       result => { clearTimeout(timer); resolve(result); },
       error => { clearTimeout(timer); reject(error); },
@@ -411,6 +430,11 @@ function processSseFrame(frame, path, state, thinkFilter, turn, markConnected) {
       code: 'malformed_envelope', hasOutput: state.connected, cause,
     });
   }
+  if (!item || typeof item !== 'object') {
+    throw new UpstreamFailoverError('上游流式数据格式异常', {
+      code: 'malformed_envelope', hasOutput: state.connected,
+    });
+  }
   if (path === '/responses') {
     const completed = handleResponsesEvent(item, state, chunk => thinkFilter.push(chunk), turn, markConnected);
     if (completed) { thinkFilter.flush(); return completed; }
@@ -424,7 +448,11 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
   if (!response.ok) return response;
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('text/event-stream')) {
+    response.body?.cancel?.().catch(() => {});
     throw new UpstreamFailoverError('模型未提供流式回答。', { code: 'non_sse', hasOutput: false });
+  }
+  if (!response.body) {
+    throw new UpstreamFailoverError('上游流式连接提前结束', { code: 'malformed_envelope', hasOutput: false });
   }
   const ttftDeadline = options.ttftTimeoutMs > 0 ? Date.now() + options.ttftTimeoutMs : 0;
   const state = {
@@ -439,10 +467,11 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
   const emitVisible = value => {
     if (typeof value !== 'string' || !value) return;
     const part = value.slice(0, answerLimit - state.text.length);
+    if (!part) return;
     state.text += part;
-    if (part && !turn?.preparing) {
+    markConnected();
+    if (!turn?.preparing) {
       state.hasOutput = true;
-      markConnected();
       turn?.delta?.(part);
     }
   };
@@ -469,6 +498,10 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
           if (donePayload) return donePayload;
         }
       }
+      if (pending.trim()) {
+        const tail = processSseFrame(pending, path, state, thinkFilter, turn, markConnected);
+        if (tail) return tail;
+      }
       thinkFilter.flush();
       if (path === '/chat/completions' && state.finishReason && state.finishReason !== 'content_filter') {
         return finalizeChatStream(state.text, state.toolMap, state.finishReason, state.refused);
@@ -479,7 +512,7 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
       throw Error('模型回答未完成');
     } finally {
       if (!finished) reader.cancel().catch(() => {});
-      reader.releaseLock();
+      try { reader.releaseLock(); } catch {}
     }
   };
   return response;

@@ -158,13 +158,6 @@ function noConfirmation(intent) {
   return '本轮没有更改提醒。请在私聊中写明具体时间和事项，修改或取消时请指明是哪条提醒。';
 }
 
-export function unavailableToolReply(text, options) {
-  const local = turnTools(text, options);
-  if (local.reminderUnavailable) return local.reminderUnavailable;
-  if (local.intent) return '当前模型未接入提醒工具，本轮没有更改或查询提醒。';
-  if (local.requiresPage) return '当前模型暂时无法读取该网页，请粘贴正文。';
-}
-
 function toolArguments(call) {
   try {
     const args = JSON.parse(call.arguments);
@@ -220,7 +213,13 @@ function buildNextBody(state, calls, messages, round) {
       type: 'function',
       function: { name: call.name, arguments: call.arguments },
     }));
-    const assistant = { role: 'assistant', content: state.lastRawMessage?.content ?? '', tool_calls: toolCalls };
+    const assistant = {
+      role: 'assistant',
+      content: typeof state.lastRawMessage?.content === 'string' ? state.lastRawMessage.content : '',
+      tool_calls: toolCalls,
+      ...(typeof state.lastRawMessage?.reasoning_content === 'string'
+        ? { reasoning_content: state.lastRawMessage.reasoning_content } : {}),
+    };
     const results = calls.map((call, index) => ({
       role: 'tool',
       tool_call_id: call.call_id,
@@ -508,15 +507,15 @@ async function firstWebResponse(client, input, rules, options, needsClock, local
 }
 
 export async function supplementSearch(client, query, signal) {
+  const candidates = (client.pool ?? []).filter(c => c.enabled !== false && c.protocol === 'responses' && c.webSearch);
+  if (!candidates.length) return [];
+  if (client.session?.pinned && !candidates.some(c => c.id === client.session.candidate?.id)) return [];
   const { runResponseAgent } = await import('./response-agent.mjs');
   const result = await runResponseAgent({
     messages: [{ role: 'user', content: query }],
     signal,
     async generate() {
       const initial = await client.select(async (candidate, attemptCtx) => {
-        if (candidate.protocol !== 'responses' || !candidate.webSearch) {
-          return { skip: true };
-        }
         const body = {
           model: candidate.model,
           store: false,
@@ -527,8 +526,8 @@ export async function supplementSearch(client, query, signal) {
         };
         const { response, parsed } = await client.postCandidate(candidate, '/responses', body, 'search_supplement', attemptCtx, { stream: false });
         return { candidate, body, response, parsed };
-      }, { purpose: 'search_supplement', stream: false });
-      if (initial.skip) return '[]';
+      }, { purpose: 'search_supplement', stream: false, candidates });
+      if (!initial) return '[]';
       let { response, parsed, body, candidate } = initial;
       if (!response.ok) {
         const details = await response.json().catch(() => ({}));
@@ -554,11 +553,4 @@ export async function webAnswer(client, input, rules, options = {}) {
   if (local.reminderUnavailable) return local.reminderUnavailable;
   return runWebAgent(client, input, () => firstWebResponse(client, input, rules, options, needsClock, local),
     { ...options, now: options.now ?? Date.now }, needsClock, local);
-}
-
-export async function chatText(response) {
-  if (!response.ok) throw Error('模型请求失败 HTTP ' + response.status);
-  const parsed = parseChatResponse(await response.json());
-  if (!parsed.text) throw Error('模型回复为空');
-  return parsed.text.slice(0, limit);
 }

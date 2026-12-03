@@ -87,6 +87,7 @@ function makeSwitch(labelText, checked, onChange, ariaLabel) {
 
 function serializeCandidate(item) {
   const timeout = item.ttftTimeoutMs.trim();
+  const parsed = Number(timeout);
   return {
     id: item.id,
     label: item.label.trim(),
@@ -96,7 +97,7 @@ function serializeCandidate(item) {
     protocol: item.protocol,
     webSearch: item.protocol === 'responses' && item.webSearch,
     enabled: item.enabled,
-    ...(timeout ? { ttftTimeoutMs: Number(timeout) } : {}),
+    ...(timeout ? { ttftTimeoutMs: Number.isFinite(parsed) ? parsed : timeout } : {}),
   };
 }
 
@@ -309,19 +310,19 @@ function createPoolActions(state, poolList, ui, renderPool) {
           candidate: serializeCandidate(item),
           ...(!state.prompt.disabled && { systemPrompt: state.prompt.value }),
         });
-        if (!ui.fresh()) return;
+        if (!ui.fresh() || !state.candidates.includes(item)) return;
         item.statusTone = 'success';
         item.statusText = result.latencyMs != null
           ? `连接成功（${result.latencyMs} ms），模型已返回测试回复。`
           : '连接成功，模型已返回测试回复。';
       } catch (error) {
-        if (!ui.fresh()) return;
+        if (!ui.fresh() || !state.candidates.includes(item)) return;
         item.statusTone = 'error';
         item.statusText = error.message;
         if (error.status === 401) ui.fail(error);
       } finally {
         item.testing = false;
-        if (ui.fresh()) syncCardStatus(poolList, item);
+        if (ui.fresh() && state.candidates.includes(item)) syncCardStatus(poolList, item);
       }
     },
   };

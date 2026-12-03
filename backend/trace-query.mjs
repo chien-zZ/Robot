@@ -80,7 +80,7 @@ function eventMetadata(row) {
   let source;
   try { source = JSON.parse(row.detail) ?? {}; } catch { source = {}; }
   const detail = {};
-  for (const name of ['ms', 'http', 'attempt', 'nextAttempt']) {
+  for (const name of ['ms', 'http', 'attempt', 'attempts', 'nextAttempt']) {
     if (Number.isSafeInteger(source[name]) && source[name] >= 0) detail[name] = source[name];
   }
   for (const name of ['candidateId', 'fromCandidateId', 'protocol', 'reason']) {
