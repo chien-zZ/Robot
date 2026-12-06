@@ -1,101 +1,94 @@
-# AGENTS.md — AI 开发约束（学员岗位匹配助手实例 v2）
+# AGENTS.md — AI development rules (`回声`)
 
-> 约束 AI 的**决策点**，不是代码风格：读什么、改什么、改多大、什么必须先问、做完怎么证明、以及"以前谁否决过什么"。
+> `回声` (repo `Robot`) is a web chat agent, a QQ/WeChat bot proxy and a knowledge base behind one admin console (§B0).
 >
-> **执行标签**（每条 MUST 必须带其一）：`S` 静态可判（脚本/CI）· `T` 动态可判（测试）· `A` 事前审批（人）· `R` 事后审计（抽样）
+> **Enforcement tags** (every MUST rule carries one): `S` static check (script/CI) · `T` dynamic check (tests) · `A` prior approval (human) · `R` post-hoc audit (sampling)
 
-## §0 元规则（不得删除）
+## §0 Meta rules (do not delete)
 
-- 0.1 **默认只读**：分析、审查、诊断、解释类请求 MUST NOT 修改任何文件。
-- 0.2 **无执行方式不写**：无法归入 S/T/A/R 的要求 MUST NOT 写入本文件。
-- 0.3 **执行预算**：`S+T` MUST ≥ 60%，`A+R` MUST ≤ 40%（按 §1-§7 带标签条目计）。
-- 0.4 **三性**：任何产出 MUST 可追溯、可验证、可回滚；缺一不得交付。
-- 0.5 **就近优先**：子目录 AGENTS.md 优先，且只允许更严，不允许更宽。
-- 0.6 **不得升格**：一次性请求、临时绕过、环境值、凭据 MUST NOT 变成持久规则。
+- 0.1 **Read-only by default**: analysis, review, diagnosis and explanation requests MUST NOT modify any file.
+- 0.2 **No enforcement, no rule**: a requirement that fits none of S/T/A/R MUST NOT be added here.
+- 0.3 **Enforcement budget**: `S+T` MUST be ≥ 45% and `A+R` ≤ 55% of the tagged rules in §1–§7.
+- 0.4 **Three properties**: every output MUST be traceable, verifiable and reversible; missing one blocks delivery.
+- 0.5 **Nearest wins**: a subdirectory AGENTS.md takes precedence and may only be stricter, never looser.
+- 0.6 **No promotion**: one-off requests, temporary workarounds, environment values and credentials MUST NOT become persistent rules.
 
-〔执行：S `python scripts/check_agents.py` 清点 0.2 / 0.3 / 6.1 / 6.3〕
+[enforce: S `python scripts/check_agents.py` counts 0.2 / 0.3 / 6.1 / 6.2]
 
-## §1 授权
+## §1 Authorization
 
-- 1.1 改动按风险分级：`L0` 只读 → `L1` 局部可逆 → `L2` 共享状态 → `L3` 不可逆。判级顺序：会改到工作区之外？→`L2/L3`；改坏了能否一条命令丢弃？→否 `L2`；有他人或其他环境依赖？→`L2`；其余 `L1`。〔执行：A〕
-- 1.2 `L2/L3` MUST 取得覆盖「操作 + 目标 + 影响」的明确授权。同一目标内授权持续有效；目标或影响实质变化时才需重新确认。〔执行：A〕
-- 1.3 受控操作 MUST 逐项授权：`{受控操作清单见 §B2 / P11}`。〔执行：A〕
-- 1.4 不可逆操作 MUST 先声明：范围、顺序、幂等性、备份位置、恢复步骤、影响面。MUST NOT 对未核实的目标路径执行删除或移动。〔执行：A+R〕
-- 1.5 MUST 保留他人未提交改动：不得 reset / stash / 提交 / 推送 / 切分支 / 清理无关工作。交付前后 `git status --porcelain` 只允许出现本轮声明过的路径。〔执行：S〕
+- 1.1 Classify each change: `L0` read-only, `L1` local and reversible, `L2` shared state, `L3` irreversible. Outside the workspace → `L2/L3`; not discardable with one command, or others depend on it → `L2`; else `L1`. [enforce: A]
+- 1.2 `L2/L3` MUST have explicit approval covering operation + target + impact. Approval holds for the same target; ask again only when the target or impact changes materially. [enforce: A]
+- 1.3 Each controlled operation in §B2 (P10) MUST be approved individually. [enforce: A]
+- 1.4 Before an irreversible operation, MUST state scope, order, idempotency, backup, recovery steps and impact; MUST NOT delete or move an unverified path. [enforce: A+R]
+- 1.5 MUST keep others' uncommitted work: no reset / stash / commit / push / branch switch / unrelated cleanup. `git status --porcelain` before and after delivery may show only paths declared this round. [enforce: S+R]
 
-## §2 事实
+## §2 Facts
 
-- 2.1 每个可变事实 MUST 只有一个权威源；派生物 MUST NOT 回写；客户端 MUST NOT 维护并行的第二份真相，MUST NOT 用本地常量替代可配置数据。MUST NOT 从名称、标签、路径推断权限、组织、层级、可见性。〔执行：S+R〕
-- 2.2 引用外部可变配置时 MUST 持久化快照：`值` + `标签` + `版本`；历史投影 MUST 展示快照，MUST NOT 回查当前值。〔执行：S+T〕
-- 2.3 被多个消费方依赖的契约（接口形状、权限码、事件、枚举、认证）变更时 MUST 逐一验证每个消费方；MUST NOT 用一个消费方通过证明兼容。〔执行：T〕
-- 2.4 面向用户的标识 MUST 用业务编号；内部主键 MUST NOT 作展示兜底。〔执行：S〕
+- 2.1 Every mutable fact MUST have one source of truth (§B1); derived artifacts MUST NOT write back; clients MUST NOT keep a second truth or hard-code configurable data. MUST NOT infer permission, ownership or visibility from names, labels or paths. [enforce: R]
+- 2.2 When a contract with several consumers changes (API shape, permission codes, events, enums, auth), MUST verify every §B3 consumer; one passing consumer is not proof. [enforce: T]
 
-## §3 变更
+## §3 Changes
 
-- 3.1 MUST 先读目标文件、相关规则、当前工作区状态，再动手；现有实现只作行为证据，MUST NOT 作应然设计。〔执行：R〕
-- 3.2 新增前 MUST 先搜同职责既有实现，并说明复用结论；MUST NOT 建第二份同职责实现，MUST NOT 留第二份源码树。〔执行：S+R〕
-- 3.3 规模 MUST 用可数阈值，MUST NOT 用"单一职责"类定性描述：单文件 ≤ `600` 行 · 单类依赖注入 ≤ `12` · 单方法 ≤ `80` 行 · 源码单行 ≤ `160` 字符 · 单次交付语义变更 ≤ `400` 行。存量最差值存 baseline（P10），只减不增，MUST NOT 手改。〔执行：S〕
-- 3.4 MUST NOT 为节省篇幅压缩源码：不得合并行、省略换行、删除空行；含多个成员的类不得写成少于「成员数 × 2」行。〔执行：S〕
-- 3.5 每轮交付 MUST 独立可回滚；MUST NOT 留"下一步才编译通过"的中间态；MUST NOT 在实现功能的同一轮做全仓格式化、批量重命名或目录重组。〔执行：S+R〕
-- 3.6 迁移演进：需兼容已部署环境时 MUST NOT 改写历史脚本，MUST 新增可重复的演进脚本；仅开发期可重建时 MUST 同时订正原脚本与实际环境。MUST NOT 假设事务能回滚 DDL。迁移命名 MUST 描述新增能力，MUST NOT 描述修复错误。〔执行：S+T〕
+- 3.1 MUST read target files, relevant rules and the working-tree state before acting; existing code shows behavior, not intended design. [enforce: R]
+- 3.2 Before adding code, MUST search for an existing implementation of the same responsibility and state the reuse decision; MUST NOT create a second one or a second source tree. [enforce: R]
+- 3.3 Countable limits: file ≤ `600` lines · function ≤ `80` lines · source line ≤ `160` chars · semantic change per delivery ≤ `400` lines. Existing worst cases live in the baseline (P09), may only shrink, and MUST NOT be hand-edited. `scripts/check_quality.py` checks all but JS function length and delivery size. [enforce: S+R]
+- 3.4 MUST NOT compress source to save space (merged lines, dropped breaks or blank lines); a multi-member class MUST span ≥ members × 2 lines. [enforce: S+R]
+- 3.5 Each delivery MUST be independently reversible and build on its own; MUST NOT mix a feature with repo-wide formatting, bulk renames or directory moves. [enforce: R]
+- 3.6 Migrations: if deployed environments must stay compatible, MUST add a new repeatable script, never rewrite old ones; if only dev environments exist, MUST fix the script and the environment together. MUST NOT assume DDL rolls back. Names describe the new capability, not the fix. [enforce: S+R]
 
-## §4 验证
+## §4 Verification
 
-- 4.1 「已验证」MUST 附：完整命令 + 输出尾部 ≥ `10` 行 + 退出码。无法执行 MUST 写「未验证：<原因> + 残余风险」。MUST NOT 用"应该没问题 / 逻辑正确 / 代码看起来对"代替证据；静态阅读 MUST NOT 表述为"测试通过"。〔执行：R〕
-- 4.2 验证强度 MUST 与「受影响行为 × 风险」成正比；MUST 复用已有效结果，MUST NOT 机械全跑以代替针对性验证；MUST NOT 因无关失败阻塞局部交付。〔执行：A+R〕
-- 4.3 以下链路 MUST NOT 仅由 mock 测试覆盖：`{P14 清单}`。测试 MUST 断言业务结果与不变量，MUST NOT 断言内部调用顺序（除非顺序本身是契约）。〔执行：T〕
-- 4.4 远程数据视图 MUST 覆盖：加载、空、错误、重试、无权。MUST NOT 把可区分的失败折叠为通用错误。〔执行：T〕
-- 4.5 后端交付 MUST 通过 `cd backend && ..\.venv\Scripts\python -m pytest`；前端交付 MUST 通过 `cd frontend && npm run build && npm test`。两者均须退出码 0。〔执行：S+T〕
+- 4.1 "Verified" MUST include the full command, ≥ `10` trailing output lines and the exit code; otherwise write "Not verified: <reason> + residual risk". "Looks correct" or static reading MUST NOT be reported as passing. [enforce: R]
+- 4.2 Verification depth MUST match affected behavior × risk; reuse still-valid results rather than re-running everything (subagent self-reports are not results); MUST NOT block a local delivery on unrelated failures. [enforce: A+R]
+- 4.3 The chains in P12 MUST NOT be covered by mock tests alone. Tests MUST assert business results and invariants, not internal call order unless the order is the contract. [enforce: T]
+- 4.4 Remote data views MUST cover loading, empty, error, retry and forbidden; distinguishable failures MUST NOT collapse into one generic error. [enforce: T]
+- 4.5 Backend delivery MUST pass `cd backend && ..\.venv\Scripts\python -m pytest` (includes Node tests); changes in `backend/knowledge/` add `cd backend/knowledge && uv run --locked --extra dev pytest`. Frontend MUST pass `cd frontend && npm run build && npm test`. Use `pwsh` 7 or cmd, not PowerShell 5.1. All exit 0. [enforce: S+T]
 
-## §5 留痕
+## §5 Records and language
 
-- 5.1 有文件变更的轮次 MUST 追加一条记录到根 `handoff.md`（≤ `40` 行）：时间 / 分支 / 基线 / 目标 / 关键决策 / 结果 / 改动文件 / 证据 / 影响 / 遗留。只增不改；无变更 MUST NOT 记；MUST NOT 写凭据与个人数据。〔执行：R+S〕
-- 5.2 被否决的设计 MUST 记「否决理由 + 会被误用的场景 + 正确做法」并标 `〔已否决〕`；后续 MUST NOT 重提；认为前提已变 MUST 先说明变化点。〔执行：S+R〕
-- 5.3 一次性排查 MUST NOT 生成长期文档，MUST 收敛进最窄作用域的不变量说明。〔执行：R〕
+- 5.1 Every round with file changes MUST append one record (≤ `40` lines) to the root `handoff.md` with the fields `时间 / 分支 / 基线 / 目标 / 关键决策 / 结果 / 改动文件 / 证据 / 影响 / 遗留`. Append only; no record without changes; no credentials or personal data. [enforce: R+S]
+- 5.2 A rejected design MUST be recorded with reason, misuse scenario and correct approach, marked `〔已否决〕`; it MUST NOT be proposed again; if the premise changed, state what changed first. [enforce: R]
+- 5.3 One-off investigations MUST NOT create long-lived docs. [enforce: R]
+- 5.4 Agent-read text (AGENTS.md, delegation prompts and replies, `_bmad-output/` specs and plans) MUST be English. User/developer-read text (`README.md`, `docs/`, `backend/knowledge/README.md`, `handoff.md`, UI copy, replies to the user) MUST be Chinese. Switch on rewrite. [enforce: S+R]
 
-## §6 治理
+## §6 Governance
 
-- 6.1 规则条目总数 MUST ≤ `40`；新增前 MUST 先查可否合并或删除旧条。〔执行：S〕
-- 6.2 季度 MUST 核算 `S+T` / `A+R` 占比；失守时停止新增规则，先补自动化。〔执行：S〕
-- 6.3 本文件 MUST ≤ `120` 行 / `12` KB；超出时先外移细则，再新增条款。上列阈值与占比由 `python scripts/check_agents.py` 校验。〔执行：S〕
+- 6.1 This file MUST hold ≤ `40` rules; before adding one, MUST check whether an old rule can be merged or removed. [enforce: S]
+- 6.2 This file MUST stay ≤ `120` lines / `12` KB; when over, move details out before adding rules. `python scripts/check_agents.py` checks limits and budget; if the budget fails, add automation before rules. [enforce: S]
 
-## §7 前端与技能
+## §7 Roles and frontend
 
-- 7.1 `taste`（含 `component-taste.md`）裁决视觉审美，Ant Design X（`@ant-design/x`）提供 AI 对话组件骨架与内置状态，`Apple HIG` 补充两者未覆盖的交互与无障碍细节。前端 UI 变更 MUST 先完整阅读 §B4 对应技能（改组件另读 `component-taste.md`），路径缺失 MUST 停下询问。对话、流式输入等场景有适用的 X 组件时 MUST 复用。MUST 在全局 `ConfigProvider` 或 `XProvider` 将项目既有 Design Tokens 映射为主题令牌，局部差异使用组件公开的语义化 `classNames` / `styles` 对齐 `taste`。MUST NOT 裸用冲突的默认蓝或生硬边框、重复手写同类组件、深层覆盖内部选择器或散落硬编码魔数。MUST NOT 为凑无障碍或 §3.3 行数上限退化为原生裸控件、堆砌冗余标签或删减视觉细节（接近上限时按模块拆分样式文件）。〔执行：A+R〕
-- 7.2 新增或调整布局 MUST 先明确页面主任务、单一视觉焦点、区域职责与宽窄屏阅读顺序，再定导航、页头、工具栏与内容区。导航与工具栏 MUST 保证品牌及核心项单行可读，低频操作不得抢占主视觉焦点；按钮 MUST 按作用范围（页面/列表/对象）分组并明确主次与破坏性区分。〔执行：A+R〕
-- 7.3 前端 UI 变更实现前 MUST 列出适用规则与验收项；交付前 MUST 在真实浏览器渲染受影响页面（覆盖桌面与窄屏、代表性数据及空/错状态），将截图落盘至 `tmp/` 并亲自目视审阅，MUST NOT 仅凭 DOM 断言代替。交付说明与 `handoff.md` MUST 附截图路径及 4 项检查结论（中文标签/按钮零非预期折行挤压、无滥用生硬边框或死板定高内滚框、控件尺寸与圆角比例协调、表面层次清晰）；未验证项按 4.1 记录。视觉审阅与 4.5 构建测试须同时通过，互不替代。〔执行：R〕
-- 7.4 前端页面、组件、样式、交互及对应测试的设计决策与实现 MUST 全权交给本机 Antigravity CLI。Codex 通过 `python scripts/frontend_ui.py "要新增或调整的前端功能"` 以交互会话交接，只说明改什么、用户要达到什么目的，按需协调后端/API；用户明确提出的设计要求原样转达。Codex MUST NOT 自拟、暗示或借验收条件指定设计方案（含布局、位置、尺寸、图标、配色、交互形式），也不得直接改 UI。§7.1–7.3 由 Antigravity 自主落实；Codex 核对功能、接口与验证证据，发现问题只反馈可观察现象，不指定改法。CLI 不可用时报告，不代做；交接必须使用交互会话，允许 Antigravity 现场处理权限请求。〔执行：R〕
+- 7.1 `taste` (with `component-taste.md`) decides visual taste; Ant Design X (`@ant-design/x`) supplies chat components and states; `Apple HIG` fills interaction and accessibility gaps. Before a UI change, MUST read the §B4 skills in full; if a path is missing, stop and ask. MUST reuse fitting X components for chat and streaming input, map design tokens in the global `ConfigProvider`/`XProvider`, and adjust locally only via public `classNames`/`styles`. MUST NOT use clashing default blue, harsh borders, duplicate components, deep internal selectors or magic numbers; MUST NOT drop to bare native controls, redundant labels or less detail to meet accessibility or §3.3 (split style files instead). [enforce: A+R]
+- 7.2 A new or changed layout MUST first fix the main task, single visual focus, region roles and wide/narrow reading order. Brand and core navigation/toolbar items MUST fit one line; rare actions MUST NOT take focus; buttons MUST be grouped by scope (page/list/object) with clear primary, secondary and destructive roles. [enforce: A+R]
+- 7.3 Before a UI change, MUST list applicable rules and acceptance items. Before delivery, MUST render affected pages in a real browser (desktop and narrow, representative data, empty/error), save screenshots in `tmp/` and review them by eye, not by DOM assertions. The report MUST give screenshot paths and four checks: no unintended wrapping of Chinese labels/buttons; no harsh borders or fixed-height inner scroll boxes; balanced sizes and radii; clear surface hierarchy. Visual review and 4.5 MUST both pass. [enforce: R]
+- 7.4 **Orchestrator Claude** splits tasks, sets cross-end contracts (backend first), delegates and accepts. It writes only `AGENTS.md`, `handoff.md`, `_bmad-output/` (from subagent reports), `scripts/delegate.py`, `scripts/check_*.py`; MUST NOT edit other files or run `git commit`/`push`. Delegation says what and why, passing user design requirements faithfully; MUST NOT invent or imply UI design (layout, size, icon, color, interaction). Acceptance reviews host results, screenshots and diffs; feedback names observable symptoms only. Claude answers subagent questions via `--resume`, escalating only L2/L3, §B2 or requirement trade-offs. If a CLI is unavailable, report it; never do the work. [enforce: R]
+- 7.5 **Backend Codex** (`gpt-6.2-sol`, effort high), `python scripts/delegate.py backend "<task>"`: scope `backend/` `docs/` `README.md` `start.sh` `local-dev.mjs` `compose.wechat.yaml`, runtime `scripts/`, `tmp/`. [enforce: S]
+- 7.6 **Frontend Antigravity** (`gemini-4-neon-high`, effort high), `python scripts/delegate.py frontend "<task>"`: owns UI design and code and §7.1–7.3; scope `frontend/` `tmp/`; `--interactive` for live permission prompts. [enforce: S]
+- 7.7 Each `delegate.py` run MUST fail writes outside scope (exit 3), re-run the role's 4.5 checks on the host and resume the recorded session with failures for ≤ 2 rounds (exit 5), and save its diff as `tmp/delegate/<stamp>-<role>.patch` for `git apply -R`. [enforce: S]
 
-## 附录A 参数表（未填不得生效）
+## Appendix A Parameters (unfilled values do not apply)
 
-| # | 参数 | 建议默认 | 本项目取值 |
-| --- | --- | --- | --- |
-| P01 | 单文件行数上限 | 600 | 600 |
-| P02 | 单类依赖注入上限 | 12 | 12 |
-| P03 | 单方法行数上限 | 80 | 80 |
-| P04 | 单行字符上限 | 160 | 160 |
-| P05 | 单次交付变更行数上限 | 400 | 400 |
-| P06 | `S+T` 最低占比 | 60% | 60% |
-| P07 | `A+R` 最高占比 | 40% | 40% |
-| P08 | 交付记录行数上限 | 40 | 40 |
-| P09 | 证据输出行数下限 | 10 | 10 |
-| P10 | baseline 文件路径 | — | `quality-baseline.json` |
-| P11 | 受控操作清单 | — | 见 §B2 |
-| P12 | 真相源清单 | — | 见 §B1 |
-| P13 | 契约模块与消费方清单 | — | 见 §B3 |
-| P14 | 分层测试配额链路 | — | 公开表单提交幂等与附件权限 · 学员合并 · 双向匹配版本失效 · Alembic 迁移链 |
+| # | Parameter | Value |
+| --- | --- | --- |
+| P01 | Max lines per file | 600 |
+| P02 | Max lines per function | 80 |
+| P03 | Max chars per source line | 160 |
+| P04 | Max semantic change per delivery | 400 |
+| P05 | Min `S+T` share | 45% |
+| P06 | Max `A+R` share | 55% |
+| P07 | Max lines per handoff record | 40 |
+| P08 | Min evidence output lines | 10 |
+| P09 | Baseline file | `quality-baseline.json` |
+| P10 | Controlled operations | §B2 |
+| P11 | Sources of truth | §B1 |
+| P12 | Chains needing non-mock tests | knowledge batch import writes and overwrite permission · model pool failover · message dedup and allow-list triggers · console-db Alembic chain |
+| P13 | Contracts and consumers | §B3 |
 
-## 附录B 项目补充区
+## Appendix B Project
 
-- **B1 真相源**：PostgreSQL（本地 compose `54329/jobpilot`）为业务权威源，schema 由 Alembic 定义；字段、表单与评分配置存数据库；提交与评分保留版本快照；前端只持派生 state；`.env` 仅为部署配置，浏览器不存模型 key；构建产物与 `tmp/` 为派生物或证据。
-- **B2 受控操作**：`alembic upgrade/downgrade` · `docker compose down -v` 或删 Postgres 卷 · 改写 `backend/alembic/versions/` 既有脚本 · 改 `.env` 或轮换 `LLM_API_KEY` · 向真实 LLM 端点发送简历/招聘原文 · `git reset --hard` / `push --force` · 删除验收证据。
-- **B3 契约与消费方**：后端 API/schema → 前端请求与展示 → 双端契约测试；字段定义 → 内部录入/公开表单/JD 提取/评分；模型 → Alembic → PostgreSQL 集成测试。
-- **B4 必读指针**：
-
-  | 何时必须读 | 文档 |
-  | --- | --- |
-  | 改前端 UI / 样式 | `~/.codex/skills/taste/SKILL.md` |
-  | 改前端组件 | `~/.codex/skills/taste/component-taste.md` |
-  | 改前端 UI / 样式（交互与无障碍补充） | `~/.codex/skills/apple-hig-web-design/SKILL.md` |
-  | 改业务范围、字段、表单、JD 或匹配 | `docs/学员岗位匹配助手-开发计划.md` |
-  | 改模型或迁移 | `backend/app/models.py` + `backend/alembic/versions/` |
+- **B0 What `回声` is** (product name; repo `Robot`): an admin console (`frontend/index.html`) over (1) a web chat agent (`frontend/chat.html`: streaming, tools, memory, review, trace); (2) a QQ/WeChat bot proxy (QQ via NapCat containers, one personal WeChat, allow-lists, @-mention triggers); (3) a knowledge base (`backend/knowledge`, imported from another project) serving cited answers to all channels, plus a travel reimbursement workflow demo. Legacy names (`myproject_kb`, `MYPROJECT_KB_*`, `qq_console`, `.qq-console`) stay until a rename plan is approved.
+- **B1 Sources of truth**: admin PostgreSQL `qq_console` (schema by Alembic in `backend/console-db/`); chat history, dedup and reminders in `.qq-console/messages.sqlite3`; knowledge in `.qq-console/knowledge.sqlite3` (`myproject_kb migrate`); travel demo in its own PostgreSQL. Frontend state is derived; `.env` is deployment config; browsers never store model keys; build output and `tmp/` are derived or evidence.
+- **B2 Controlled operations**: `alembic upgrade/downgrade` · deleting Postgres volumes or `.qq-console/` data · rewriting existing `backend/console-db/versions/` scripts · changing `.env` or model keys · sending real chat or knowledge text to a real model endpoint · `git reset --hard` / `push --force` · deleting acceptance evidence.
+- **B3 Contracts and consumers**: backend HTTP API (`console-api.mjs`, knowledge `http_contract.py`) → frontend `*-api.js` → tests on both ends; knowledge Python interface → `knowledge-runtime.mjs` → web chat / QQ / WeChat; models → Alembic → PostgreSQL integration tests.
+- **B4 Required reading**: UI/style → `~/.codex/skills/taste/SKILL.md` and `~/.codex/skills/apple-hig-web-design/SKILL.md`; components → also `~/.codex/skills/taste/component-taste.md`; scope or runtime → `README.md`, `docs/local-console.md`; models or migrations → `backend/console-db/`, `backend/knowledge/src/myproject_kb/`.

@@ -24,6 +24,8 @@ from .http_contract import (
     CHUNK_PAGE_SIZE,
     CHUNK_CURSOR,
     Visibility,
+    PreflightRequest,
+    valid_name,
     Caller,
 )
 
@@ -36,15 +38,6 @@ def find_duplicate(db: sqlite3.Connection, scope: tuple[str, ...]) -> sqlite3.Ro
         """,
         scope,
     ).fetchone()
-
-
-def valid_name(name: str) -> bool:
-    return (
-        bool(name.strip())
-        and len(name) <= 200
-        and not any(ch in name for ch in "/\\:")
-        and name.isprintable()
-    )
 
 
 def display_name(name: str) -> str:
@@ -433,3 +426,51 @@ def visible_chunk_page(path: Path, caller: Caller, document_id: str, cursor: str
             f"{document_id}.{page[-1]['ordinal']}" if len(rows) > CHUNK_PAGE_SIZE else None
         ),
     }
+
+
+def preflight_folders(db, workspace, parent):
+    children = {}
+    for row in db.execute("SELECT id, parent_id, name FROM folders WHERE workspace = ? ORDER BY name, id", (workspace,)):
+        children.setdefault(row["parent_id"], []).append(row)
+    targets = {(): parent}
+    pending = [()]
+    while pending:
+        path = pending.pop()
+        for child in children.get(targets[path], []):
+            relative = (*path, child["name"])
+            targets[relative] = child["id"]
+            pending.append(relative)
+    return targets
+
+
+def preflight_batch(path: Path, caller: Caller, payload: PreflightRequest) -> dict:
+    matches = {}
+    with connect(path, readonly=True) as db:
+        db.execute("BEGIN")
+        check_revision(db)
+        require_folder(db, caller, payload.folder_id)
+        targets = preflight_folders(db, caller.workspace, payload.folder_id)
+        scope = (caller.workspace, payload.visibility, caller.principal if payload.visibility == "private" else "")
+        query = """SELECT id, filename, display_name, owner, folder_id, visibility FROM documents
+                   WHERE workspace = ? AND visibility = ? AND acl_scope = ? AND (visibility = 'workspace' OR owner = ?)"""
+        locations = {}
+        for item in payload.items:
+            valid_file_type(item.filename)
+            rows = db.execute(query + " AND digest = ?", (*scope, caller.principal, item.digest.lower())).fetchall()
+            status = "duplicate"
+            directory = tuple(item.folder_path)
+            if not rows and directory in targets:
+                rows = db.execute(query + " AND folder_id IS ? AND filename = ? ORDER BY id LIMIT 2",
+                                  (*scope, caller.principal, targets[directory], item.filename)).fetchall()
+                status = "conflict"
+            if not rows:
+                matches[item.key] = {"status": "ok"}
+                continue
+            doc = library_document(rows[0], caller)
+            locations[item.key] = doc.pop("folder_id")
+            doc.pop("visibility")
+            matches[item.key] = {"status": status, "existing_document": doc, "ambiguous": len(rows) > 1}
+        ancestors = folder_ancestors(db, caller.workspace, set(locations.values()) - {None})
+        for key, folder in locations.items():
+            matches[key]["existing_document"]["folder_path"] = [node["name"] for node in ancestors.get(folder, [])]
+    return {"existing_folders": [list(parts) for parts in targets if parts], "matches": matches}

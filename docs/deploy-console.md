@@ -1,6 +1,6 @@
-# 多账号 QQ 管理台部署到 Linux 服务器
+# 回声 Linux 服务器部署指南
 
-管理台在服务器上运行，每个 QQ 使用独立的 NapCat 容器和登录卷。管理员通过 SSH 转发访问网页。关闭网页或 SSH 窗口后，服务器仍可自动回复。以下命令按 Bash、x86_64 Linux、常规 Docker Engine 和 systemd 编写。
+回声的管理台在服务器上运行，用于配置网页对话智能体、QQ／微信机器人和各渠道共用的知识库。每个 QQ 实例使用独立的 NapCat 容器和登录卷。管理员通过 SSH 转发访问网页。关闭网页或 SSH 窗口后，服务器仍可自动回复。以下命令按 Bash、x86_64 Linux、常规 Docker Engine 和 systemd 编写。
 
 ## 1. 首次安装前准备代码和运行环境
 
@@ -66,7 +66,7 @@ docker compose -f .qq-console/compose.json stop
 
 ### 启用知识库
 
-使用运行 Robot 的同一个 Linux 用户，在项目根目录按[知识库初始化步骤](local-console.md#知识库和网页对话)安装 Python 3.12+ 的锁定依赖并准备知识库数据库。Robot 使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端访问本机管理台端口上的 `/v1/` 接口。
+使用运行回声的同一个 Linux 用户，在项目根目录按[知识库初始化步骤](local-console.md#知识库和网页对话)安装 Python 3.12+ 的锁定依赖并准备知识库数据库。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端访问本机管理台端口上的 `/v1/` 接口。
 
 ## 3. 检查运行状态
 

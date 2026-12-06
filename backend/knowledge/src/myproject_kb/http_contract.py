@@ -5,7 +5,7 @@ from typing import Literal
 
 from anyio import fail_after
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
 from .parsing import upload_limit
 
@@ -29,6 +29,45 @@ class Caller:
 
 class DocumentLocation(BaseModel):
     folder_id: str | None = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+def valid_name(name: str) -> bool:
+    return (
+        bool(name.strip())
+        and len(name) <= 200
+        and not any(ch in name for ch in "/\\:")
+        and name.isprintable()
+    )
+
+
+class PreflightItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=256)
+    folder_path: list[str]
+    filename: str
+    digest: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+    @field_validator("folder_path", "filename")
+    @classmethod
+    def safe_names(cls, value):
+        for part in value if isinstance(value, list) else [value]:
+            if not valid_name(part) or part in (".", "..") or part != part.strip():
+                raise ValueError("Invalid path component")
+        return value
+
+
+class PreflightRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    visibility: Visibility
+    items: list[PreflightItem] = Field(min_length=1, max_length=200)
+
+    @field_validator("items")
+    @classmethod
+    def unique_keys(cls, items):
+        if len({item.key for item in items}) != len(items):
+            raise ValueError("Duplicate preflight key")
+        return items
 
 
 class Question(BaseModel):

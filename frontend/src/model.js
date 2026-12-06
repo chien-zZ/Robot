@@ -1,5 +1,8 @@
 import { api, button, element as el } from './ui.js';
 import { enhanceSelect } from './select.js';
+import {
+  CANDIDATE_FIELDS, applySaveValidationError, clearSaveValidationErrors,
+} from './model-validation.js';
 
 const MAX_POOL = 10;
 let draftSequence = 0;
@@ -24,6 +27,8 @@ function initialCandidates(current) {
       testing: false,
       statusText: '',
       statusTone: '',
+      statusSource: '',
+      invalidField: '',
     }));
   }
   if (current.base || current.model) {
@@ -42,6 +47,8 @@ function initialCandidates(current) {
       testing: false,
       statusText: '',
       statusTone: '',
+      statusSource: '',
+      invalidField: '',
     }];
   }
   return [];
@@ -62,6 +69,8 @@ function blankCandidate(index) {
     testing: false,
     statusText: '',
     statusTone: '',
+    statusSource: '',
+    invalidField: '',
   };
 }
 
@@ -126,6 +135,8 @@ function renderCardHeader(item, index, total, primaryId, handlers) {
   titleWrap.append(rank, nameText);
 
   const controls = el('div', null, 'pool-card-controls');
+  const stateGroup = el('div', null, 'pool-card-state');
+  const orderGroup = el('div', null, 'pool-card-order');
   const enabledSwitch = makeSwitch('启用', item.enabled, checked => {
     item.enabled = checked;
     handlers.render();
@@ -136,29 +147,37 @@ function renderCardHeader(item, index, total, primaryId, handlers) {
   const downBtn = button('下移', () => handlers.move(index, 1), 'quiet');
   downBtn.setAttribute('aria-label', `下移候选 ${index + 1}`);
   downBtn.disabled = index === total - 1;
+  orderGroup.append(upBtn, downBtn);
+  stateGroup.append(enabledSwitch.wrap, orderGroup);
+
+  const actionGroup = el('div', null, 'pool-card-actions');
   const testBtn = button(item.testing ? '测试中…' : '测试连接', () => handlers.test(item), 'secondary');
   testBtn.dataset.action = 'test';
   testBtn.disabled = item.testing;
   const delBtn = button('删除', () => handlers.remove(index), 'quiet destructive');
   delBtn.setAttribute('aria-label', `删除候选 ${index + 1}`);
-  controls.append(enabledSwitch.wrap, upBtn, downBtn, testBtn, delBtn);
+  actionGroup.append(testBtn, delBtn);
+
+  controls.append(stateGroup, actionGroup);
   head.append(titleWrap, controls);
   return { head, nameText };
 }
 
-function renderCardBody(item, index, nameText) {
+function renderCardBody(item, index, nameText, onFieldEdit) {
   const grid = el('div', null, 'pool-grid');
-  const addField = (labelText, inputNode, wide = false) => {
-    const wrap = el('label', labelText, wide ? 'pool-field-wide' : '');
+  const addField = (labelText, inputNode, fieldName, spanClass = 'pool-span-3') => {
+    inputNode.dataset.field = fieldName;
+    const wrap = el('label', labelText, spanClass);
     wrap.append(inputNode);
     grid.append(wrap);
     return inputNode;
   };
-  const labelInput = addField('备注名称', makeInput('text', item.label, '例如 主用 OpenAI / DeepSeek 备选'));
+  const labelInput = addField('备注名称', makeInput('text', item.label, '例如 主用 OpenAI / DeepSeek 备选'), 'label');
   labelInput.maxLength = 60;
   labelInput.oninput = () => {
     item.label = labelInput.value;
     nameText.textContent = item.label.trim() || item.model.trim() || `候选 ${index + 1}`;
+    onFieldEdit(item, 'label');
   };
   const protoSelect = el('select');
   protoSelect.setAttribute('aria-label', `候选 ${index + 1} 接口协议`);
@@ -168,25 +187,35 @@ function renderCardBody(item, index, nameText) {
     protoSelect.append(opt);
   }
   protoSelect.value = item.protocol;
-  addField('接口协议', protoSelect);
+  addField('接口协议', protoSelect, 'protocol');
   enhanceSelect(protoSelect);
-  const baseInput = addField('Base URL', makeInput('url', item.base, 'https://api.example.com/v1'), true);
-  baseInput.oninput = () => { item.base = baseInput.value; };
-  const modelInput = addField('模型名称', makeInput('text', item.model, '例如 gpt-4.1 / deepseek-chat'));
+  const baseInput = addField('Base URL', makeInput('url', item.base, 'https://api.example.com/v1'), 'base', 'pool-span-4');
+  baseInput.oninput = () => {
+    item.base = baseInput.value;
+    onFieldEdit(item, 'base');
+  };
+  const ttftInput = addField('首字超时（毫秒，选填）', makeInput('number', item.ttftTimeoutMs, '默认 15000'), 'ttftTimeoutMs', 'pool-span-2');
+  ttftInput.min = '3000';
+  ttftInput.max = '120000';
+  ttftInput.step = '1';
+  ttftInput.oninput = () => {
+    item.ttftTimeoutMs = ttftInput.value;
+    onFieldEdit(item, 'ttftTimeoutMs');
+  };
+  const modelInput = addField('模型名称', makeInput('text', item.model, '例如 gpt-4.1 / deepseek-chat'), 'model');
   modelInput.maxLength = 160;
   modelInput.oninput = () => {
     item.model = modelInput.value;
     if (!item.label.trim()) nameText.textContent = item.model.trim() || `候选 ${index + 1}`;
+    onFieldEdit(item, 'model');
   };
   const keyInput = addField('API Key', makeInput('password', item.apiKey,
-    item.hasKey ? '已配置 · 留空沿用当前密钥' : '按模型服务要求填写'));
+    item.hasKey ? '已配置 · 留空沿用当前密钥' : '按模型服务要求填写'), 'apiKey');
   keyInput.autocomplete = 'new-password';
-  keyInput.oninput = () => { item.apiKey = keyInput.value; };
-  const ttftInput = addField('首字超时（毫秒，选填）', makeInput('number', item.ttftTimeoutMs, '默认 15000'));
-  ttftInput.min = '3000';
-  ttftInput.max = '120000';
-  ttftInput.step = '1';
-  ttftInput.oninput = () => { item.ttftTimeoutMs = ttftInput.value; };
+  keyInput.oninput = () => {
+    item.apiKey = keyInput.value;
+    onFieldEdit(item, 'apiKey');
+  };
   return { grid, protoSelect };
 }
 
@@ -195,7 +224,7 @@ function renderCandidateCard(item, index, total, primaryId, handlers) {
   card.dataset.id = item.id;
   card.dataset.enabled = String(item.enabled);
   const { head, nameText } = renderCardHeader(item, index, total, primaryId, handlers);
-  const { grid, protoSelect } = renderCardBody(item, index, nameText);
+  const { grid, protoSelect } = renderCardBody(item, index, nameText, handlers.clearFieldError);
 
   const capability = el('div', null, 'pool-capability');
   const searchSwitch = makeSwitch('支持内置联网搜索（web_search）', item.webSearch, checked => {
@@ -216,13 +245,21 @@ function renderCandidateCard(item, index, total, primaryId, handlers) {
   protoSelect.onchange = () => {
     item.protocol = protoSelect.value;
     syncProtocol();
+    handlers.clearFieldError(item, 'protocol');
   };
   syncProtocol();
   capability.append(searchSwitch.wrap, searchHint);
 
   const statusLine = el('p', item.statusText, 'pool-card-status');
+  statusLine.id = `pool-status-${item.id}`;
   statusLine.setAttribute('role', 'status');
   if (item.statusTone) statusLine.dataset.tone = item.statusTone;
+  if (item.invalidField) {
+    const raw = grid.querySelector(`[data-field="${item.invalidField}"]`);
+    const target = raw?.tagName === 'SELECT' ? (raw.parentElement?.querySelector('.select-trigger') ?? raw) : raw;
+    target?.setAttribute('aria-invalid', 'true');
+    target?.setAttribute('aria-describedby', statusLine.id);
+  }
 
   card.append(head, grid, capability, statusLine);
   return card;
@@ -241,6 +278,19 @@ function syncCardStatus(poolList, item) {
     statusLine.textContent = item.statusText;
     if (item.statusTone) statusLine.dataset.tone = item.statusTone;
     else delete statusLine.dataset.tone;
+  }
+  for (const field of card.querySelectorAll('[data-field]')) {
+    const target = field.tagName === 'SELECT'
+      ? (field.parentElement?.querySelector('.select-trigger') ?? field)
+      : field;
+    const isBad = Boolean(item.invalidField) && field.dataset.field === item.invalidField;
+    if (isBad) {
+      target.setAttribute('aria-invalid', 'true');
+      if (statusLine?.id) target.setAttribute('aria-describedby', statusLine.id);
+    } else {
+      target.removeAttribute('aria-invalid');
+      target.removeAttribute('aria-describedby');
+    }
   }
 }
 
@@ -279,14 +329,57 @@ function buildPoolSection(onAdd) {
   );
   const addBtn = button('添加候选模型', onAdd, 'secondary');
   poolHead.append(poolCopy, addBtn);
+  const undoBar = el('div', null, 'pool-undo');
+  undoBar.setAttribute('role', 'status');
+  undoBar.hidden = true;
   const poolList = el('div', null, 'model-pool-list');
-  poolSection.append(poolHead, poolList);
-  return { poolSection, addBtn, poolList };
+  poolSection.append(poolHead, undoBar, poolList);
+  return { poolSection, addBtn, undoBar, poolList };
 }
 
-function createPoolActions(state, poolList, ui, renderPool) {
+function renderUndoBar(undoBar, state, renderPool, poolList) {
+  if (!state.lastDeleted) {
+    undoBar.hidden = true;
+    undoBar.replaceChildren();
+    return null;
+  }
+  const { item, index } = state.lastDeleted;
+  const name = item.label.trim() || item.model.trim() || `候选 ${index + 1}`;
+  const msg = el('span', `已移除候选「${name}」（保存前可撤销）`, 'pool-undo-text');
+  const actions = el('div', null, 'pool-undo-actions');
+  const undoBtn = button('撤销删除', () => {
+    const restored = state.lastDeleted;
+    if (!restored) return;
+    state.lastDeleted = null;
+    state.candidates.splice(Math.min(restored.index, state.candidates.length), 0, restored.item);
+    renderPool();
+    const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === restored.item.id);
+    card?.querySelector('input[data-field="label"]')?.focus();
+  }, 'secondary');
+  const dismissBtn = button('关闭', () => {
+    state.lastDeleted = null;
+    renderUndoBar(undoBar, state, renderPool, poolList);
+  }, 'quiet');
+  dismissBtn.setAttribute('aria-label', '关闭撤销提示');
+  actions.append(undoBtn, dismissBtn);
+  undoBar.replaceChildren(msg, actions);
+  undoBar.hidden = false;
+  return undoBtn;
+}
+
+function createPoolActions(state, poolList, undoBar, ui, renderPool) {
   return {
     render: renderPool,
+    clearFieldError(item, fieldName) {
+      if (item.invalidField !== fieldName && !(fieldName === 'base' && item.invalidField === 'apiKey')) return;
+      item.invalidField = '';
+      if (item.statusSource === 'validation') {
+        item.statusText = '';
+        item.statusTone = '';
+        item.statusSource = '';
+      }
+      syncCardStatus(poolList, item);
+    },
     move(index, delta) {
       const target = index + delta;
       if (target < 0 || target >= state.candidates.length) return;
@@ -295,13 +388,18 @@ function createPoolActions(state, poolList, ui, renderPool) {
       renderPool();
     },
     remove(index) {
-      state.candidates.splice(index, 1);
+      const [removed] = state.candidates.splice(index, 1);
+      if (!removed) return;
+      state.lastDeleted = { item: removed, index };
       renderPool();
+      undoBar.querySelector('button')?.focus();
     },
     async test(item) {
       if (item.testing) return;
       item.testing = true;
+      item.invalidField = '';
       item.statusTone = 'busy';
+      item.statusSource = 'test';
       item.statusText = '正在测试该候选模型的连接…';
       syncCardStatus(poolList, item);
       try {
@@ -312,13 +410,22 @@ function createPoolActions(state, poolList, ui, renderPool) {
         });
         if (!ui.fresh() || !state.candidates.includes(item)) return;
         item.statusTone = 'success';
+        item.statusSource = 'test';
         item.statusText = result.latencyMs != null
           ? `连接成功（${result.latencyMs} ms），模型已返回测试回复。`
           : '连接成功，模型已返回测试回复。';
       } catch (error) {
         if (!ui.fresh() || !state.candidates.includes(item)) return;
         item.statusTone = 'error';
+        item.statusSource = 'test';
         item.statusText = error.message;
+        if (error.status === 422 && CANDIDATE_FIELDS.has(error.field)
+          && (!error.candidateId || error.candidateId === item.id)) {
+          item.invalidField = error.field;
+        }
+        if (error.status === 422 && error.field === 'systemPrompt') {
+          state.prompt.setAttribute('aria-invalid', 'true');
+        }
         if (error.status === 401) ui.fail(error);
       } finally {
         item.testing = false;
@@ -329,9 +436,11 @@ function createPoolActions(state, poolList, ui, renderPool) {
 }
 
 function renderPoolList(poolList, addBtn, state, handlers) {
+  const isEmpty = !state.candidates.length;
+  addBtn.hidden = isEmpty;
   addBtn.disabled = state.candidates.length >= MAX_POOL;
   poolList.replaceChildren();
-  if (!state.candidates.length) {
+  if (isEmpty) {
     const empty = el('div', null, 'empty-state pool-empty');
     empty.append(
       el('h3', '还没有配置候选模型'),
@@ -350,7 +459,8 @@ function renderPoolList(poolList, addBtn, state, handlers) {
   });
 }
 
-async function submitPoolSave({ state, mode, text, prompt, save, feedback, ui, renderPool }) {
+async function submitPoolSave({ state, poolList, mode, text, prompt, save, feedback, ui, renderPool }) {
+  clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCardStatus);
   save.disabled = true;
   feedback.dataset.tone = 'busy';
   feedback.textContent = '正在保存设置…';
@@ -365,29 +475,63 @@ async function submitPoolSave({ state, mode, text, prompt, save, feedback, ui, r
     if (!ui.fresh()) return;
     state.current = result;
     state.candidates = initialCandidates(result);
+    state.lastDeleted = null;
     renderPool();
     feedback.dataset.tone = 'success';
     feedback.textContent = '设置已保存，下一条符合条件的消息将使用新配置（已清空旧冷却状态）。';
   } catch (error) {
     if (!ui.fresh()) return;
     feedback.dataset.tone = 'error';
-    feedback.textContent = error.message;
+    if (error.status === 422) {
+      applySaveValidationError({
+        state, poolList, mode, text, prompt, feedback, error, syncCard: syncCardStatus,
+      });
+    } else {
+      feedback.textContent = error.message;
+    }
     if (error.status === 401) ui.fail(error);
   } finally {
     if (ui.fresh()) save.disabled = false;
   }
 }
 
+function renderLoadingState() {
+  const panel = el('section', null, 'panel model model-loading');
+  panel.setAttribute('aria-busy', 'true');
+  panel.append(el('h2', 'QQ、微信和网页共用的回复方式'));
+  const status = el('p', '正在加载模型配置…', 'model-loading-status');
+  status.setAttribute('role', 'status');
+  const skeleton = el('div', null, 'model-loading-skeleton');
+  skeleton.setAttribute('aria-hidden', 'true');
+  skeleton.append(
+    el('div', null, 'model-skeleton-bar model-skeleton-short'),
+    el('div', null, 'model-skeleton-bar model-skeleton-input'),
+    el('div', null, 'model-skeleton-card'),
+  );
+  panel.append(status, skeleton);
+  return panel;
+}
+
 export async function model(ui) {
-  const initial = await api('model');
+  const loading = renderLoadingState();
+  ui.view.replaceChildren(loading);
+  let initial;
+  try {
+    initial = await api('model');
+  } catch (error) {
+    if (ui.fresh()) loading.remove();
+    throw error;
+  }
   if (!ui.fresh()) return;
   const form = el('form', null, 'panel model');
   form.noValidate = true;
   form.append(el('h2', 'QQ、微信和网页共用的回复方式'));
 
   const { general, mode, text, textWrap, prompt } = buildGeneralSection(initial);
-  const state = { current: initial, candidates: initialCandidates(initial), prompt };
-  const { poolSection, addBtn, poolList } = buildPoolSection(() => {
+  text.oninput = () => text.removeAttribute('aria-invalid');
+  prompt.oninput = () => prompt.removeAttribute('aria-invalid');
+  const state = { current: initial, candidates: initialCandidates(initial), lastDeleted: null, prompt };
+  const { poolSection, addBtn, undoBar, poolList } = buildPoolSection(() => {
     if (state.candidates.length >= MAX_POOL) return;
     state.candidates.push(blankCandidate(state.candidates.length));
     renderPool();
@@ -400,8 +544,11 @@ export async function model(ui) {
   save.type = 'submit';
   actions.append(save);
 
-  const handlers = createPoolActions(state, poolList, ui, renderPool);
-  function renderPool() { renderPoolList(poolList, addBtn, state, handlers); }
+  const handlers = createPoolActions(state, poolList, undoBar, ui, renderPool);
+  function renderPool() {
+    renderUndoBar(undoBar, state, renderPool, poolList);
+    renderPoolList(poolList, addBtn, state, handlers);
+  }
 
   function showMode() {
     const fixed = mode.value === 'fixed';
@@ -413,11 +560,14 @@ export async function model(ui) {
 
   form.onsubmit = event => {
     event.preventDefault();
-    submitPoolSave({ state, mode, text, prompt, save, feedback, ui, renderPool });
+    submitPoolSave({ state, poolList, mode, text, prompt, save, feedback, ui, renderPool });
   };
-  mode.onchange = showMode;
+  mode.onchange = () => {
+    mode.parentElement?.querySelector('.select-trigger')?.removeAttribute('aria-invalid');
+    showMode();
+  };
   form.append(general, poolSection, actions, feedback);
-  ui.view.append(form);
+  ui.view.replaceChildren(form);
   renderPool();
   showMode();
 }

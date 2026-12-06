@@ -57,9 +57,29 @@
 
 .pool-card[data-enabled=false] {
   background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--separator);
 }
 
 .pool-card[data-enabled=false] .pool-card-name {
+  color: var(--text-secondary);
+}
+
+.pool-card[data-enabled=false] .pool-rank {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+
+.pool-card[data-enabled=false] .pool-grid label {
+  color: var(--text-secondary);
+}
+
+.pool-card[data-enabled=false] .pool-grid input[type=text],
+.pool-card[data-enabled=false] .pool-grid input[type=url],
+.pool-card[data-enabled=false] .pool-grid input[type=password],
+.pool-card[data-enabled=false] .pool-grid input[type=number],
+.pool-card[data-enabled=false] .pool-grid .select-trigger {
+  background: var(--bg-base);
   color: var(--text-secondary);
 }
 
@@ -112,6 +132,14 @@
   gap: var(--space-xs);
 }
 
+.pool-card-state,
+.pool-card-order,
+.pool-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
 .model label.switch {
   display: inline-flex;
   align-items: center;
@@ -133,7 +161,7 @@
 
 .pool-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--space-sm) var(--space-md);
 }
 
@@ -141,8 +169,16 @@
   margin-block-end: 0;
 }
 
-.pool-grid .pool-field-wide {
-  grid-column: 1 / -1;
+.pool-grid .pool-span-2 {
+  grid-column: span 2;
+}
+
+.pool-grid .pool-span-3 {
+  grid-column: span 3;
+}
+
+.pool-grid .pool-span-4 {
+  grid-column: span 4;
 }
 
 .model .pool-grid input[type=text],
@@ -152,6 +188,49 @@
 .model .pool-grid .select-box {
   width: 100%;
   font-weight: 400;
+}
+
+.model input[aria-invalid=true],
+.model textarea[aria-invalid=true],
+.model .select-trigger[aria-invalid=true],
+.model input[aria-invalid=true]:focus,
+.model textarea[aria-invalid=true]:focus,
+.model .select-trigger[aria-invalid=true]:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.model .pool-undo[role=status]:not(:empty) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+  margin-block-start: 0;
+  padding: .625rem .875rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  box-shadow: inset 0 0 0 1px var(--separator);
+  color: var(--text-primary);
+  font-size: .875rem;
+  font-weight: 500;
+}
+
+.pool-undo-text {
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+
+.pool-undo-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+
+.pool-undo-actions button {
+  min-height: 2.125rem;
+  padding: .25rem .75rem;
+  font-size: .84rem;
 }
 
 .pool-capability {
@@ -205,19 +284,100 @@
   background: var(--bg-base);
 }
 
+.model-loading {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.model-loading .model-loading-status[role=status]:not(:empty) {
+  margin-block-start: 0;
+}
+
+.model-loading-skeleton {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.model-skeleton-bar,
+.model-skeleton-card {
+  border-radius: var(--control-radius);
+  background: var(--bg-subtle);
+  animation: model-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+.model-skeleton-short {
+  width: min(100%, 10rem);
+  height: .875rem;
+}
+
+.model-skeleton-input {
+  width: min(100%, 16rem);
+  height: 2.5rem;
+}
+
+.model-skeleton-card {
+  height: 11rem;
+  border-radius: var(--radius-lg);
+}
+
+@keyframes model-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+
 @media (max-width: 48rem) {
   .pool-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .pool-card-controls {
+  .pool-grid .pool-span-2,
+  .pool-grid .pool-span-3,
+  .pool-grid .pool-span-4 {
+    grid-column: 1 / -1;
+  }
+
+  .pool-undo-actions {
     width: 100%;
-    justify-content: flex-start;
+    justify-content: flex-end;
+  }
+
+  .pool-undo-actions button {
+    min-height: max(2.75rem, 44px);
+    min-width: 44px;
+  }
+
+  .pool-card-controls {
+    display: grid;
+    gap: var(--space-sm);
+    width: 100%;
+  }
+
+  .pool-card-state {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+  }
+
+  .pool-card-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+    width: 100%;
+  }
+
+  .pool-card-actions button[data-action=test] {
+    flex: 1 1 auto;
   }
 
   .pool-card-controls button,
   .pool-card-controls .switch {
-    min-height: 2.75rem;
+    min-height: max(2.75rem, 44px);
+  }
+
+  .pool-card-controls button {
+    min-width: 44px;
+    padding-inline: .75rem;
   }
 
   .model-section-head button {

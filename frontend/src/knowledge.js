@@ -14,6 +14,7 @@ import {
   replaceFileDialog,
   uploadDialog,
 } from './knowledge-dialogs.js';
+import { batchUploadDialog } from './knowledge-batch-dialog.js';
 
 function knowledgeHash(folderId, docId) {
   const params = new URLSearchParams();
@@ -154,11 +155,13 @@ export async function knowledge(ui, query = new URLSearchParams()) {
   const editDocModal = editDocumentDialog(ui, (updated, message) =>
     refreshWithNotice(updated.folder_id || null, updated.id, message));
   const replaceModal = replaceFileDialog(ui, (docId, message) => refreshWithNotice(folderId, docId, message));
+  const batchModal = batchUploadDialog(ui, message => refreshWithNotice(folderId, selectedDocId, message));
   const deleteDocModal = confirmation(ui, 'delete-doc', '删除文档', '正在删除…');
 
   if (data.can_write) {
     ui.pageActions.append(
       button('新建文件夹', () => folderModal.openCreate(folderId)),
+      button('批量导入', () => batchModal.open(folderId, folderPathText)),
       button('上传文档', () => uploadModal.open(folderId, currentFolder?.name || ''), 'primary'),
     );
   }
@@ -172,6 +175,7 @@ export async function knowledge(ui, query = new URLSearchParams()) {
     folderModal.dialog,
     deleteFolderModal.dialog,
     uploadModal.dialog,
+    batchModal.dialog,
     editDocModal.dialog,
     replaceModal.dialog,
     deleteDocModal.dialog,
@@ -270,6 +274,7 @@ export async function knowledge(ui, query = new URLSearchParams()) {
         const cta = el('div', null, 'actions');
         cta.append(
           button('新建文件夹', () => folderModal.openCreate(folderId)),
+          button('批量导入', () => batchModal.open(folderId, folderPathText)),
           button('上传文档', () => uploadModal.open(folderId, currentFolder?.name || ''), 'primary'),
         );
         empty.append(cta);

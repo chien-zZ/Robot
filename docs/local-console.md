@@ -1,8 +1,10 @@
-# 本地多 QQ 管理台
+# 回声本地启动指南
+
+回声通过统一管理台配置网页对话智能体、QQ／微信机器人和各渠道共用的知识库。
 
 单个个人微信可接入同一后台，在「机器人」中扫码、授权或暂停，在「回复名单」中选择好友和群。部署及切换见[个人微信管理后台接入](deploy-wechat.md#接入现有管理后台)。
 
-Linux 服务器上的安装、SSH 访问和开机自启见[多账号管理台服务器部署手册](deploy-console.md)。
+Linux 服务器上的安装、SSH 访问和开机自启见[回声服务器部署手册](deploy-console.md)。
 
 管理台在本机回环地址提供一个管理员入口。每个 QQ 实例使用独立的 NapCat 容器、扫码图、连接令牌和登录卷。回复名单按实际 QQ 号保存；新账号登录后默认暂停回复。模型配置供本管理台内所有已授权实例共用。
 
@@ -99,6 +101,16 @@ docker compose -f .qq-console/compose.json stop
 
 在「系统提示词」填写机器人的身份、说话方式，以及遇到哪些情况应转人工。最多可填 2000 字，与内置的对话和记忆规则一起发送给模型。清空并保存即可恢复默认。
 
+### 模型设置接口的校验错误
+
+`POST /api/model/save` 和 `POST /api/model/test` 的校验错误继续以 HTTP 422 返回原有的 `message`。客户端可用 `field` 定位错误，直接展示 `message`：
+
+- 通用设置使用 `mode`、`text` 或 `systemPrompt`。
+- 模型池级错误使用 `pool`。候选数量超限、没有启用的候选或找不到要测试的候选时，只返回 `message` 和 `field`。
+- 单个候选使用 `id`、`label`、`base`、`model`、`protocol`、`ttftTimeoutMs` 或 `apiKey`。候选条目格式无效时使用 `pool`，同样带候选位置。`candidateIndex` 从 0 开始，表示提交的模型池中的位置。单独提交候选或使用旧版单模型格式时，位置为 0。仅当提交的编号符合候选编号格式时才返回 `candidateId`。
+
+修改已有候选的基础地址却未重新填写密钥时，`field` 为 `apiKey`。错误响应不返回密钥。
+
 ### 模型池故障切换与调用流程
 
 模型池采用 **「首笔真实请求起手选模 + 内存短期冷却 + 整轮锁死」** 机制，不发送额外前置探活包，也不在任务中途切换模型：
@@ -159,16 +171,16 @@ sequenceDiagram
 
 ### 知识库和网页对话
 
-知识库由 Robot 后端按需调用，需要 uv 和 Python 3.12+。首次启用时，从项目根目录安装锁定依赖并初始化专用知识库文件。升级时按版本要求更新依赖及迁移。
+知识库由回声后端按需调用，需要 uv 和 Python 3.12+。首次启用时，从项目根目录安装锁定依赖并初始化专用知识库文件。升级时按版本要求更新依赖及迁移。
 
 ```powershell
 uv sync --project backend/knowledge --locked
 uv run --project backend/knowledge --locked python -m myproject_kb --database .qq-console/knowledge.sqlite3 migrate
 ```
 
-按日常步骤启动 Robot 后端和所需前端即可。后端从 `backend/knowledge/.venv` 按需启动 Python，通过进程管道调用知识库。网页对话、QQ 和微信的检索共用该入口。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
+按日常步骤启动回声后端和所需前端即可。后端从 `backend/knowledge/.venv` 按需启动 Python，通过进程管道调用知识库。网页对话、QQ 和微信的检索共用该入口。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
 
-资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为 Robot 后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被网页访客及获授权的 QQ、微信聊天读取。
+资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为回声后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被网页访客及获授权的 QQ、微信聊天读取。
 
 ```powershell
 $headers = @{
@@ -181,7 +193,7 @@ Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentTyp
 
 在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，访客从 [网页对话](http://127.0.0.1:9090/) 选择模式。最近六轮存于服务内存，闲置 30 分钟过期。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
 
-对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源和问答接口。示例配置继续使用迁入包现有的 SQLite 存储。
+对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源和问答接口。示例配置使用知识库的 SQLite 存储。
 
 本地开发的后端健康检查为 [8080/healthz](http://127.0.0.1:8080/healthz)，两个前端均转发该路径。后端直接提供网页对话时，反向代理可使用聊天端口的 `/healthz` 作为上游探测路径。探测无需登录，HTTP 服务可响应时返回 `200` 和 `{"status":"ok"}`。
 

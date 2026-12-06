@@ -1,3 +1,5 @@
+import { requestJson } from './http.js';
+
 export function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
@@ -20,14 +22,11 @@ export function scrollRegion(label, className = '') {
   return node;
 }
 
-export async function api(path, body) {
+export function api(path, body) {
   const options = body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   };
-  const res = await fetch('/api/' + path, options);
-  const data = await res.json();
-  if (!res.ok) throw Object.assign(Error(data.message), { status: res.status });
-  return data;
+  return requestJson('/api/' + path, options);
 }
 
 export function status(bot) {

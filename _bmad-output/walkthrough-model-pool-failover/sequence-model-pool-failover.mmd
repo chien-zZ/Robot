@@ -1,18 +1,18 @@
 ﻿sequenceDiagram
     autonumber
-    participant User as "QQ / 微信 / Web 用户"
+    participant User as "QQ / WeChat / Web user"
     participant Reply as "reply.mjs [CHANGED]"
     participant Pool as "model-pool.mjs [NEW]"
     participant Adapter as "model-adapter.mjs [NEW]"
     participant WebAns as "web-answer.mjs [CHANGED]"
-    participant Cand1 as "候选 #1 (responses)"
-    participant Cand2 as "候选 #2 (chat)"
+    participant Cand1 as "Candidate #1 (responses)"
+    participant Cand2 as "Candidate #2 (chat)"
 
     User->>Reply: sends message into respond()
     Reply->>Pool: creates per-turn modelSession (unpinned)
 
     rect rgb(246, 243, 236)
-        Note over Reply,Cand2: 起手选模阶段：本轮首次模型调用（preference / knowledge_answer / answer）
+        Note over Reply,Cand2: Start-of-turn selection: first model call of the turn (preference / knowledge_answer / answer)
         Reply->>Pool: calls executeWithPool() (deducts 1 logical modelBudget)
         Pool->>Pool: calls orderCandidates() (skips cooled-down; earliest-expiry if all cooled)
 
@@ -29,7 +29,7 @@
     end
 
     rect rgb(234, 245, 239)
-        Note over Reply,Cand2: 整轮锁死阶段：后续工具回传与审核只调 Cand2，不再切模型
+        Note over Reply,Cand2: Turn lock: later tool results and review call only Cand2, no further switching
         opt toolCalls returned
             WebAns->>WebAns: executes local turnTools (time / url / reminder / calc)
             WebAns->>Pool: calls postPinned(Cand2) with normalized tool_calls + role tool
@@ -41,7 +41,7 @@
         Pool->>Cand2: posts audit request
         Cand2-->>Adapter: returns verdict or JSON
         Adapter-->>Reply: calls extractVerdict() / extractJson()
-        Note over Reply,Cand2: 已接通后的断流 / content_filter / 审核失败一律走现有业务兜底
+        Note over Reply,Cand2: After connection, disconnects / content_filter / review failures all use the existing business fallback
     end
 
     Reply-->>User: delivers approved reply or service fallback

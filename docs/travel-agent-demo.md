@@ -1,10 +1,10 @@
-# Travel reimbursement follow-up demo
+# 差旅报销补办演示
 
-An employee can preview a cited checklist for a lost travel receipt, confirm the exact preview, and receive a sandbox ticket after a separate approver approves it. The demo uses the `travel-demo` workspace, two employee credentials, one approver credential, and the synthetic travel policy used by the knowledge tests.
+员工遗失差旅票据后，可以预览附有政策引用的补办清单，并确认该份预览。由另一位审批人批准后，员工会收到沙盒工单。演示使用 `travel-demo` 工作区、两份员工凭据、一份审批人凭据，以及知识库测试使用的合成差旅政策。
 
-## Run the API demo
+## 运行 API 演示
 
-Use Node.js for the evaluation's diagnostics fixture, Python 3.12 with uv, and a disposable PostgreSQL database. From the repository root in PowerShell, replace the sample database URL with your disposable database URL. The workflow migration checks that the database is empty or dedicated to workflow storage.
+评测中的诊断测试需要 Node.js。另需准备 Python 3.12、uv 和一个用后可丢弃的 PostgreSQL 数据库。在仓库根目录打开 PowerShell，将示例数据库 URL 替换为该数据库的 URL。工作流迁移会检查数据库是否为空，或者是否专用于存储工作流数据。
 
 ```powershell
 Set-Location backend/knowledge
@@ -13,7 +13,7 @@ $env:MYPROJECT_KB_RUN_DATABASE_URL = 'postgresql+psycopg://demo:demo@127.0.0.1:5
 uv run --locked --extra dev python -m myproject_kb.runs_migrate
 ```
 
-Run the following from the same directory. The in-process HTTP client calls the FastAPI routes directly. The script creates a fresh SQLite knowledge fixture and writes one synthetic ticket to the disposable PostgreSQL sandbox.
+在同一目录下运行以下命令。进程内 HTTP 客户端直接调用 FastAPI 路由。脚本会创建一份全新的 SQLite 知识库测试数据，并向用后可丢弃的 PostgreSQL 沙盒写入一条合成工单。
 
 ```powershell
 @'
@@ -74,11 +74,11 @@ with TemporaryDirectory() as target:
 '@ | uv run --locked --extra dev python -X utf8 -
 ```
 
-A draft is identified by a `TRD-` business number. Its acknowledgment digest covers the draft number, employee, workspace, checklist, receipt topic, version, and citation fingerprints. The employee can POST the same digest to `/cancel` before approval. A successful approval sets the draft to `pending` and begins sandbox delivery. If delivery is uncertain, GET the draft to reconcile by looking up the existing ticket, or retry confirmation or approval to also resume delivery. A successful lookup returns the original `TRV-` business number. While the sandbox is unavailable, the outcome remains `pending`.
+草稿用 `TRD-` 业务编号标识。确认摘要涵盖草稿编号、员工、工作区、清单、票据主题、版本和引用指纹。批准前，员工可将同一摘要通过 POST 提交至 `/cancel` 取消草稿。审批成功后，草稿进入 `pending` 状态，并开始向沙盒提交工单。提交结果不明确时，可通过 GET 读取草稿并查询已有工单以核对结果，也可重试确认或审批以恢复提交。查询成功会返回原有的 `TRV-` 业务编号。沙盒不可用期间，结果保持 `pending`。
 
-The travel routes derive the actor and workspace from their own credentials. The standard knowledge service credential seeds the fixture through the existing document upload endpoint. The policy checklist is extractive and sandbox delivery stays in PostgreSQL.
+差旅路由通过各自的凭据确定操作者和工作区。测试数据通过现有文档上传接口写入，使用标准知识库服务凭据。清单内容从政策原文提取，沙盒工单仅写入 PostgreSQL。
 
-## Run the evaluation
+## 运行评测
 
 ```powershell
 $env:MYPROJECT_KB_TRAVEL_TEST_DATABASE_URL = $env:MYPROJECT_KB_RUN_DATABASE_URL
@@ -86,12 +86,6 @@ uv run --locked --extra dev pytest -s tests/test_travel_ticket.py
 uv run --locked --extra dev pytest
 ```
 
-The focused suite prints `travel-ticket-v1` JSON records with the case ID, outcome, and elapsed milliseconds for local requests and assertions. Successful cases also report citation ordinals or ticket counts when checked. Pytest exits nonzero on failure. The suite checks real PostgreSQL rows, including a commit followed by a lost response, temporary lookup failure, app recreation, and concurrent retries. It uses a fresh synthetic knowledge fixture for each test. Token usage and cost apply to billable model calls. This demo makes zero model calls.
+专项测试套件输出 `travel-ticket-v1` 格式的 JSON 记录，包含用例 ID、结果以及本地请求和断言耗时（毫秒）。通过的用例如果检查了引用序号或工单数量，也会输出相应结果。测试失败时，Pytest 以非零状态码退出。套件检查 PostgreSQL 中实际写入的数据，覆盖提交后响应丢失、查询暂时失败、应用重新创建和并发重试等场景。每项测试使用全新的合成知识库测试数据。可计费的模型调用会产生令牌用量和费用。本演示的模型调用次数为零。
 
-Run `uv run --locked --extra dev pytest -s tests/test_travel_ticket.py -k unknown_delivery` to demonstrate diagnostic correlation. This test initializes the local trace using Robot’s Node trace helper and checks that the recovery audit row’s request ID and draft number match the diagnostic event’s trace ID and draft number. It also verifies that the event has no captured body.
-
-## Interview study prompts
-
-1. **Retrieval evaluation.** Why do these cases assert citation ordinals, required fragments, and excluded fragments? What a-priori cases would establish acceptable refusal behavior for ambiguous receipts and competing policies?
-2. **Durable action execution.** Which writes are observable after the sandbox commits and before the workflow learns the result? How do the operation key and the lookup handle a repeated confirmation?
-3. **Identity and diagnostics.** What does the credential prove about the caller, and what still needs checking on a draft and its sources? How can the audit and trace correlate a recovery without capturing receipt content or credentials?
+运行 `uv run --locked --extra dev pytest -s tests/test_travel_ticket.py -k unknown_delivery`，可查看如何关联诊断记录。该测试使用回声的 Node 追踪工具初始化本地追踪，检查恢复审计记录中的请求 ID 和草稿编号是否与诊断事件中的追踪 ID 和草稿编号一致，并验证事件未记录请求正文。

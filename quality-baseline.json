@@ -1,4 +1,13 @@
 {
-  "_note": "存量最差只减不增（AGENTS.md §3.3 / P10）。由 scripts/check_agents.py 读取；MUST NOT 手改。",
-  "max_file_lines": {}
+  "_note": "Worst existing values (AGENTS.md §3.3/§3.4, P09). Written only by scripts/check_quality.py; values may only shrink.",
+  "max_file_lines": {},
+  "long_lines": {
+    "frontend/src/knowledge.js": 1
+  },
+  "max_function_lines": {
+    "backend/knowledge/src/myproject_kb/api.py": 102,
+    "backend/knowledge/src/myproject_kb/library_routes.py": 93,
+    "backend/knowledge/tests/test_service.py": 92
+  },
+  "joined_statements": {}
 }

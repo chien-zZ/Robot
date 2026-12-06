@@ -1,34 +1,34 @@
 ---
-idea: "上游模型连通失败时从候选模型池自动切换备选模型，并统一多模型响应与工具调用格式"
-goal: "在 d:\\Robot 项目中把模型池、故障自动切换与响应格式统一打磨成可直接落地的方案"
+idea: "Automatically switch to a fallback model from a candidate pool when the upstream model is unreachable, and unify response and tool-call formats across models"
+goal: "Refine the model pool, automatic failover and unified response format in d:\\Robot into a plan ready for implementation"
 status: hardened
 ---
 
 ## Locked
-- **协议边界**：池内候选限定为 OpenAI 兼容协议（逐候选声明 `protocol: 'chat' | 'responses'` 与 `webSearch: boolean`），移除 `api.nbility.ai` 域名硬编码。
-- **失败切换边界（核心不变量）**：自动切换仅处理**上游连通/可用性失败**（网络错、建连或首字超时、HTTP `408/429/5xx`、`401/403`、200 包裹上游错误 JSON、非预期坏包）。**一旦接通成功进入响应**：中途断流、内容不完整、审核不通过、审核/偏好格式不合规、安全拦截（`content_filter`/`refusal`）及用户取消均**不切换**，走现有业务兜底。
-- **起步选模、整轮锁死（方案 1）**：不做前置额外探活、不做中途切换。将选模挂在每轮**首次触发模型调用的统一入口**（含 `preference` / `knowledge_answer` / `answer`），按优先级顺位（Priority Failover）直接用首笔真实请求试探；首次接通后即锁定该候选跑完整轮（含流式后续、工具回传总结、审核、重写）。
-- **超时与内存冷却**：保留单轮总超时 `150s`；单次候选尝试设独立首字超时（默认约 `15s`，允许单候选覆盖以兼容慢思考模型）与单次总超时（非流式 `45s` / 流式空闲 `20s`）；内存级短期冷却（连续失败约 `60s`、`429` 参考 `Retry-After`、`401/403` 较长冷却且重新保存配置清空；全冷却时放行最先到期候选防死锁）。
-- **统一响应与 `tool_calls` 适配层（如 `model-adapter.mjs`）**：
-  - 重试边界位于“协议适配之前”，每次切换按目标候选协议重新组装请求；
-  - 向上提供统一契约 `{ text, toolCalls, finishReason, refused }` 与统一流式事件；
-  - 抹平 `/chat/completions` 与 `/responses` 在文本分段（string/array）、思考段剥离（`reasoning_content`/`reasoning`/`commentary`/`<think>`）、流式收尾（`stop`/`length`/`[DONE]`）以及**本地 `tool_calls` 定义/流式拼装/回执**上的差异，确保备选模型完整支持取时、读网页、提醒等本地工具；
-  - 审核/偏好解析做容错提取（去 `<think>`、去代码围栏、容错标点），仍不合规走业务兜底；
-  - 不支持联网搜索的备选模型沿用现有降级提示。
-- **配置持久化、安全与管理台**：沿用 `console_model.settings` JSONB 存 `pool[]`（每项含稳定 `id`、`label`、`base`、`model`、独立加密 `secret`、`protocol`、`webSearch`、`enabled`、可选超时），读取兼容旧单模型结构；按候选 `id` 强制“修改 `base` 必重填 `apiKey`”，`publicModel()` 逐项剥离 `secret` 只返回 `hasKey`；**保存模型池仅做格式与安全校验**，连通测试交给独立的单模型测试按钮；`agent-trace.mjs` 记录实际命中的 `candidateId`、`protocol` 与切换原因。
+- **Protocol boundary**: pool candidates are limited to OpenAI-compatible protocols (each candidate declares `protocol: 'chat' | 'responses'` and `webSearch: boolean`). Remove the hard-coded `api.nbility.ai` domain.
+- **Failover boundary (core invariant)**: automatic switching handles **upstream connectivity/availability failures only** (network errors, connect or first-token timeout, HTTP `408/429/5xx`, `401/403`, upstream error JSON wrapped in a 200, unexpected malformed packets). **Once a response has started**, mid-stream disconnects, incomplete content, failed review, non-conforming review/preference format, safety blocks (`content_filter`/`refusal`) and user cancellation **never switch**; they use the existing business fallback.
+- **Select at start, lock for the turn (option 1)**: no extra pre-flight probe, no mid-turn switching. Selection hooks into the **single entry point of each turn's first model call** (`preference` / `knowledge_answer` / `answer`) and probes candidates in priority order (Priority Failover) with the first real request. After the first successful connection, that candidate is locked for the whole turn (streaming follow-ups, tool-result summaries, review, rewrite).
+- **Timeouts and in-memory cooldown**: keep the `150s` per-turn total timeout. Each candidate attempt gets its own first-token timeout (default about `15s`, overridable per candidate for slow reasoning models) and per-attempt total timeout (non-streaming `45s` / streaming idle `20s`). Short in-memory cooldown: about `60s` after consecutive failures; `429` follows `Retry-After`; `401/403` cool down longer and are cleared when the config is saved again. When every candidate is cooling down, the one expiring first is let through to avoid deadlock.
+- **Unified response and `tool_calls` adapter (e.g. `model-adapter.mjs`)**:
+  - The retry boundary sits *before* protocol adaptation; each switch rebuilds the request for the target candidate's protocol.
+  - Upward it exposes one contract `{ text, toolCalls, finishReason, refused }` and one set of streaming events.
+  - It hides the differences between `/chat/completions` and `/responses` in text segments (string/array), reasoning stripping (`reasoning_content`/`reasoning`/`commentary`/`<think>`), stream termination (`stop`/`length`/`[DONE]`), and **local `tool_calls` definition, streamed assembly and results**, so fallback models fully support local tools such as current time, URL reading and reminders.
+  - Review/preference parsing extracts tolerantly (strip `<think>`, code fences, tolerate punctuation); anything still non-conforming uses the business fallback.
+  - Fallback models without web search keep the existing degradation notice.
+- **Persistence, security and admin console**: keep storing `pool[]` in the `console_model.settings` JSONB (each item has a stable `id`, `label`, `base`, `model`, separately encrypted `secret`, `protocol`, `webSearch`, `enabled`, optional timeouts), and read the old single-model shape compatibly. Per candidate `id`, changing `base` requires re-entering `apiKey`. `publicModel()` strips `secret` from every item and returns only `hasKey`. **Saving the pool validates format and security only**; connectivity testing is a separate per-model test button. `agent-trace.mjs` records the candidate actually used (`candidateId`), its `protocol` and the switch reason.
 
 ## Rejected
-- 多厂商原生协议直连适配（Anthropic/Gemini 原生等）：适配面过大、维护与排障成本高。
-- 引入外部代理网关（LiteLLM/OneAPI）：破坏项目自包含部署，增加运维组件。
-- Web 流式已出字后下发 `reset` 事件重打：需改前后端流式协议且画面突兀跳变。
-- 业务内容/审核格式失败时触发模型切换：混淆“上游连通性”与“业务质量兜底”边界。
-- 中途切换模型（工具调用第 2 轮、审核或重写阶段切模型）：过度复杂化，收益低于维护成本。
-- 后台定时健康检查（方案 3）：个人小项目低频使用，持续定时探测会白白消耗接口额度。
-- 每轮回答前发额外轻量探活包（方案 2）：95%+ 正常请求白增一次延迟与 RPM/费用消耗，且存在探活与真实长上下文/工具请求不一致的假阳性。
-- 随机/加权负载均衡：导致成本和行为不可预测。
-- 保存模型池时强制全池连通测试：主模型故障时会把管理员锁死在后台外，无法紧急加备选或调整顺位。
+- Native multi-vendor protocol adapters (Anthropic/Gemini native, etc.): too much adaptation surface, high maintenance and debugging cost.
+- An external proxy gateway (LiteLLM/OneAPI): breaks the project's self-contained deployment and adds an operational component.
+- Sending a `reset` event to re-render after web streaming has already shown text: requires changing the streaming protocol on both ends and makes the screen jump.
+- Switching models on business content or review format failures: conflates upstream connectivity with business-quality fallback.
+- Mid-turn switching (in the second tool-call round, review or rewrite): too complex for the benefit.
+- Scheduled background health checks (option 3): for a low-traffic personal project, continuous probing wastes API quota.
+- An extra lightweight probe before every answer (option 2): adds latency and RPM/cost to the 95%+ of normal requests, and gives false positives when the probe differs from real long-context or tool requests.
+- Random/weighted load balancing: makes cost and behavior unpredictable.
+- Requiring a full-pool connectivity test when saving: if the primary model is down, it locks the admin out of adding a fallback or reordering.
 
 ## Weak points
-- 部分 OpenAI 兼容中转站对 `/chat/completions` 的 `tool_calls` 流式分片（按 `index` 拼接 `arguments`）及 `tool_call_id` 校验存在非标方言，需在适配层重点覆盖单测。
-- 方案 1 首次撞上主模型“黑洞无响应”时，首条消息仍需等待一次首字超时（约 `15s`）才会切到备选（后续消息由内存冷却直接跳过）。
-- 若池内混用慢思考推理模型，默认 `15s` 首字超时可能触发误切，需依赖单候选自定义超时调优。
+- Some OpenAI-compatible relays use non-standard dialects for streamed `tool_calls` chunks on `/chat/completions` (concatenating `arguments` by `index`) and for `tool_call_id` validation; the adapter needs focused unit tests here.
+- With option 1, the first message after the primary model becomes a silent "black hole" still waits one first-token timeout (about `15s`) before switching; later messages skip it through the in-memory cooldown.
+- If the pool mixes in slow reasoning models, the default `15s` first-token timeout may switch by mistake; per-candidate timeouts are needed to tune this.

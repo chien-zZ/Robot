@@ -1,0 +1,56 @@
+.kb-batch-dialog {
+  width: min(44rem, calc(100vw - 2rem));
+}
+
+.kb-tree-children {
+  margin-block-start: .25rem;
+  padding-inline-start: 1rem;
+  border-inline-start: 1px solid var(--separator);
+}
+
+.kb-tree-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .5rem;
+  min-width: 0;
+  padding: .2rem .35rem;
+}
+
+.kb-tree-note {
+  flex-basis: 100%;
+  font-size: .8rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.tag.warn {
+  background: rgba(180, 83, 9, 0.12);
+  color: #9a3412;
+}
+
+.tag.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.kb-overwrite-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .82rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.kb-batch-summary { margin: 0; font-size: .85rem; font-weight: 550; color: var(--text-primary); }
+.kb-batch-summary:empty { display: none; }
+.kb-tree-note-error { color: var(--danger); }
+.kb-dropzone.disabled { opacity: .55; cursor: not-allowed; }
+
+@media (prefers-color-scheme: dark) {
+  .tag.warn {
+    background: rgba(251, 191, 36, 0.16);
+    color: #fcd34d;
+  }
+}

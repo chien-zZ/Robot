@@ -22,6 +22,7 @@ from .http_contract import (
     Caller,
     EditFolder,
     FolderRequest,
+    PreflightRequest,
     EditDocument,
     read_body,
     read_document_body,
@@ -33,6 +34,7 @@ from .documents import (
     insert_folder,
     library_document,
     owned_document,
+    preflight_batch,
     remove_document,
     replace_document,
     require_folder,
@@ -91,6 +93,19 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
         require_writer(caller)
         try:
             return folder_delete_preview(database, caller, folder_id)
+        except (OSError, RuntimeError, sqlite3.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+
+    @app.post("/v1/documents/preflight")
+    async def preflight(request: Request, caller: Caller = caller_dependency) -> dict:
+        require_writer(caller)
+        data = await read_body(request, 128 * 1024)
+        try:
+            payload = PreflightRequest.model_validate_json(data)
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid preflight request") from exc
+        try:
+            return await to_thread.run_sync(preflight_batch, database, caller, payload)
         except (OSError, RuntimeError, sqlite3.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 

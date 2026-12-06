@@ -78,7 +78,13 @@ test('管理台知识库路由校验登录态、同源与路径白名单，并�
   });
   assert.equal(del.status, 200);
 
-  assert.equal(forwarded.length, 5);
+  const payload = JSON.stringify({ visibility: 'workspace', items: [] });
+  const preflight = await fetch(`${origin}/api/knowledge/documents/preflight`, {
+    method: 'POST', headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' }, body: payload,
+  });
+  assert.equal(preflight.status, 200);
+  assert.deepEqual(forwarded.at(-1), { method: 'POST', targetPath: '/v1/documents/preflight', contentType: 'application/json', body: payload });
+  assert.equal(forwarded.length, 6);
   assert.equal(forwarded[1].body, '# 标题\n\n正文');
   assert.equal(forwarded[1].contentType, 'application/octet-stream');
   assert.equal(forwarded[2].method, 'PATCH');

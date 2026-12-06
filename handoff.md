@@ -2118,3 +2118,236 @@ retried
 ℹ pass 21
 ℹ fail 0
 ```
+
+## 2026-12-03 · 知识库批量导入：只读预检切片
+- 时间：2026-12-03（北京时间）；分支：feat/admin-knowledge-management；基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：在实际上传前识别可见范围内的内容重复与同目录同名冲突，不写知识库。
+- 关键决策：复用现有文档可管理判断、祖先路径、只读事务及管理台代理；保持现有上传的去重作用域，不改表或写入接口。
+- 结果：writer 专用 POST 预检、代理、Antigravity 交付的前端 API helper 及契约测试；计划完成 5/11 项，仍在实施。
+- 改动文件：backend/knowledge/src/myproject_kb/{documents,http_contract,library_routes}.py，backend/knowledge/tests/test_preflight.py，
+  backend/console-api.mjs，backend/tests/knowledge-admin.test.mjs，frontend/src/knowledge-api.js，frontend/tests/knowledge-api.test.mjs，计划及本记录。
+- 证据：tmp/kb-batch/{preflight-checks,backend-suite,frontend-suite,governance}.log（命令、完整输出与退出码）。知识库 12、代理 1、前端 27 项通过；前端构建通过。
+- 影响：无 UI 或存储结构变更；无生产调用。回滚本切片：从仓库根运行 git apply -R tmp/kb-batch/preflight.patch，保留原未跟踪计划和测试证据。
+- 遗留：后端全量 5 过 1 败（原 knowledge-chat 断言静态 id="composer"，基线使用 composer-root）；未修改无关聊天页。
+  下一切片为文件夹与 ZIP 扫描；预览确认、批次执行、IndexedDB 恢复及真实浏览器验收未交付。没有截图。
+
+## 2026-12-03 · 知识库批量导入：本地扫描
+- 时间：2026-12-03 19:34（北京时间）；分支：feat/admin-knowledge-management；基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：写入前扫描文件、目录及 ZIP；关键决策：复用现有类型和大小校验，原生解压，按批次累计限额并以 SHA-256 去重。
+- 结果：计划 6/11；构建成功，前端 30/30；Chromium 验证中文编码、空目录、零 fetch、200/201 文件边界及 104 MiB 超限拒绝。
+- 改动文件：frontend/src/knowledge-{api,batch,zip}.js、frontend/tests/knowledge-batch.test.mjs、_bmad-output/plan-kb-batch-upload.md、handoff.md。
+- 证据：tmp/kb-batch/scan-185541/{frontend-final,browser-final,governance}.log；影响：无界面、后端或实际上传变更。回滚：git apply -R tmp/kb-batch/scan-185541/scan.patch；遗留：目录拖放、预览及覆盖选择、上传队列、IndexedDB 恢复、进度面板。
+
+## 2026-12-03 · 知识库批量导入：只读预览
+- 时间：2026-12-03 21:52（北京时间）；分支：feat/admin-knowledge-management；基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：在不写入知识库的前提下预览批量导入。
+- 结果：知识库增加「批量导入」只读预览；可看目标目录树、空目录、已有重复位置、批内重复及同名冲突。仅可管理且唯一的冲突可勾选覆盖，默认不勾选。
+- 关键决策：Antigravity 实现，复用扫描、只读预检和现有权限；缺失匹配不可导入，403 清空旧结果。无可预检文件时目录标未核验；目录按钮可能跳过空目录，拖入目录或 ZIP 可保留。
+- 改动文件：frontend/src/{app.css,knowledge.js,knowledge-batch.js,knowledge-batch-dialog.js,knowledge-batch.css}，frontend/tests/knowledge.test.mjs，计划及本记录。
+- 证据：tmp/kb-batch/preview-205356/{frontend,browser,preflight,governance}.log（完整命令、输出与退出码）。前端构建与 31 项测试通过；通过真实 Chromium 目录拖放、ZIP、加载/空/503 重试/403、匹配缺失、仅空目录及零写入验收（合成数据，目录/文档仍为 3/5）。
+- 截图：tmp/kb-batch/preview-205356/{desktop,mobile}-review.png 与 {desktop,mobile}-result-bottom.png。目视检查：①中文标签和按钮无非预期折行挤压；②无生硬边框或固定高内嵌列表，长树只滚动外层弹窗；③控件大小与圆角协调；④背景、弹窗、拖放区和目录层次清晰。
+- 影响：保留单文件上传；不创建目录、不新增或替换文档，不改后端、持久化或部署。回滚：从仓库根运行 git apply -R tmp/kb-batch/preview-205356/preview.patch。
+- 遗留：计划仍为 6/11；待接确认执行、冲突复核、上传队列、全局进度和 IndexedDB 恢复。
+
+## 2026-12-03 · 知识库批量导入：确认执行
+- 时间：2026-12-03 22:18 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：确认后创建或复用目录，上传文档并按勾选覆盖。
+- 关键决策：Antigravity 复用现有知识库 API。执行前重新预检，覆盖须核对原文档 ID，两路并发执行。
+- 结果：计划 7/11。通过勾选覆盖、原文保留、去重、空目录、并发冲突与部分失败的真实 Chromium 验收。
+- 改动文件：frontend/src/{knowledge-batch,knowledge-batch-dialog,knowledge}.js、frontend/src/knowledge-batch.css、_bmad-output/plan-kb-batch-upload.md、handoff.md。
+- 证据：tmp/kb-batch/execute-215520/{frontend,browser,governance}.log。构建、31 项前端测试及浏览器验收退出 0。浏览器使用合成样本、真实 FastAPI 路由和独立 SQLite。
+- 截图：tmp/kb-batch/execute-215520/{desktop,mobile}-review.png 与 mobile-confirm.png。目视确认中文标签和按钮无意外折行挤压，边框克制，长树由弹窗整体滚动，控件尺寸和圆角协调，表面层次清晰。
+- 影响：确认后写入当前目录树。代码回滚命令为 `git apply -R tmp/kb-batch/execute-215520/preview.patch`。该补丁只回滚代码和本轮记录。
+- 遗留：停止剩余、仅重试失败项、跨页进度面板、IndexedDB 恢复及其验收。复核到写入之间仍有并发窗口，端到端原子条件写不在现有接口契约内。
+
+## 2026-12-03 · 知识库批量导入的停止与重试
+- 时间：2026-12-03 23:26 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：停止未派发导入，保留在途结果，重试失败的目录与文档。
+- 关键决策：Antigravity 复用执行器和预检。重试时核对原批准的覆盖目标 ID。401 与 403 均中止派发，混合返回时 401 优先。
+- 结果：停止与重试通过浏览器验收。计划仍为 7/11。
+- 改动文件：frontend/src/knowledge-batch.js、frontend/src/knowledge-batch-dialog.js、frontend/tests/knowledge-batch.test.mjs、frontend/tests/knowledge.test.mjs、计划和本记录。
+- 证据：tmp/kb-batch/control-222100/{frontend,browser,governance}.log 记录完整命令、输出和退出码。构建、35 项前端测试及合成数据浏览器验收退出 0。
+- 截图：tmp/kb-batch/control-222100/{desktop,mobile}-review.png、mobile-partial-actions.png。中文状态标签与按钮无折行挤压。窄屏结果摘要正文有断行。边框克制，外层弹窗滚动，控件尺寸和圆角协调，表面层次清晰。
+- 影响：批量写入结束前可停止剩余项。回滚命令为 `git apply -R tmp/kb-batch/control-222100/preview.patch`。
+- 遗留：跨页进度、IndexedDB 恢复与清理。已记录的目录 ID 若在两次执行间被改名，重试仍可能使用旧 ID，恢复流程需覆盖目标路径变更。
+
+## 2026-12-05 · AGENTS.md 修订与三代理分工
+- 时间：2026-12-05 23:54 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：清理 AGENTS.md 中残留的「学员岗位匹配助手」内容，改为 Claude 主控、Codex 做后端、Antigravity 做前端。
+- 关键决策：标题、P14、B1–B4 改为本仓库实际情况（console-db Alembic、`.qq-console/` SQLite、知识库）。4.5 补上 `npm test` 和知识库 pytest。6.2 的「季度核算」改为改动后必跑脚本。旧 7.4 拆成 7.4 主控、7.5 后端、7.6 前端。子代理有问题由 Claude 先答，只有涉及 L2/L3、§B2 或需求取舍时才转问用户。`scripts/frontend_ui.py` 职责相同，已并入 `scripts/delegate.py` 并删除（§3.2）。
+- 结果：`delegate.py backend|frontend` 固定使用 `gpt-6.2-sol` 和 `gemini-4-neon-high`，思考等级都是 high。支持 `--plan`、`--smoke`、`--resume`、`--interactive`。按 git 快照检查写入范围，越界退出码为 3。Codex 的 prompt 通过 stdin 传入，避免 `codex.cmd` 截断多行参数。
+- 改动文件：AGENTS.md、scripts/delegate.py（新增）、scripts/frontend_ui.py（删除）、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果为 PASS（103 行、12092 B、32 条、S+T 占 62.5%）。两端 `--smoke` 都返回 READY、退出码 0。两端 `--plan` 都正确复述了 7.5/7.6 和 4.5，changed=0、退出码 0。Codex `--resume` 返回 RESUME_OK、退出码 0。日志在 tmp/delegate/。
+- 影响：只改了治理文件和脚本，没碰业务代码。回滚：`git checkout -- AGENTS.md scripts/frontend_ui.py handoff.md`，然后删除 scripts/delegate.py。
+- 遗留：Antigravity 的 `--resume` 走 `--continue`，未实测。~/.codex/config.toml 有 5 项设置被 Codex 忽略（属于用户配置，未改动）。前端 `--interactive` 未实测。
+
+## 2026-12-06 · 协作语言与禁止提交
+- 时间：2026-12-06 00:10 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：代理之间用英文交流，对用户用中文；主控不提交、不推送代码。
+- 关键决策：写进 AGENTS.md 7.4，并压缩措辞以守住 12 KB 上限。用户的设计要求忠实译成英文后转达。delegate.py 要求子代理只用英文回复，并禁止 commit/push/reset/切分支。
+- 结果：规则生效，子代理确认了这两项约束。
+- 改动文件：AGENTS.md、scripts/delegate.py、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果为 PASS（12126/12288 B，32 条，S+T 占 62.5%）。backend `--smoke` 退出码 0。backend `--plan` 用英文答"English only / not allowed to commit"，changed=0、退出码 0。日志：tmp/delegate/lang-backend.out。
+- 影响：只改了治理文件和脚本。回滚：用 `git diff` 反向撤销 7.4 和 delegate.py 中新增的两行提示。
+- 遗留：前端没有单独复测语言约束，提示文本与后端共用 build_prompt。
+
+## 2026-12-06 · AGENTS.md 英文重写与项目定位梳理
+- 时间：2026-12-06 00:40 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：全面清理从其他项目带来的残留，梳理项目定位，用英文重写 AGENTS.md，并把文档语言规则写进去。
+- 关键决策：残留只出现在 AGENTS.md，代码里没有（`LLM_API_KEY` 是本项目实际在用的环境变量）。删除了与本项目无关的旧 2.2（配置快照）、2.4（业务编号）和"单类依赖注入"上限，参数表重新编号为 P01–P13。新增 B0，说明项目由网页 Agent、QQ/微信机器人代理、知识库三部分组成，前端品牌为「回声」，旧名（`myproject_kb`、`qq_console` 等）暂时保留。新增 5.4：给代理读的文本用英文，给用户和开发者读的文本用中文，存量文件在重写时切换。执行标签改为 `[enforce: X]`。
+- 结果：AGENTS.md 已改为英文，共 94 行、31 条规则。check_agents.py 改为适配英文标签，附录条目改为动态计数，新增"反引号外不得出现中文"的检查，控制台输出改为 UTF-8。
+- 改动文件：AGENTS.md、scripts/check_agents.py、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果为 PASS（12209/12288 B，S+T 占 61.3%，§5.4 检查 ok），退出码 0。
+- 影响：只改了治理文件。delegate.py 发给前端的提示会附带 AGENTS.md，现在附带的是英文版。回滚：`git checkout -- AGENTS.md scripts/check_agents.py`。
+- 遗留：项目尚未正式命名。docs/travel-agent-demo.md 用英文写成，且含「Interview study prompts」一节。backend/knowledge/README.md 还写着来源路径 `D:\myproject\...`。docs 和 README 的标题仍是「多 QQ 管理台」「QQ 自动回复」。3 份 forge 文件和 plan-kb-batch-upload.md 以中文为主。以上待命名确定后委派处理。AGENTS.md 字节余量只剩 79 B。
+
+## 2026-12-06 · 产品命名「回声」与文档清理
+- 时间：2026-12-06 01:05 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户把产品定名为「回声」。同步 AGENTS.md，并清理用户文档里的旧项目痕迹。
+- 关键决策：仓库目录仍叫 Robot。代码标识符（`myproject_kb`、`MYPROJECT_KB_*`、`qq_console`、`.qq-console`）不改。README.md 之前没有负责方，现归入 Codex 的写入范围（AGENTS.md 7.5 和 delegate.py 同步修改）。文档改动用英文委派给 Codex 完成。
+- 结果：README、docs 三份指南和知识库 README 的标题与开头都改为「回声」，并说明网页 Agent、机器人代理、知识库三部分。travel-agent-demo.md 已译成中文，删掉了面试题一节。知识库 README 中的来源路径和源仓库基线已删除。
+- 改动文件：AGENTS.md、scripts/delegate.py、README.md、docs/{local-console,deploy-console,deploy-wechat,travel-agent-demo}.md、backend/knowledge/README.md、handoff.md。
+- 证据：delegate 报告 exit=0、changed=6、outside-scope=0，日志在 tmp/delegate/docs-rename.out，Codex 的链接核对在 tmp/product-docs-naming/verification.txt。Claude 复核结果：9 个跨文档锚点全部有效；残留 grep（Interview、D:\myproject、kb-agent-platform、73e1ad6）无命中；4 个旧标识符的出现次数与 HEAD 一致；travel 文档的代码块与 HEAD 逐字相同；`check_agents.py` 结果为 PASS（12253 B）。本轮未改代码，不需要跑 4.5 测试。
+- 影响：只改了文档与治理文件。回滚：`git checkout -- README.md docs backend/knowledge/README.md AGENTS.md scripts/delegate.py`（注意这会同时撤销上几轮对后两个文件的改动）。
+- 遗留：`_bmad-output/` 下以中文为主的 forge 记录和计划文件，按 5.4 在下次重写时改为英文。Codex 改过的部分文件是 LF 换行，git 提示会转成 CRLF。
+
+## 2026-12-06 · _bmad-output 代理文档改为英文
+- 时间：2026-12-06 01:25 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：按 AGENTS.md 5.4，把 `_bmad-output/` 中给代理读的中文文本改为英文。
+- 关键决策：按 7.4，这个目录由 Claude 直接写，不委派。两份 `forge-report.html` 是给人看的渲染报告，保留中文。界面原文和测试输入（如「覆盖替换」`新建`「主模型」「现在几点？」「改到11点」）保留中文，因为它们引用的是实际界面文案或用户输入。
+- 结果：两份 forge 记录、chat-streaming 的 `.memlog.md` 已全文译为英文，时序图 `.mmd` 的标签也改为英文。其余规格和计划里只剩界面原文与测试输入。
+- 改动文件：_bmad-output/forge-model-pool-failover/forge-model-pool-failover.md、_bmad-output/forge-kb-batch-upload/forge-kb-batch-upload.md、_bmad-output/forge/chat-streaming/.memlog.md、_bmad-output/walkthrough-model-pool-failover/sequence-model-pool-failover.mmd、handoff.md。
+- 证据：`git diff --stat -- _bmad-output` 显示 4 个文件改动，55 行增、55 行删。两份 forge 记录的列表条目数与 HEAD 一致（23/23、18/18），所有反引号内容排序后的哈希也与 HEAD 一致（74328e25、2fefee13）。剩余含中文的行已逐行核对，都是界面原文或测试输入。
+- 影响：只改了代理文档，没有改代码。回滚：`git checkout -- _bmad-output/forge-model-pool-failover _bmad-output/forge-kb-batch-upload/forge-kb-batch-upload.md _bmad-output/forge/chat-streaming/.memlog.md _bmad-output/walkthrough-model-pool-failover`。
+- 遗留：`plan-kb-batch-upload.md` 是未跟踪文件，正文本就是英文，没有改动。新写入的文件是 LF 换行。
+
+## 2026-12-06 · 核实 4.5 验证命令
+- 时间：2026-12-06 01:45 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：确认 4.5 命令在本机 shell 中能否运行，并实际跑一遍。
+- 关键决策：本机 Windows PowerShell 5.1 不支持 `&&`，执行时报 ParserError；PowerShell 7.7.0 和 cmd 都支持。Codex 会话日志显示它用的是 `pwsh.exe`。`backend/tests/test_backend.py` 本身会调用 `node --test`，所以原命令里的 `npm test &&` 等于把 Node 测试跑了两遍，已删去。4.5 中注明须用 pwsh 7 或 cmd。
+- 结果：前端构建和 35 项测试通过，退出码 0。知识库 177 项通过、9 项跳过，退出码 0。后端未通过：133 项 Node 测试中有 1 项失败（`knowledge-chat.test.mjs:124`），pytest 结果为 1 失败、5 通过，退出码 1。
+- 改动文件：AGENTS.md、handoff.md。
+- 证据：tmp/verify-45/{backend,backend-pytest,frontend,knowledge}.log，含完整命令、输出和退出码。`check_agents.py` 结果为 PASS（12286/12288 B）。
+- 影响：只改了 4.5 的措辞。回滚：恢复 AGENTS.md 第 46 行。
+- 遗留：失败的断言是 `/id="composer"/`，但 `frontend/chat.html` 现在用的是 `id="composer-root"`。两个文件最后一次改动都在 26193d2，当前工作区也没有改动它们，所以这是已有失败，不是本轮引入的。修复需要委派给 Codex。AGENTS.md 只剩 2 B 余量，再加任何规则前，必须先把细则移到其他文件。
+
+## 2026-12-06 · 修复后端过期的聊天页断言
+- 时间：2026-12-06 02:00 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：修复 `knowledge-chat.test.mjs:124` 的断言。这是早已存在的失败，断言里的 `id="composer"` 早已不存在于页面。
+- 关键决策：委派给 Codex，并禁止它改 `frontend/`。Codex 判断页面结构是对的、测试是旧的，于是把断言改为匹配当前挂载点 `id="composer-root"`。
+- 结果：后端 4.5 通过。
+- 改动文件：backend/tests/knowledge-chat.test.mjs（1 行）、handoff.md。
+- 证据：delegate 报告 exit=0、changed=1、outside-scope=0，日志在 tmp/delegate/composer-test.out。Claude 在本机用 pwsh 复跑 `cd backend; ..\.venv\Scripts\python -m pytest`，结果为 6 passed，退出码 0，日志在 tmp/verify-45/backend-after.log。
+- 影响：只改了测试断言，没有改业务代码。回滚：`git checkout -- backend/tests/knowledge-chat.test.mjs`。
+- 遗留：Codex 的 workspace-write 沙盒中 Python 无法加载 `_ctypes` DLL，pytest 缓存目录也无法写入，所以 Codex 自己跑不完后端 4.5，只能由 Claude 在宿主机复跑。delegate.py 需要处理这个问题。
+
+## 2026-12-06 · 后端委派改为宿主机自动复跑
+- 时间：2026-12-06 01:25 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：Codex 沙盒里跑不了 venv Python（openai/codex#62976），按用户选择改为由宿主机自动复跑后端 4.5。
+- 关键决策：保留 Codex 的 workspace-write 沙盒，不放宽权限。delegate.py 在 Codex 跑完后按改动路径决定复跑内容：改了 `backend/` 跑根 venv 的 pytest，改了 `backend/knowledge/` 再跑知识库 pytest，只改文档则不跑。失败时把末尾 40 行输出用 `--resume` 交回 Codex 修复，最多 2 轮，仍失败时退出码为 5，交主控审查。给 Codex 的提示里说明了沙盒限制，避免它把 DLL 报错当成代码问题。AGENTS.md 7.5 已同步，为腾出字节余量缩短了 5.3 和 5.4 的措辞。
+- 结果：通过路径和失败修复路径都端到端跑通了。
+- 改动文件：scripts/delegate.py、AGENTS.md、handoff.md；测试附带：backend/tests/calculator.test.mjs（Codex 新增 1 个用例）。
+- 证据：通过路径的日志在 tmp/delegate/hostverify-e2e.out，宿主机 pytest 退出码 0，第 0 轮即通过，changed=1。失败路径的日志在 tmp/delegate/hostverify-fail.out：Codex 故意写错断言，宿主机 pytest 退出码 1（20261206-012115-host-backend.log），随后自动 resume 修复（20261206-012115-backend-fix1.log），复跑通过，最终退出码 0。`check_agents.py` 结果为 PASS（12263 B）。
+- 影响：后端委派现在要多等宿主机测试的时间（约 20 秒）。宿主机测试不在沙盒里运行，但只执行固定的 pytest 命令。回滚：`git checkout -- AGENTS.md`，并撤销 delegate.py 中的 HOST_CHECKS、host_verify、verify_and_fix 及 main 里的调用。
+- 遗留：calculator 用例是为了测试链路而加的，是否保留待用户决定。前端还没有对应的宿主机复跑。
+
+## 2026-12-06 · 补上源码规模的真实检查并填充 baseline
+- 时间：2026-12-06 01:50 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：让 3.3 等标了 S 的规则真正有脚本检查，填充空的 quality-baseline.json。
+- 关键决策：新增 scripts/check_quality.py，由 check_agents.py 调用。它扫描 backend、frontend/src、scripts 下已跟踪和未跟踪的源码，检查：文件行数 ≤600、单行 ≤160 字符（按字符算）、Python 函数 ≤80 行、Python 一行多语句（3.4），以及两处迁移目录里 HEAD 已有的脚本是否被改写（3.6）。baseline 只能由脚本写入：`--write-baseline --init` 只允许填空表，普通 `--write-baseline` 一旦发现增长就拒绝。JS 函数长度和单次交付 400 行暂未自动化。check_agents.py 的 main 原本 91 行，已拆成多个函数。
+- 结果：baseline 记录了 4 项存量（knowledge.js 1 行超长，api.py、library_routes.py、test_service.py 函数分别为 102、93、92 行），这 4 项在 HEAD 中已存在。更正：上次说的「42 行超 160」是 awk 按字节数出来的，中文每字占 3 字节；按字符算只有 1 行。
+- 改动文件：scripts/check_quality.py（新增）、scripts/check_agents.py、quality-baseline.json、handoff.md。
+- 证据：`python scripts/check_quality.py` 输出 167 个文件、4 项 baseline、0 个问题，退出码 0。重复执行 `--init` 被拒绝，退出码 1。合成数据可检出文件超长、超长行增加、一行多语句、85 行函数。`python scripts/check_agents.py` 结果为 PASS。
+- 影响：今后源码超限或存量变差会让 check_agents 失败。回滚：删除 check_quality.py，从 git 恢复 check_agents.py，再用 tmp/sbx/quality-baseline.before.json 恢复 baseline。
+- 遗留：标签还没改。按实际情况改后，S+T 只有 14/30 = 46.7%，低于 0.3 规定的 60%，需要用户决定怎么处理。
+
+## 2026-12-06 · 执行标签按实际情况修正，下调自动化预算
+- 时间：2026-12-06 02:00 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户选择下调预算。按实际情况修正标签，让自动化占比如实反映。
+- 关键决策：2.1、3.2、3.5、5.2 没有脚本检查，降为 R。1.5、3.3、3.4、3.6 只有部分自动检查，改为 S+R；3.3 注明了 check_quality.py 还没覆盖的项（JS 函数长度、单次交付行数）。原 6.2「改后必跑脚本」无法核验，已删除，其中「预算失守时先补自动化」并入新的 6.2（原 6.3）。0.3 和 P05/P06 改为 S+T ≥45%、A+R ≤55%。check_agents.py 用常量 MIN_AUTOMATED 读取阈值，不再写死 60%。
+- 结果：规则从 31 条减为 30 条，S+T 占 14/30 = 46.7%，通过 45% 下限。
+- 改动文件：AGENTS.md、scripts/check_agents.py、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果为 PASS（93 行，12240/12288 B，S+T 46.7%，源码 0 个问题），退出码 0。
+- 影响：只改了治理文件。回滚：从 git 或上一条记录前的状态恢复 AGENTS.md 和 check_agents.py。
+- 遗留：S+T 只比下限高 1.7 个百分点，再加一条 A/R 规则就会跌破下限。可以继续补自动化来提高占比，例如 5.2 可以检查 `〔已否决〕` 记录是否三项齐全，3.5 可以检查 baseline 的单次增量。
+
+## 2026-12-06 · 解决分工冲突：写入范围、复跑、回滚与会话续接
+- 时间：2026-12-06 02:15 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：处理 7.4–7.6 中剩余的冲突。用户同意把根目录运行文件划给 Codex，并要求先尝试精简 AGENTS.md，不外移细则。
+- 关键决策：Claude 的写入范围收窄为 AGENTS.md、handoff.md、_bmad-output/（依据子代理报告写）、delegate.py、check_*.py。Codex 的范围新增 start.sh、local-dev.mjs、compose.wechat.yaml 以及 scripts 下的运行时脚本。提示中禁止子代理写 handoff 和计划文件，改为在报告里说明。4.2 注明子代理自报的结果不算有效结果。新增 7.7，写明 delegate.py 的四项机制：越界检查、宿主机复跑并按会话修复、保存 patch、记录会话。前端也加上宿主机复跑 build+test。会话改为按 ID 续接：Codex 从输出中解析 session id，Antigravity 用 `--output-format json` 拿 conversation_id，ID 存在 tmp/delegate/sessions/，`--session` 可指定其他 ID。patch 用临时 index 对整个工作树前后各取一次 git tree 快照再求差，不动真实 index。精简措辞后，AGENTS.md 没有外移任何内容。
+- 结果：冲突 2–6 全部解决。AGENTS.md 为 31 条规则、12134 B，S+T 占 48.4%。
+- 改动文件：scripts/delegate.py、AGENTS.md、handoff.md；测试附带：frontend/tests/knowledge-api.test.mjs（Antigravity 新增 formatBytes 用例）。
+- 证据：backend `--plan` 记录了会话 01a2474d…，`--resume` 续接同一会话并答出上一轮的 ALPHA（tmp/delegate/e2e-b1.out、e2e-b2.out）。frontend 任务改了 1 个文件、越界 0，宿主机 build+test 退出码 0（20261206-014413-host-frontend.log）。patch 为 20261206-014306-frontend.patch，`git apply -R --check` 通过。frontend `--resume` 用 conversation_id 续接，答出了上一轮的测试名（e2e-f2.out）。`check_agents.py` 结果为 PASS。
+- 影响：每次委派都会多写一份 patch，并多跑一遍宿主机测试。回滚：从 git 恢复 delegate.py 和 AGENTS.md 的改动，用 `git apply -R tmp/delegate/20261206-014306-frontend.patch` 撤销测试用例。
+- 遗留：patch 存在 tmp/ 中，不进 git，根本办法仍是用户定期提交。前端失败后的修复路径还没实测，逻辑与已实测的后端共用。
+
+## 2026-12-06 · 模型池测试验收（后端真实链路 + 前端截图）
+- 时间：2026-12-06 12:55 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户要求对已完成的模型池做独立验收。P12 规定模型池切换不能只靠 mock 测试，原有测试大多替换了 fetch。
+- 关键决策：后端交给 Codex，只加测试，不改业务代码。它在 127.0.0.1 起假的 chat/responses 上游，走真实端口调用 respond、网页流式和管理 API。前端交给 Antigravity，只补状态测试和截图，本轮不改界面。两边并行。
+- 结果：后端新增 13 个真实链路用例，覆盖 8 个边界场景和 4 条验收标准，未发现模型池缺陷，配置存储走本机真实 PostgreSQL 临时表。前端补测 401/403/422/502/网络错误，并区分各自提示；截图 14 张，行为全部通过，视觉和体验有 7 项缺陷（D1–D7），待用户决定是否修。
+- 缺陷：D1 375px 下卡片操作区「删除」单独掉到第二行，按钮高 41px；D2 空池时两个「添加」按钮重复；D3 停用卡片的「#N」标签和底色混在一起；D4 422 错误只显示在页面底部，离出错字段远；D5 首次加载 /api/model 时 #view 空白，没有加载态；D6 网络错误直接显示英文「Failed to fetch」，非 JSON 响应抛 SyntaxError，401 跳到登录页时没有说明原因；D7 网格节奏不齐，删除没有确认或撤销。
+- 改动文件：backend/tests/model-pool-acceptance.test.mjs（新增）、frontend/tests/model.test.mjs（新增）、handoff.md。
+- 证据：宿主机 `cd backend; ..\.venv\Scripts\python -m pytest` 6 passed，exit 0（tmp/delegate/20261206-124931-host-backend.log）；`node --test tests/model-pool-acceptance.test.mjs` 13/13 通过，exit 0，持久化走 PostgreSQL；宿主机 `cd frontend; npm run build; npm test` 41/41 通过，exit 0（tmp/delegate/20261206-125011-host-frontend.log）；截图在 tmp/accept-model-pool/01–14，Claude 复核了 01 和 10；`check_agents.py` PASS。
+- 影响：只加了测试。回滚：`git apply -R tmp/delegate/20261206-124239-backend.patch`，前端用 20261206-124248-frontend.patch（两个 patch 都同时含双方文件，见遗留）。
+- 遗留：delegate.py 用整个工作树前后快照求差，两个角色并行时会把对方的文件算成越界（两边都报 exit=3，是误判），patch 也会混入对方改动，需改为按角色范围过滤或禁止并行。工具被拒后的降级路径仍只有 stub 测试。
+
+## 2026-12-06 · 修复模型页 D1/D2/D3/D5
+- 时间：2026-12-06 13:00 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户选择先修上一轮验收发现的 D1、D2、D3、D5，D4、D6、D7 暂缓。
+- 关键决策：续接 Antigravity 上一轮的会话，委派里只写可观察的症状，不规定界面设计；限定只改这四项。
+- 结果：D1：窄屏下卡片操作分成两行，第一行是启用开关和上移/下移，第二行是「测试连接」和「删除」，不再有按钮单独掉行，点击区域高 44px。D2：空池时只剩一个「添加第一个候选模型」按钮，添加候选后顶部按钮恢复显示。D3：停用卡片的「#N」标签改为白底，输入框改为凹陷样式。D5：首次加载时显示「正在加载模型配置…」和骨架占位，加载成功或失败后移除。
+- 改动文件：frontend/src/model.js（+43/-6）、frontend/src/model.css（+97）、frontend/tests/model.test.mjs（新增 2 个用例）、handoff.md。
+- 证据：宿主机 `cd frontend; npm run build; npm test` 43/43 通过，exit 0（tmp/delegate/20261206-125751-host-frontend.log）；delegate 报告越界 0；截图 tmp/accept-model-pool/round-02/01–10，Claude 看过 01（加载中）、03（空池）和 06（窄屏满池），确认四项缺陷已消除，没有发现中文换行或刺眼边框；`check_agents.py` PASS。
+- 影响：只改了模型页的前端。回滚：`git apply -R tmp/delegate/20261206-125203-frontend.patch`。
+- 遗留：D4（422 提示离出错字段远）、D6（英文网络错误提示和登录过期没有说明）、D7（网格节奏不齐和删除没有确认）待定；delegate.py 并行时的越界误判还没修。
+
+## 2026-12-06 · 修复模型页 D4/D6/D7
+- 时间：2026-12-06 13:15 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：按用户要求修复验收剩余的 D4、D6、D7。
+- 关键决策：续接 Antigravity 会话。要求它不改后端 422 返回格式（这是前后端共用的接口），只按现有返回内容定位出错字段；改 ui.js 和 app.js 这类共用文件时，不能影响其他页面，401/403/422/502/网络错误仍须各自提示。
+- 结果：D4：422 提示显示在出错的候选卡片里，对应输入框标红；页面底部仍保留错误汇总，并在前面注明是哪个候选。D6：`ui.api` 把网络错误、非 JSON 响应和缺省错误体统一转成中文提示；已登录时遇到 401，登录页会提示会话过期。D7：字段网格改为三行均匀排列；删除候选后出现「撤销删除」横幅，保存前可以撤销。
+- 改动文件：frontend/src/{ui.js,app.js,model.js,model.css,model-validation.js（新增）}、frontend/tests/model.test.mjs、handoff.md。
+- 证据：宿主机 `cd frontend; npm run build; npm test` 47/47 通过，exit 0（tmp/delegate/20261206-131211-host-frontend.log）；越界 0；截图在 tmp/accept-model-pool/round-03/01–11，Claude 看过 02（桌面 422）和 09（窄屏撤销删除），没有发现异常换行或刺眼边框；`check_agents.py` PASS。
+- 影响：所有页面共用的错误提示文案都改了。回滚：`git apply -R tmp/delegate/20261206-130218-frontend.patch`。
+- 遗留：D4 是靠匹配后端中文报错里的关键词（如「基础地址」「API Key」「首字超时」）来定位字段的（model-validation.js）。后端一改措辞，就只剩底部汇总，没有测试能发现。更稳的做法是后端 422 返回 `{ candidateId, field }`，由 Codex 改 console-store/console-api，前端改为读这两个字段。model.js 已有 559 行，接近 600 行上限。delegate.py 并行时的误判还没修。
+
+## 2026-12-06 · 模型设置 422 改为返回结构化字段
+- 时间：2026-12-06 13:30 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户要求去掉前端按中文关键词匹配报错来定位字段的做法，改为由后端返回结构化字段。
+- 关键决策：先定后端接口，前后端串行交付。422 仍返回 `{ message }`，文案不变，另外可带 `field`、`candidateIndex`、`candidateId`。`candidateIndex` 是提交的候选数组下标，从 0 开始；只有提交的 id 有效时才带 `candidateId`。整个候选池的错误只带 `field: 'pool'`，通用错误只带 `field`。只有模型设置的 save/test 返回这几个字段，其他 422 不变，也不回显提交的值。前端优先按 `candidateIndex` 定位；没有 `field` 时只显示底部汇总，不去猜。
+- 结果：后端在 console-store 的各个校验点带上字段，http-errors 的 `problem()` 新增可选的 `details` 参数，console-api 只输出白名单里的键，docs/local-console.md 写明了这个接口。前端 ui.js 只在 422 时保留这三个字段，model-validation.js 删掉了全部关键词匹配，截图和第三轮一致。
+- 改动文件：backend/{http-errors.mjs,console-store.mjs,console-api.mjs}、backend/tests/model-pool-acceptance.test.mjs、docs/local-console.md、frontend/src/{ui.js,model.js,model.css,model-validation.js}、frontend/tests/model.test.mjs、handoff.md。
+- 证据：宿主机 `cd backend; ..\.venv\Scripts\python -m pytest` 6 passed，exit 0（tmp/delegate/20261206-132006-host-backend.log）；`node --test tests/model-pool-acceptance.test.mjs` 14/14，走 PostgreSQL；宿主机 `cd frontend; npm run build; npm test` 47/47，exit 0（tmp/delegate/20261206-132651-host-frontend.log）；`grep` 确认 model-validation.js 里已没有按文案匹配的代码；截图 tmp/accept-model-pool/round-04/01–02，Claude 看过 01；`check_agents.py` PASS。
+- 影响：只是新增字段，旧前端照常工作。回滚：先执行 `git apply -R tmp/delegate/20261206-132103-frontend.patch`，再执行 `git apply -R tmp/delegate/20261206-131557-backend.patch`。
+- 遗留：model.js 已有 573 行，离 600 行上限只剩 27 行，下次再改模型页前需要先拆分；delegate.py 并行时的误判还没修；全部改动都还没有提交。
+
+## 2026-12-06 · 共用错误提示改动后的其他页面截图复核
+- 时间：2026-12-06 13:45 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：按用户要求补做两项验证：①D6 改了共用的 ui.js/app.js，其他页面要在浏览器里实际看一遍（7.3）；②Claude 复核模型页最终状态的全部截图。
+- 关键决策：委派 Antigravity 只截图、不改代码，用假数据和本地 stub，不碰真实模型服务。只要 Claude 复核模型页最终状态的截图；前两轮的截图已被后续修复取代，不再看。
+- 结果：①机器人、回复名单、请求追踪三页在网络错误、非 JSON 502、403、401 下都显示中文提示，提示能区分错误类型，401 会跳到登录页并提示会话过期。知识库页有两个本轮之前就有的问题：K1，网络错误时显示英文「Failed to fetch」，原因是 knowledge-api.js 自己封装了 fetch，没走 ui.api，也没捕获网络异常，非 JSON 502 的提示「请求失败（502）」和其他页面也不统一；K2，375px 下工具栏的「刷新」按钮单独掉到第二行，违反 7.2「工具栏须一行放下」。②模型页最终状态共 18 张截图，Claude 已逐张看过，没有新缺陷；只有窄屏空池的说明文字末行剩一个「性」字，这是正文自然换行，不算缺陷。
+- 改动文件：handoff.md（本轮没有改代码）。
+- 证据：tmp/accept-model-pool/round-05/ 共 34 张截图，delegate 报告 changed=0；Claude 抽看了 knowledge-1280-network、knowledge-375-normal、robots-375-network、traces-1280-502-nonjson，确认 K1 和 K2；`grep` 确认 knowledge-api.js:34 直接调用 fetch，没有捕获网络异常。
+- 影响：无。
+- 遗留：K1 和 K2 待用户决定是否修。knowledge-api.js 在工作区里本来就有别人还没提交的改动（+56 行），修 K1 要改在这些改动上面。K1 的根本原因是有两套请求封装，违反 3.2；如果改成复用 ui.js 的错误转换，要把这层逻辑抽成共用的部分。
+
+## 2026-12-06 · 修复知识库页 K1/K2，合并两套请求错误处理
+- 时间：2026-12-06 14:10 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户要求修复 K1 和 K2。K1：知识库页断网时显示英文「Failed to fetch」，502 的提示和其他页面不一致。K2：375px 下工具栏的「刷新」单独掉到第二行。
+- 关键决策：K1 的根本原因是 ui.js 和 knowledge-api.js 各写了一套 fetch 和错误转换，违反 3.2。新增 frontend/src/http.js，提供 `requestJson`，统一处理网络失败、非 JSON 响应、各状态码的默认提示和 422 结构化字段，ui.api 和 knowledge-api 都改用它。knowledge-api 通过 `allowNoContent` 和 `acceptDetail` 两个选项，保留 204 返回和读取 Python 服务 `detail` 字段的行为。在 knowledge-api.js 已有的未提交改动上做了最小改动，只替换了 request()。K2 的排版交给 Antigravity 决定。
+- 结果：K1 修复后，知识库页断网和非 JSON 502 的提示与其他页面一致，都是中文。K2 修复后，375px 下第一行是「知识库」和「刷新」，第二行是三个写操作按钮，「上传文档」作为主操作加宽。
+- 改动文件：frontend/src/http.js（新增）、frontend/src/ui.js、frontend/src/knowledge-api.js、frontend/src/knowledge.css、frontend/tests/http.test.mjs（新增）、handoff.md。
+- 证据：宿主机 `cd frontend; npm run build; npm test` 50/50 通过，exit 0（tmp/delegate/20261206-140518-host-frontend.log）；越界 0；`fetch(` 只剩 http.js 一处；截图在 tmp/accept-model-pool/round-06/ 共 9 张，Claude 看了 knowledge-1280-network 和 knowledge-375-normal；`check_agents.py` PASS。
+- 影响：所有页面的请求都改走 http.js。回滚：`git apply -R tmp/delegate/20261206-135540-frontend.patch`。
+- 遗留：375px 下知识库筛选框的占位文字被截断成「筛选当前目录的文件夹或」，这是本轮之前就有的小问题，未处理。delegate.py 并行误判、model.js 573 行、全部改动未提交，这几项照旧。
+
+## 2026-12-06 · 修复知识库窄屏筛选框提示被截断
+- 时间：2026-12-06 14:45 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户要求修复 375px 下知识库筛选框的提示文字被截成「筛选当前目录的文件夹或」的问题。
+- 关键决策：只说明要看到完整的提示、桌面端布局不变，具体做法由 Antigravity 决定。最终只改了一处 CSS 媒体查询：窄屏下工具栏从 flex-wrap 改为 grid，输入框占满整行，计数文字移到输入框下方。
+- 结果：375px 下完整显示「筛选当前目录的文件夹或文档…」，「2 个目录 · 2 份文档」移到下一行，桌面端没有变化。
+- 改动文件：frontend/src/knowledge.css（只改了窄屏媒体查询）、handoff.md。
+- 证据：宿主机 `cd frontend; npm run build; npm test` 50/50，exit 0（tmp/delegate/20261206-144439-host-frontend.log）；越界 0；Claude 看过 tmp/accept-model-pool/round-07/knowledge-375-normal.png，确认 K2 工具栏仍完好。
+- 影响：只改了窄屏样式。回滚：`git apply -R tmp/delegate/20261206-144015-frontend.patch`。
+- 遗留：delegate.py 并行误判、model.js 573 行、全部改动未提交，这几项照旧。

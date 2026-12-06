@@ -128,6 +128,13 @@ function matchRoute(entries, path) {
   return {};
 }
 
+function errorBody(error) {
+  const message = error.status ? error.message : '后台暂时无法完成操作，请检查数据库和服务状态';
+  if (error.status !== 422 || !error.details) return { message };
+  const { field, candidateIndex, candidateId } = error.details;
+  return { message, field, candidateIndex, candidateId };
+}
+
 function httpServer(assets, files, routes, { server = createServer(), knowledge, dispatch = invokeRoute }) {
   const entries = [healthRoute, ...routes, route('/v1/(知识库)', undefined,
     knowledge && (({ req, res, url }) => knowledge.manage(req, res, url)), { pattern: /^\/v1\//, access: 'raw' })];
@@ -159,7 +166,7 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
         res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
       } catch (error) {
         res.writeHead(error.status || 500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ message: error.status ? error.message : '后台暂时无法完成操作，请检查数据库和服务状态' }));
+        res.end(JSON.stringify(errorBody(error)));
       }
     });
   });
@@ -195,6 +202,7 @@ const knowledgeAllowed = [
   ['DELETE', /^folders\/[0-9a-f]{32}$/],
   ['GET', /^folders\/[0-9a-f]{32}\/delete-preview$/],
   ['POST', /^documents$/],
+  ['POST', /^documents\/preflight$/],
   ['PATCH', /^documents\/[0-9a-f]{32}$/],
   ['PUT', /^documents\/[0-9a-f]{32}$/],
   ['DELETE', /^documents\/[0-9a-f]{32}$/],

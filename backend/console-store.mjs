@@ -23,11 +23,11 @@ function unseal(key, value) {
   return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString();
 }
 
-function urlFor(value) {
+function urlFor(value, invalid) {
   let url;
-  try { url = new URL(value); } catch { throw problem(422, '请输入完整的模型基础地址'); }
+  try { url = new URL(value); } catch { throw invalid('base', '请输入完整的模型基础地址'); }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw problem(422, '模型地址应为 HTTP 或 HTTPS 基础路径');
+    throw invalid('base', '模型地址应为 HTTP 或 HTTPS 基础路径');
   }
   return url.href.replace(/\/+$/, '');
 }
@@ -40,50 +40,57 @@ function isNbilityUrl(base) {
 function validateSystemPrompt(input, target) {
   if (!Object.hasOwn(input, 'systemPrompt')) return;
   if (typeof input.systemPrompt !== 'string' || input.systemPrompt.length > 2000 || input.systemPrompt.includes('\0')) {
-    throw problem(422, '系统提示词需要填写有效文本，最多 2000 字');
+    throw problem(422, '系统提示词需要填写有效文本，最多 2000 字', { field: 'systemPrompt' });
   }
   target.systemPrompt = input.systemPrompt.trim();
 }
 
-function validateCandidate(raw, prevById, key, seenIds) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw problem(422, '候选模型格式无效');
+function candidateLocation(raw, candidateIndex) {
+  const id = raw?.id;
+  if (typeof id === 'string' && candidateIdFormat.test(id)) return { candidateIndex, candidateId: id };
+  return { candidateIndex };
+}
+
+function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 }, seenIds) {
+  const invalid = (field, message) => problem(422, message, { field, ...location });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('pool', '候选模型格式无效');
   const id = typeof raw.id === 'string' && raw.id.trim()
     ? raw.id.trim()
     : `cand_${randomBytes(6).toString('hex')}`;
-  if (!candidateIdFormat.test(id)) throw problem(422, '候选模型编号格式无效');
+  if (!candidateIdFormat.test(id)) throw invalid('id', '候选模型编号格式无效');
   if (seenIds) {
-    if (seenIds.has(id)) throw problem(422, '候选模型编号重复');
+    if (seenIds.has(id)) throw invalid('id', '候选模型编号重复');
     seenIds.add(id);
   }
   const prev = prevById.get(id);
-  const base = urlFor(raw.base);
+  const base = urlFor(raw.base, invalid);
   const model = typeof raw.model === 'string' ? raw.model.trim() : '';
-  if (!model || model.length > 160) throw problem(422, '请输入有效的模型名称');
-  if (raw.label != null && typeof raw.label !== 'string') throw problem(422, '候选模型名称需要填写文本');
+  if (!model || model.length > 160) throw invalid('model', '请输入有效的模型名称');
+  if (raw.label != null && typeof raw.label !== 'string') throw invalid('label', '候选模型名称需要填写文本');
   const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : model.slice(0, 60);
-  if (label.length > 60) throw problem(422, '候选模型备注最多 60 字');
+  if (label.length > 60) throw invalid('label', '候选模型备注最多 60 字');
   const nbility = isNbilityUrl(base);
   let protocol = raw.protocol;
   if (protocol === undefined || protocol === '') protocol = prev?.protocol ?? (nbility ? 'responses' : 'chat');
-  if (!['chat', 'responses'].includes(protocol)) throw problem(422, '协议仅支持 chat 或 responses');
+  if (!['chat', 'responses'].includes(protocol)) throw invalid('protocol', '协议仅支持 chat 或 responses');
   const webSearch = protocol === 'responses' && Boolean(raw.webSearch ?? (protocol === prev?.protocol ? prev?.webSearch : nbility));
   const enabled = raw.enabled !== false;
   let ttftTimeoutMs;
   if (raw.ttftTimeoutMs !== undefined && raw.ttftTimeoutMs !== null && raw.ttftTimeoutMs !== '') {
     if (!['number', 'string'].includes(typeof raw.ttftTimeoutMs)) {
-      throw problem(422, '首字超时需为 3000–120000 毫秒的整数');
+      throw invalid('ttftTimeoutMs', '首字超时需为 3000–120000 毫秒的整数');
     }
     const num = Number(raw.ttftTimeoutMs);
     if (!Number.isInteger(num) || num < 3000 || num > 120000) {
-      throw problem(422, '首字超时需为 3000–120000 毫秒的整数');
+      throw invalid('ttftTimeoutMs', '首字超时需为 3000–120000 毫秒的整数');
     }
     ttftTimeoutMs = num;
   }
-  if (raw.apiKey != null && typeof raw.apiKey !== 'string') throw problem(422, 'API Key 需要填写文本');
+  if (raw.apiKey != null && typeof raw.apiKey !== 'string') throw invalid('apiKey', 'API Key 需要填写文本');
   const apiKey = raw.apiKey ?? '';
-  if (/[\r\n\0]/u.test(apiKey) || apiKey.length > 512) throw problem(422, 'API Key 格式无效');
-  const prevBase = prev?.base ? (() => { try { return urlFor(prev.base); } catch { return prev.base; } })() : '';
-  if (prev?.secret && base !== prevBase && !apiKey) throw problem(422, '更换基础地址后请重新输入 API Key');
+  if (/[\r\n\0]/u.test(apiKey) || apiKey.length > 512) throw invalid('apiKey', 'API Key 格式无效');
+  const prevBase = prev?.base ? (() => { try { return urlFor(prev.base, invalid); } catch { return prev.base; } })() : '';
+  if (prev?.secret && base !== prevBase && !apiKey) throw invalid('apiKey', '更换基础地址后请重新输入 API Key');
   const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
   return {
     id, label, base, model, secret, protocol, webSearch, enabled,
@@ -218,11 +225,15 @@ export class ConsoleStore {
     const promptState = { systemPrompt: previous.systemPrompt ?? '' };
     validateSystemPrompt(input, promptState);
     let raw;
+    let location;
     if (input.candidate && typeof input.candidate === 'object') {
       raw = input.candidate;
+      location = candidateLocation(raw, 0);
     } else if (Array.isArray(input.pool) && input.candidateId) {
-      raw = input.pool.find(item => item?.id === input.candidateId);
-      if (!raw) throw problem(422, '未找到要测试的候选模型');
+      const index = input.pool.findIndex(item => item?.id === input.candidateId);
+      if (index === -1) throw problem(422, '未找到要测试的候选模型', { field: 'pool' });
+      raw = input.pool[index];
+      location = candidateLocation(raw, index);
     } else {
       const prevList = [...prevById.values()];
       const firstPrev = prevList.find(item => item.enabled) ?? prevList[0];
@@ -238,7 +249,7 @@ export class ConsoleStore {
         enabled: true,
       };
     }
-    const resolved = validateCandidate(raw, prevById, this.key);
+    const resolved = validateCandidate(raw, prevById, this.key, location);
     const probePool = [{
       ...resolved,
       apiKey: unseal(this.key, resolved.secret),
@@ -271,9 +282,9 @@ export class ConsoleStore {
     const previousPool = normalizePool(previous);
     const prevById = new Map(previousPool.map(item => [item.id, item]));
     if (!save) return this.testCandidate(input, previous, prevById);
-    if (!['fixed', 'model', 'knowledge'].includes(input.mode)) throw problem(422, '请选择回复模式');
+    if (!['fixed', 'model', 'knowledge'].includes(input.mode)) throw problem(422, '请选择回复模式', { field: 'mode' });
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1500) {
-      throw problem(422, '固定回复需为 1–1500 字');
+      throw problem(422, '固定回复需为 1–1500 字', { field: 'text' });
     }
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
     delete next.revision;
@@ -281,11 +292,13 @@ export class ConsoleStore {
       validateSystemPrompt(input, next);
     }
     if (Array.isArray(input.pool)) {
-      if (input.pool.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`);
+      if (input.pool.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`, { field: 'pool' });
       const seenIds = new Set();
-      next.pool = input.pool.map(item => validateCandidate(item, prevById, this.key, seenIds));
+      next.pool = input.pool.map((item, index) =>
+        validateCandidate(item, prevById, this.key, candidateLocation(item, index), seenIds),
+      );
       if (input.mode !== 'fixed' && !next.pool.some(item => item.enabled)) {
-        throw problem(422, '请至少启用一个候选模型');
+        throw problem(422, '请至少启用一个候选模型', { field: 'pool' });
       }
       Object.assign(next, mirrorPrimary(next.pool));
     } else if (input.mode !== 'fixed') {

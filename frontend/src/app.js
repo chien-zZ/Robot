@@ -30,7 +30,10 @@ function login(message = '') {
   $('#credentials input').focus();
 }
 function fail(error) {
-  if (error.status === 401) return login();
+  if (error.status === 401) {
+    const notice = $('#shell').hidden ? '' : '登录会话已过期，请重新登录。如有未保存的修改，请登录后重新提交。';
+    return login(notice);
+  }
   $('#notice').textContent = error.status === 403 ? '当前会话无权访问此页面。' : error.message;
   if (error.status !== 403) $('#notice').append(' ', button('重试', load));
 }

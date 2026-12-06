@@ -24,6 +24,12 @@ test('money is rounded only once at the end, halfway away from zero', () => {
   });
 });
 
+test('exact results retain requested trailing decimal places', () => {
+  assert.deepEqual(runCalculation('calculate', { expression: '5 / 4', decimalPlaces: 3 }).data, {
+    expression: '5 / 4', result: 1.25, rounded: false, formattedResult: '1.250',
+  });
+});
+
 test('unrecognised expressions, malformed inputs and division by zero return errors', () => {
   assert.deepEqual(runCalculation('calculate', { expression: '1 / 0' }), {
     tool: 'calculate', ok: false, data: null, error: { code: 'DIVISION_BY_ZERO', message: '除数不能为零。' },
