@@ -2,6 +2,8 @@ import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import MarkdownIt from 'markdown-it';
+import { createSessionGate, logoutSession, mountAccountBar, navigateExternal } from './auth.js';
+import { requestJson } from './http.js';
 import { icon } from './select.js';
 import { EchoChatWidgets } from './chat-ui.jsx';
 
@@ -84,9 +86,15 @@ function copy(turn, label, read) {
 }
 
 let active, latest, editing, draft;
-const uiState = { input: '', busy: false, editing: false, showEmpty: true, status: '', error: '' };
+let sessionEpoch = 0, historyReqId = 0, historyController = null;
+const uiState = {
+  input: '', busy: false, editing: false, showEmpty: false, hasTurns: false,
+  historyState: 'idle', historyError: '', status: '', error: '',
+};
 const root = createRoot(document.querySelector('#chat-bridge'));
 const composerHost = document.querySelector('#composer-root');
+const showcaseHeaderHost = document.querySelector('#showcase-header-root');
+const showcaseOverlayHost = document.querySelector('#showcase-root');
 const focusQuestion = () => document.querySelector('#question')?.focus();
 
 function syncUi(patch = {}) {
@@ -94,11 +102,14 @@ function syncUi(patch = {}) {
   flushSync(() => root.render(React.createElement(EchoChatWidgets, {
     messagesEl: messages,
     composerEl: composerHost,
+    headerEl: showcaseHeaderHost,
+    overlayEl: showcaseOverlayHost,
     glyphs,
     state: { ...uiState },
     onSubmit: submitQuestion,
     onCancel: stopGeneration,
     onCancelEdit: cancelEdit,
+    onRetryHistory: () => loadHistory(),
     onChangeInput: (val, focus) => { syncUi({ input: val }); if (focus) focusQuestion(); },
   })));
 }
@@ -200,17 +211,139 @@ async function receive(response, state) {
   throw Error('连接中断，回答未完成。');
 }
 
+const chatMain = document.querySelector('main.chat');
+const loginHost = document.querySelector('#login');
+const accountHost = document.querySelector('#chat-account-root');
+let currentAccount = null, reminderTimer;
 const shownReminders = new Set();
+
+function resetSessionState() {
+  sessionEpoch += 1;
+  historyReqId += 1;
+  historyController?.abort();
+  historyController = null;
+  active?.controller.abort();
+  shownReminders.clear();
+  latest = active = editing = draft = undefined;
+  syncUi({
+    input: '', busy: false, editing: false, showEmpty: false, hasTurns: false,
+    historyState: 'idle', historyError: '', status: '', error: '',
+  });
+  messages.replaceChildren();
+}
+
+function appendHistoryTurn(question, reply, beforeNode = null) {
+  const user = append('你', question);
+  copy(user.turn, '复制问题', () => question);
+  const answer = append('回声', reply, true);
+  copy(answer.turn, '复制回答', () => reply);
+  if (beforeNode) beforeNode.before(user.turn, answer.turn);
+}
+
+function parseHistory(data) {
+  const list = data?.history;
+  const valid = Array.isArray(list) && list.every(
+    item => item && typeof item.question === 'string' && typeof item.reply === 'string',
+  );
+  if (!valid) throw Error('历史对话返回格式异常，请稍后重试。');
+  return list;
+}
+
+async function loadHistory(epoch = sessionEpoch) {
+  if (!currentAccount || epoch !== sessionEpoch) return;
+  historyController?.abort();
+  const controller = new AbortController();
+  historyController = controller;
+  const reqId = ++historyReqId;
+  syncUi({ historyState: 'loading', historyError: '', showEmpty: false });
+  try {
+    const data = await requestJson('/api/chat/history', { signal: controller.signal });
+    if (epoch !== sessionEpoch || reqId !== historyReqId) return;
+    historyController = null;
+    const turns = parseHistory(data);
+    const firstExisting = messages.querySelector('article');
+    for (const { question, reply } of turns) appendHistoryTurn(question, reply, firstExisting);
+    const populated = Boolean(turns.length || firstExisting);
+    syncUi({
+      historyState: turns.length ? 'ready' : 'empty',
+      historyError: '',
+      hasTurns: populated,
+      showEmpty: !populated,
+    });
+    if (turns.length && !firstExisting) messages.scrollTop = messages.scrollHeight;
+  } catch (failure) {
+    if (epoch !== sessionEpoch || reqId !== historyReqId) return;
+    historyController = null;
+    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+    const forbidden = failure.status === 403;
+    const fallback = forbidden ? '当前账号无权查看历史对话。' : '历史对话加载失败，请稍后重试。';
+    const message = failure.message || fallback;
+    if (messages.querySelector('article')) {
+      return syncUi({ historyState: 'idle', historyError: '', error: message });
+    }
+    syncUi({ historyState: forbidden ? 'forbidden' : 'error', historyError: message, showEmpty: false });
+  }
+}
+
+function leaveChat(opts) {
+  clearInterval(reminderTimer);
+  reminderTimer = undefined;
+  currentAccount = null;
+  accountHost?.replaceChildren();
+  resetSessionState();
+  authGate?.showLogin(opts);
+}
+
+function enterChat(account) {
+  resetSessionState();
+  currentAccount = account;
+  const epoch = sessionEpoch;
+  authGate?.showApp();
+  mountAccountBar(accountHost, account, async () => {
+    await logoutSession();
+    leaveChat({ notice: '已退出登录。' });
+  }, error => syncUi({ error }));
+  loadHistory(epoch);
+  if (!reminderTimer) reminderTimer = setInterval(checkReminders, 2000);
+}
+
+const authGate = loginHost ? createSessionGate({
+  loginEl: loginHost,
+  appEl: chatMain,
+  onSession: account => enterChat(account),
+  onAuthenticated: (account, config) => {
+    if (account.role === 'admin' && config.adminUrl) return navigateExternal(config.adminUrl);
+    enterChat(account);
+  },
+  onUnauthenticated: notice => leaveChat({ notice }),
+  onLogout: async () => {
+    await logoutSession();
+    leaveChat({ notice: '已退出登录。' });
+  },
+}) : null;
+
 async function checkReminders() {
+  if (!currentAccount) return;
+  const epoch = sessionEpoch;
   try {
     const response = await fetch('/api/chat');
+    if (epoch !== sessionEpoch) return;
+    if (response.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
     if (!response.ok) return;
     const { reminders = [] } = await response.json();
+    if (epoch !== sessionEpoch) return;
     for (const reminder of reminders) {
       if (shownReminders.has(reminder.code)) continue;
       shownReminders.add(reminder.code);
       const following = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
-      if (uiState.showEmpty) syncUi({ showEmpty: false });
+      const dismissState = uiState.historyState === 'error' || uiState.historyState === 'forbidden';
+      if (uiState.showEmpty || !uiState.hasTurns || dismissState) {
+        syncUi({
+          showEmpty: false,
+          hasTurns: true,
+          ...(dismissState ? { historyState: 'idle', historyError: '' } : {}),
+        });
+      }
       append('提醒', reminder.text, true);
       if (following) messages.scrollTop = messages.scrollHeight;
     }
@@ -219,15 +352,20 @@ async function checkReminders() {
   }
 }
 
-setInterval(checkReminders, 2000);
-
 async function submitQuestion() {
   const text = (uiState.input || document.querySelector('#question')?.value || '').trim();
   if (!text || active) return;
   const revises = editing?.id;
   if (editing) { editing.user.turn.remove(); editing.reply.turn.remove(); }
   latest?.edit.remove();
-  if (uiState.showEmpty) syncUi({ showEmpty: false });
+  const dismissState = uiState.historyState === 'error' || uiState.historyState === 'forbidden';
+  if (uiState.showEmpty || !uiState.hasTurns || dismissState) {
+    syncUi({
+      showEmpty: false,
+      hasTurns: true,
+      ...(dismissState ? { historyState: 'idle', historyError: '' } : {}),
+    });
+  }
   const state = newTurn(text);
   state.id = revises;
   latest = active = state;
@@ -239,6 +377,7 @@ async function submitQuestion() {
       method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
       body: JSON.stringify({ question: text, revises }), signal: state.controller.signal,
     });
+    if (response.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
     await receive(response, state);
   } catch (failure) {
     if (active !== state || state.withdrawn) return;
@@ -249,3 +388,4 @@ async function submitQuestion() {
 }
 
 syncUi();
+authGate ? authGate.check() : enterChat({ id: '', email: '', role: 'user' });

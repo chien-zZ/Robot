@@ -22,23 +22,16 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r backend/console-db/requirements.txt
-.\.venv\Scripts\python scripts/setup_console.py
-docker compose -f .qq-console/compose.json up -d database
+.\.venv\Scripts\python scripts/setup_console.py --deploy-database
 ```
 
-2. 检查数据库。等待输出 `accepting connections`，再继续下一步。若尚未就绪，稍等后重试。
-
-```powershell
-docker compose -f .qq-console/compose.json exec -T database pg_isready -h 127.0.0.1 -U postgres -d qq_console
-```
-
-3. 确认目标为本地专用数据库 `qq_console`（宿主机默认端口 `25433`），执行已授权的初始化迁移。
+2. 看到 `数据库已就绪` 后，确认目标为本地专用数据库 `echo_console`（宿主机默认端口 `25433`），执行已授权的初始化迁移。
 
 ```powershell
 .\.venv\Scripts\python -m alembic -c backend/console-db/alembic.ini upgrade head
 ```
 
-4. 迁移成功后启动管理台。首次同时启用知识库和网页对话时，使用[知识库和网页对话](#知识库和网页对话)中的启动步骤。
+3. 迁移成功后启动管理台。首次同时启用知识库和网页对话时，使用[知识库和网页对话](#知识库和网页对话)中的启动步骤。
 
 ```powershell
 node backend/console.mjs
@@ -49,11 +42,12 @@ node backend/console.mjs
 首次初始化完成后，先启动已配置的容器，确认 PostgreSQL 就绪。
 
 ```powershell
-docker compose -f .qq-console/compose.json up -d
-docker compose -f .qq-console/compose.json exec -T database pg_isready -h 127.0.0.1 -U postgres -d qq_console
+docker compose -f .qq-console/compose.json up -d --no-recreate
+$db = python scripts/setup_console.py --database-name
+docker compose -f .qq-console/compose.json exec -T database psql -XwAt -U postgres -d $db -c "SELECT 1"
 ```
 
-看到 `accepting connections` 后，在项目根目录分别打开 PowerShell 窗口，每个窗口执行一条命令。
+查询返回 `1` 后，在项目根目录分别打开 PowerShell 窗口，每个窗口执行一条命令。
 
 ```powershell
 # 后端终端
@@ -72,17 +66,51 @@ npm --prefix frontend run dev -- --app chat
 
 浏览器访问管理台 `http://127.0.0.1:5173/` 或网页聊天 `http://127.0.0.1:9090/`。两套前端都代理到 `127.0.0.1:8080`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
 
-更换代码版本时，根据版本变更重新安装依赖，并在有数据库迁移时对现有数据库执行已授权的迁移。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
+更换代码版本时，根据版本变更重新安装依赖。已有本地安装切换数据库名称时，先停止管理台和其他数据库写入方，再执行首次启动中的 `--deploy-database` 与 Alembic 步骤。备份、错误处理和回退见[数据库名称切换](deploy-console.md#数据库名称切换)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
 
 ### 打开与停止管理台
 
-使用 `.qq-console/admin-password.txt` 中的管理员口令登录。后端直接提供构建产物时，管理台默认在 [8080](http://127.0.0.1:8080/)，可通过 `.qq-console/settings.json` 中的 `port` 配置。浏览器会话有效期八小时，退出或进程重启后需重新登录。
+使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8080](http://127.0.0.1:8080/)，可通过 `.qq-console/settings.json` 中的 `port` 配置。浏览器会话有效期八小时，退出或进程重启后需重新登录。
 
 在运行管理台的终端按 Ctrl+C。需要同时停止 PostgreSQL 和 QQ 容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
 
 ```powershell
 docker compose -f .qq-console/compose.json stop
 ```
+
+### 预置首位管理员
+
+账号表部署后，可在拥有管理台本地配置的主机上预置首位管理员。从项目根目录的交互式终端运行：
+
+```powershell
+node scripts/setup_console_admin.mjs
+```
+
+脚本与管理台共用 `.qq-console/settings.json` 的数据库端口和密码，连接本机的 `echo_console` 数据库。命令不接受参数，也不支持管道或重定向输入；请在交互式终端中运行。
+
+输入邮箱并两次输入密码，输入时隐藏。脚本在数据库没有管理员且邮箱未被占用时创建账号，重复执行不会修改已有账号。
+
+首位管理员和注册用户使用同一条新密码规则。密码须为 8–20 位，包含英文字母、数字和英文标点，不能含空格。英文字母大小写均可，且只能使用这三类字符。已有账号可继续使用原密码登录。
+
+管理员预置完成后即可使用邮箱与密码登录。旧版 `admin-password.txt` 已停用。
+
+管理员可通过管理台的 `POST /api/smtp/save` 保存 SMTP 设置，字段为 `enabled`、`host`、`port`、`secure`、`user`、`password` 和 `from`。`secure: true` 使用隐式 TLS，`secure: false` 要求 STARTTLS。`GET /api/smtp` 返回启用状态和非密码字段。传入 `{"enabled":false}` 停止发送注册验证码。SMTP 设置由数据库保存并使用部署密钥加密。
+
+### 注册人机验证接口
+
+管理台和网页聊天使用同一套同源接口。请为非回环地址启用 HTTPS，浏览器需要在安全上下文中运行 ALTCHA。用户注册时须遵守[新密码规则](#预置首位管理员)。
+
+| 接口 | 请求与响应 |
+| --- | --- |
+| `GET /api/register/challenge` | 无需登录。返回不可缓存的 ALTCHA v2 挑战 `{ parameters, signature }`，算法为 `PBKDF2/SHA-256`。 |
+| `POST /api/register/code` | 同源 JSON `{ "email": "user@example.test", "altcha": "…" }`。发送邮件成功后返回 `{ "ok": true }`。 |
+| `POST /api/register` | 同源 JSON `{ "email": "user@example.test", "code": "123456", "password": "…" }`。仍由六位邮件验证码校验邮箱。 |
+
+前端用 ALTCHA widget 3.x 的 `challenge` 属性指向 `/api/register/challenge`，读取 `verified` 事件的 `detail.payload`，原样提交为 `altcha`。每次发送或重发都需要新凭证。提交后清空保存的凭证并重置组件，保留表单内容。
+
+缺少、无效、过期或已使用的凭证返回 `422` 和 `field: "altcha"`。触发限流返回 `429`，邮件暂时不可用返回 `503`。每个挑战最长有效三分钟，验证成功后即消耗。两个监听器共用进程内状态，重启后须重新验证。
+
+生产页面沿用当前 CSP。使用 `altcha/external` 和 `altcha/altcha.css`，将官方 `altcha/workers/pbkdf2` 作为同源构建产物 `/altcha-worker.js`，并将该 Worker 工厂注册到 `globalThis.$altcha.algorithms` 的 `PBKDF2/SHA-256` 项。开发代理也需要放行网页聊天的 `/api/register/challenge`。
 
 ## 绑定账号和授权
 
@@ -180,20 +208,37 @@ uv run --project backend/knowledge --locked python -m myproject_kb --database .q
 
 按日常步骤启动回声后端和所需前端即可。后端从 `backend/knowledge/.venv` 按需启动 Python，通过进程管道调用知识库。网页对话、QQ 和微信的检索共用该入口。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
 
-资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为回声后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被网页访客及获授权的 QQ、微信聊天读取。
+资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为回声后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。调用时还需有效的管理员会话，写操作需提供同源 `Origin`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被已登录的网页用户及获授权的 QQ、微信聊天读取。
 
 ```powershell
+$site = 'http://127.0.0.1:8080'
+$credential = Get-Credential -Message '输入管理台邮箱与密码'
+$login = @{ email = $credential.UserName; password = $credential.GetNetworkCredential().Password } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$site/api/login" -Headers @{ Origin = $site } `
+  -ContentType 'application/json' -Body $login -SessionVariable robotSession | Out-Null
+Remove-Variable login,credential
 $headers = @{
+  Origin = $site
   Authorization = "Bearer $env:MYPROJECT_KB_SERVICE_TOKEN"
   'X-KB-Workspace' = 'robot-chat'; 'X-KB-Principal' = 'robot-admin'; 'X-KB-Role' = 'writer'
 }
-Invoke-RestMethod -Method Post -Headers $headers -InFile .\manual.md -ContentType 'application/octet-stream' `
+Invoke-RestMethod -Method Post -WebSession $robotSession -Headers $headers -InFile .\manual.md -ContentType 'application/octet-stream' `
   -Uri 'http://127.0.0.1:8080/v1/documents?filename=manual.md&visibility=workspace'
 ```
 
-在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，访客从 [网页对话](http://127.0.0.1:9090/) 选择模式。最近六轮存于服务内存，闲置 30 分钟过期。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
+在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，用户登录 [网页对话](http://127.0.0.1:9090/) 后可选择模式。启用 SMTP 后，用户完成人机验证并获取六位邮件验证码即可注册。验证码 10 分钟内有效，最多尝试五次，两次发送至少间隔一分钟。聊天上下文和提醒按账号 ID 隔离。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
 
-对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源和问答接口。示例配置使用知识库的 SQLite 存储。
+对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源、账号和问答接口。
+
+管理台后端直接提供构建产物时，`GET /admin` 与根路径都返回管理台页面。账号相关接口如下。
+
+| 接口 | 权限 | 响应 |
+| --- | --- | --- |
+| `GET /api/admin/users` | 管理员 | `{ users: [{ id, email, role }] }`，按邮箱排序，仅管理台后端开放。 |
+| `GET /api/chat/history` | 已登录账号 | `{ history: [{ question, reply }] }`，从现有消息库读取当前账号留存的网页对话，按最早到最新排列。启用网页对话的后端和本地开发共用 API 提供此接口。 |
+| `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。后端直出且聊天服务未启用时，`chatUrl` 为 `null`。 |
+
+导航接口返回回环地址。经 SSH 转发或 HTTPS 反向代理访问时，请使用映射后的地址打开对应页面。
 
 本地开发的后端健康检查为 [8080/healthz](http://127.0.0.1:8080/healthz)，两个前端均转发该路径。后端直接提供网页对话时，反向代理可使用聊天端口的 `/healthz` 作为上游探测路径。探测无需登录，HTTP 服务可响应时返回 `200` 和 `{"status":"ok"}`。
 
@@ -218,7 +263,7 @@ QQ 和微信使用大模型回复时，后台会向本轮已锁定的同一模�
 
 **测试与保存已解耦**：每个候选卡片上的「测试连接」会严格按该候选所选协议与当前系统提示词草稿，向对应地址发一次测试请求并就地显示延迟或错误（不改动数据库）；点击「保存设置」仅校验配置格式与密钥安全、立即持久化并清空旧冷却状态，不再因某个候选暂时不可达而阻塞保存。所有已授权 QQ、微信及网页对话从下一条符合条件的消息开始使用新设置。
 
-控制台仅监听本机，管理员密码和加密密钥保存在忽略版本控制的 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
+控制台仅监听本机，管理员密码的哈希保存在 PostgreSQL，加密密钥保存在私有 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
 
 ## Agent 请求排查
 

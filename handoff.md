@@ -2351,3 +2351,336 @@ retried
 - 证据：宿主机 `cd frontend; npm run build; npm test` 50/50，exit 0（tmp/delegate/20261206-144439-host-frontend.log）；越界 0；Claude 看过 tmp/accept-model-pool/round-07/knowledge-375-normal.png，确认 K2 工具栏仍完好。
 - 影响：只改了窄屏样式。回滚：`git apply -R tmp/delegate/20261206-144015-frontend.patch`。
 - 遗留：delegate.py 并行误判、model.js 573 行、全部改动未提交，这几项照旧。
+
+## 2026-12-06 · 明确产品主次：网页对话为主，QQ／微信为扩展
+- 时间：2026-12-06 15:20 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户说明项目以网页对话页为主，QQ 与微信代理只是扩展功能，知识库要做成通用的、可以放任何主题，并且绝不能瞎答。要求更新项目说明。
+- 关键决策：只改 AGENTS.md 的开头概述和 §B0，不新增规则（0.2）。“不超出依据作答”写成产品目标，没有写成 MUST 规则，因为目前还没有对应的检查手段。知识库调用方式（固定先检索、做成工具、意图识别）还在和用户讨论，本轮不做决定。
+- 结果：§B0 写明网页对话智能体是主产品，设计时优先考虑；QQ／微信代理复用对话能力，不主导核心设计；知识库是通用的，主题不限。
+- 改动文件：AGENTS.md（第 3 行、§B0）、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果 PASS，exit 0；AGENTS.md 现为 12253/12288 字节，余量很小。
+- 影响：只改了文档，没有改代码。回滚方法：把第 3 行和 §B0 改回原来的文字。
+- 遗留：README.md 第一段仍把三项功能写成并列，属于后端 Codex 的范围，要等用户决定是否委派修改。AGENTS.md 只剩 35 字节余量，下次加内容前要先精简。知识库回答策略待讨论。
+
+## 2026-12-06 · 知识库范围改为企业员工助手
+- 时间：2026-12-06 16:10 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户决定不再做通用知识库，改为限定在一个具体业务上，方便求职 AI 应用和 agent 开发岗位时展示。
+- 关键决策：在 A（开源项目文档）、B（企业员工助手：差旅、报销、人事制度）、C（电商售后）三个方向里，用户选了 B。选 B 的原因：模型不了解虚构公司自己的规定，可以证明知识库确实有用；制度里的数字和条件都能核对，便于演示不瞎答；能接上现有的差旅报销流程 demo。资料以公开的国家法规为底层（著作权法第五条，引用前需对照官方原文），再加一份虚构公司的补充规定。上一轮写入的“通用、主题不限”已作废。
+- 结果：AGENTS.md §B0 的知识库描述已改为员工助手范围。
+- 改动文件：AGENTS.md（§B0）、handoff.md。
+- 证据：`python scripts/check_agents.py` 结果 PASS，exit 0；AGENTS.md 现为 12273/12288 字节。
+- 影响：只改了文档。回滚方法：把 §B0 的 Shared 一句改回原来的文字。
+- 遗留：还没有收集任何资料，也还没写虚构公司的规定。知识库调用策略、评测集、README.md 的描述都待讨论。AGENTS.md 只剩 15 字节余量。
+
+## 2026-12-06 · Bug 修复历史：真实模型重放录制修复后回答
+- 时间：2026-12-06 18:20 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：给面试展示页的“Bug 修复历史”录制修复后的真实回答。用户同意向真实模型发送重放问题（§B2）。
+- 关键决策：委派 Codex 在 tmp/ 写重放脚本，宿主机执行。脚本走生产回复链路，用临时数据目录，不改 .env 和模型配置，不往真实 QQ／微信发消息。修复前的证据用用户提供的两张微信截图，存到 _bmad-output/replay-bugfix-cases/before-screenshots/。
+- 结果：C2 网页渠道两轮都答对 2026 年，纠正那一轮答“对，现在是2026年12月6日。”C3 答出 BLG 3:1 Gen.G，附 5 个来源。C8 改期后编号不变，只有一条提醒。C5 因知识库为空跳过。C2b 微信渠道第 2 轮答“本轮无法确认实时时间。”：模型没调用取时工具，被兜底挡下，没有瞎猜，但回答不理想，属于新发现。
+- 改动文件：_bmad-output/replay-bugfix-cases/（task.md、两张截图）、tmp/replay-bugfix-20261206/（脚本和结果）、handoff.md。
+- 证据：`node tmp/replay-bugfix-20261206/replay.mjs` 退出码为 1，原因是 C2b 判为 failed；结果见 results.md 和 results.json。模型为 nvidia/nemotron-3-ultra-550b-a55b:free。运行后 .qq-console 两个库的修改时间没变。
+- 影响：没有改产品代码。回滚：删除上述两个目录。
+- 遗留：C2b 第 2 轮取时不稳定，待用户决定是否修。另有几项待用户确认：截图日期、头像怎么处理、页面名称、真实微信对话能否公开。
+
+## 2026-12-06 · 对话页新增“功能介绍”和“对话测试案例”展示
+- 时间：2026-12-06 21:20 +08:00。分支：feat/admin-knowledge-management。基线：b05ba6378dc2fd42554ae9aa1d81644a72d7fc1c。
+- 目标：用户要用这个项目参加面试，希望在 chat 页直接展示 8 项有特点的工程设计，以及 7 个对话缺陷修复前后的对比。
+- 关键决策：内容写在 _bmad-output/chat-showcase/spec.md，所有数字都对照代码或评测文件核实过。每条证据标注类型：真实对话截图、真实模型重放、真实模型评测、线上追踪、代码对比、自动化测试。用户提供了两张微信截图（11-20、11-24），同意公开，头像已遮挡。页面名称按用户的选择定为“对话测试案例”。布局和视觉交给 Antigravity。第一次用交互模式启动时，每次读规范都要用户手动确认，于是按用户意见改成非交互运行。非交互那次收尾时上游返回 404，但代码已经写完，又续跑一次补做截图。
+- 结果：对话页顶部新增两个入口，点开是全屏浮层：功能介绍为 8 张卡片；对话测试案例左侧是案例列表，右侧是修复前后对照，截图可以点开看大图。深色模式和 375px 窄屏都能用。
+- 改动文件：frontend/chat.html、src/chat-ui.jsx、chat.css、chat.js、showcase-data.js、showcase-ui.jsx、showcase.css、showcase-cases.css、showcase-assets.json、src/assets/showcase/*.png，tests/showcase.test.mjs（均为新增或修改）；_bmad-output/chat-showcase/spec.md；tmp/run-showcase-delegate.py；handoff.md。
+- 证据：宿主机 `cd frontend && npm run build && npm test` 51/51 通过，exit 0（tmp/delegate/20261206-211345-host-frontend.log）；越界写入 0；`check_quality.py` 无问题；tmp/chat-showcase/ 共 10 张截图，Claude 看了其中 7 张。
+- 影响：只改了 chat 页的前端，后端没动。回滚：依次执行 `git apply -R tmp/delegate/20261206-211020-frontend.patch` 和 `git apply -R tmp/delegate/20261206-205840-frontend.patch`。
+- 遗留：①截图同时以 base64 存在 showcase-assets.json 里，又在 src/assets/showcase/ 下存了一份 PNG，但代码只引用了 JSON 那份，PNG 是重复文件。②窄屏下案例列表是横向滑动的，第二张卡片的标题被截断。③C2b 微信第 2 轮取时不稳定，还没修。④docs/local-console.md 关于网页记忆的描述已经过时。⑤全部改动都没有提交。
+
+## 2026-12-06 · 调整开发协作主模型
+- 时间：2026-12-06（北京时间）
+- 分支：main
+- 基线：779cc6c，基于已有本地改动追加。
+- 目标：由 `gpt-6.2-astra` 负责主要推理、任务分配和验收。
+- 关键决策：§7.4 指定主模型，委派脚本按角色称呼协调者，复用现有前后端配置。
+- 结果：后端使用 `gpt-6.2-sol`，前端使用 `gemini-4-neon-high`，推理强度均为 high。
+- 改动文件：AGENTS.md、scripts/delegate.py、handoff.md。
+- 证据：`python scripts/check_agents.py` 检查规则与交接记录。通过 `build_prompt` 和 `build_command` 离线核对两端提示词和模型参数。
+- 影响：仅涉及开发协作规则和委派措辞。回滚可还原 §7.4 和脚本中的两处措辞，保留既有工作区改动。
+- 遗留：实际运行时由主会话选择 `gpt-6.2-astra`。
+
+## 2026-12-06 · 清理对话案例截图副本
+- 时间：2026-12-06 21:30（北京时间）
+- 分支：main
+- 基线：779cc6c，基于已有工作区改动。
+- 目标：清理 C1、C2 两张脱敏截图的重复文件。
+- 关键决策：逐字节比对后，保留展示页已引用的 showcase-assets.json。两处 PNG 文件名均为图注。
+- 结果：移除 2 个副本，共 42,044 字节。宿主机前端构建成功，测试 51/51 通过。
+- 改动文件：frontend/src/assets/showcase/ 下的 c1-search-review-wechat.png、c2-year-wechat-20261120.png，以及 handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出码 0，日志 `tmp/delegate/20261206-213009-host-frontend.log`。
+- 影响：仅清理源文件副本。恢复命令 `git apply -R tmp/delegate/20261206-212830-frontend.patch` 已通过反向应用预检。
+- 遗留：本次去重已完成。
+
+## 2026-12-06 · 对话展示页完整验收
+- 时间：2026-12-06（北京时间）
+- 分支：main
+- 基线：779cc6c，加上两张重复 PNG 清理后的工作区。
+- 目标：按展示规格检查内容、截图脱敏、聊天状态保留、键盘与窄屏操作。
+- 关键决策：复用宿主机构建与测试日志，真实浏览器通过本地夹具覆盖成功回复、503、草稿和空态。
+- 结果：暂不通过。方向键切页焦点停在旧标签，大图开启后焦点可进入背景。375px 翻页时新标题在视口外，横向索引也未跟随选中项。
+- 改动文件：handoff.md。新增验收证据在 tmp/chat-showcase/ 下，本轮未修改产品源码。
+- 证据：`cd frontend && npm run build && npm test`，退出 0，51/51，详见 tmp/delegate/20261206-213009-host-frontend.log。
+- 证据：tmp/chat-showcase/acceptance-20261206-2135/ 下的 acceptance-report.json、round-02-report.json 和 26 张截图。
+- 证据：tmp/chat-showcase/confirmed-375-dark-next.png 记录从 C1 翻至 C2 后首屏落在中下部。两张脱敏图与原件尺寸相同，中间文字区域像素相同。
+- 影响：记录验收结论。测试使用隔离数据，真实模型重放沿用原有证据。
+- 遗留：修复交互后回归。原展示组件 ShowcaseWorkspace 长 96 行，原功能补丁规模也超过 §3.3 限制。
+
+## 2026-12-06 · 补齐七个对话案例的可视证据
+- 时间：2026-12-06 22:20（北京时间）
+- 分支：main
+- 基线：779cc6c 加既有未提交的展示页，复用去重后的图片清单和预览入口。
+- 目标：用历史原文、实测截图和工程记录展示修复前后，给每个案例提供可查看的图。
+- 关键决策：比对本地聊天库、旧评测和重放文本。通过 Ego 向真实网页发送两条年份消息。区分渠道和不同时间的测试结果。
+- 结果：保留 2 张微信原图并新增 7 张，覆盖 C1–C7。C3 用同题同窗口旧答与新答。C5 使用历史网页实测，C4/C6/C7 分别取代码、追踪、测试日志。
+- 改动文件：frontend/src/showcase-assets.json、showcase-data.js、showcase-ui.jsx、showcase.css、showcase-cases.css，frontend/tests/showcase.test.mjs，handoff.md。
+- 证据：`cd frontend && npm run build && npm test` 退出 0，52/52。tmp/chat-showcase/evidence-acceptance-20261206/report.json 与同目录 30 张桌面、窄屏图。
+- 证据：tmp/chat-showcase/ego-live-year-20261206.png 记录实际网页二轮回复。用于发布的图已裁去无关提醒。提醒编号已在历史图中遮住。
+- 影响：仅展示页内容与交互。委派脚本收尾扫描其他任务的 backend 临时路径时拒绝访问，已单独在宿主机完成验证。
+- 回滚本次 6 个前端文件：`git apply -R tmp/delegate/20261206-215904-frontend-evidence.patch`，已通过 `--check`。补丁排除了其他会话的改动。
+- 遗留：网页与微信纠正年份后仍可能回退到无法确认。C5 缺修前答复原文，C6 原消息正文已过期。证据清单约 1 MB，仍随前端脚本加载。
+
+## 2026-12-06 · 账号后端的用户列表、会话历史和导航配置
+
+- 时间：2026-12-06（北京时间）
+- 分支：main
+- 基线：779cc6c；保留开始时全部未提交改动。
+- 目标：增加管理台入口、管理员用户列表、账号网页历史和导航配置。
+- 关键决策：复用现有管理员鉴权、PostgreSQL 账号表及 SQLite 会话记录；历史读取使用会话账号 ID；导航 URL 由运行时端口生成。
+- 结果：新增 GET /admin、GET /api/admin/users、GET /api/chat/history、GET /api/auth/config；接口测试验证用户字段最小化和历史账号隔离。
+- 改动文件：backend/console-accounts.mjs、backend/console-api.mjs、backend/console-fleet.mjs、backend/console.mjs、backend/tests/account-http.test.mjs、backend/tests/console.test.mjs、docs/local-console.md。
+- 证据：`node --test tests/account-http.test.mjs tests/console.test.mjs tests/console-settings.test.mjs`，退出 0，18 项通过；`npm.cmd test` 受系统 Python `_ctypes` DLL 导入失败影响，排除此项后 Node 156 项通过；宿主复跑 `cd backend && ..\.venv\Scripts\python -m pytest`，退出 0，6 项通过。日志：tmp/account-backend/verification.md、tmp/delegate/20261206-224854-host-backend.log。
+- 影响：接口只读；用户列表仅返回 ID、邮箱和角色；聊天记录按登录账号读取；未增加数据迁移，未删除旧数据。
+- 遗留：管理台用户与 SMTP 配置界面、验证码人机验证、前端历史加载仍待实现。
+
+## 2026-12-06 · 邮箱登录、注册入口与聊天登录状态
+
+- 时间：2026-12-06（北京时间）
+- 分支：main
+- 基线：779cc6c；保留此前聊天展示未提交改动。
+- 目标：为首页和聊天页接入邮箱登录/注册，并按管理员身份保护管理台入口。
+- 关键决策：复用现有全局样式变量和组件；注册后自动登录；聊天端已登录管理员仍留在聊天页；管理台由当前权限决定展示或拒绝。
+- 结果：加入登录/注册表单、六位码重发状态、密码校验、角色路由、退出登录和会话失效反馈；后端配置端口驱动跳转。
+- 改动文件：frontend/dev.mjs、frontend/index.html、frontend/chat.html、frontend/src/app.js、frontend/src/app.css、frontend/src/auth.js、frontend/src/auth.css、frontend/src/chat.js、frontend/src/chat.css、frontend/src/chat-ui.jsx、frontend/tests/auth.test.mjs、frontend/tests/chat.test.mjs、frontend/tests/model.test.mjs。
+- 证据：`cd frontend && npm run build && npm test`，退出 0，56 项通过；日志 tmp/delegate/20261206-225141-host-frontend.log。
+- 证据：tmp/auth-delivery-1/01-login-desktop.png、02-login-narrow.png、03-register-desktop.png、04-register-narrow.png、05-role-denied-desktop.png、06-role-denied-narrow.png、07-session-error-desktop.png、08-admin-authenticated-desktop.png、09-chat-authenticated-desktop.png、10-chat-authenticated-narrow.png。已按 §7.3 目视检查中文标签换行、边框与内滚动、尺寸圆角及界面层级。
+- 影响：登录/注册和账号角色现在控制前端访问状态；不改变后端权限校验；既有 showcase 修改保留。
+- 遗留：验证码人机验证、用户管理/SMTP 页面及聊天历史加载尚未完成；历史 API 已由后端提供。
+
+## 2026-12-06 · 聊天刷新后恢复账号历史
+- 时间：2026-12-06（北京时间）
+- 分支：main
+- 基线：779cc6c 及此前的未提交改动。
+- 目标：刷新页面后恢复当前登录账号的聊天记录。
+- 关键决策：前端鉴权完成后读取现有历史接口，浏览器不持久化聊天内容。
+- 结果：补录上一轮交付，覆盖加载、空态、历史、错误及重试。
+- 改动文件：frontend/dev.mjs、frontend/src/chat-ui.jsx、chat.css、chat.js、frontend/tests/chat.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0，末 10 行见 tmp/delegate/20261206-230654-host-frontend.log。桌面与窄屏截图见 tmp/chat-history-restore/。
+- 影响：前端改动可用 `git apply -R tmp/delegate/20261206-225704-frontend.patch` 撤回。
+- 遗留：用户管理、发信设置和注册防刷待接入。
+
+## 2026-12-06 · 注册发码前的一次性验证
+- 时间：2026-12-06 23:45（北京时间）
+- 分支：main
+- 基线：779cc6c 及已有工作区改动。
+- 目标：降低批量索取注册邮件的风险，查明测试期间连续弹窗的触发路径。
+- 关键决策：复用发码和限流接口，管理台与聊天端共享自托管 ALTCHA 挑战和一次性消费状态。Windows 后端委派直接执行专项 Node 用例，完整 pytest 交给宿主机。
+- 结果：官方 Worker 的解答可提交，重复提交被拒绝。Windows 事件和子进程日志同时记录 0xc0000142，具体失败模块未知。
+- 改动文件：backend/console-api.mjs、console-auth.mjs、registration-proof.mjs、package*.json、tests/account-http.test.mjs、docs/local-console.md、scripts/delegate.py、handoff.md。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest`，退出 0，tmp/delegate/20261206-234450-host-backend.log 末尾如下。
+```
+configfile: pytest.ini
+testpaths: tests
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 21.93s ==============================
+
+[exit code 0]
+```
+- 影响：后端可反向应用 tmp/delegate/20261206-233428-backend.patch。委派提示可单独恢复。发码现在要求每次附上新的凭证。
+- 遗留：注册页需要完成组件接入，管理台需要接入用户列表及 SMTP 配置。
+
+## 2026-12-07 · 管理台与聊天入口共用注册人机验证
+- 时间：2026-12-07 00:05（北京时间）
+- 分支：main
+- 基线：779cc6c 及已有工作区改动。
+- 目标：让用户在索取注册邮件前通过一次性挑战。
+- 关键决策：将官方 Widget 和 Worker 放在同源站点，两端共享注册表单。每次发码尝试后重置凭证。
+- 结果：在生产 CSP 下完成浏览器解题、发码与错误反馈检查。桌面与窄屏下中文标签及按钮正常，边框与滚动、尺寸与圆角、页面层次已目视检查。
+- 改动文件：frontend/build.mjs、bundle-options.mjs、dev.mjs、package*.json、src/app.css、auth.css、auth.js、registration-altcha.js、tests/auth.test.mjs、model.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test` 退出 0，tmp/delegate/20261207-000527-host-frontend.log 末尾如下。截图在 tmp/altcha-verify/。
+```
+ℹ tests 62
+ℹ suites 0
+ℹ pass 62
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5152.3212
+
+[exit code 0]
+```
+- 影响：可反向应用 tmp/delegate/20261206-234542-frontend.patch 撤回界面改动。
+- 遗留：固定开发端口被占用。浏览器验收使用临时回环端口和测试邮箱。管理台用户列表、SMTP 设置待接入。
+
+## 2026-12-07 · 管理台用户列表和注册发信设置
+- 时间：2026-12-07 00:27（北京时间）
+- 分支：main
+- 基线：779cc6c 及前述未提交的账号和注册改动。
+- 目标：让管理员查看账号角色并配置注册发信邮箱。
+- 关键决策：复用受管理员权限保护的三个现有接口，按接口返回值更新页面。SMTP 密码仅在填写时可输入，保存后清空。
+- 结果：新增用户管理和发信设置。启用、修改和确认停用支持测试邮箱，普通账号访问有权限提示。
+- 改动文件：frontend/index.html、src/admin-accounts.css、app.css、app.js、auth.js、smtp.js、users.js、tests/admin-accounts.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0，tmp/delegate/20261207-002705-host-frontend.log 末尾如下。
+```
+ℹ tests 66
+ℹ suites 0
+ℹ pass 66
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5548.2718
+
+[exit code 0]
+```
+- 证据：tmp/admin-users-smtp/ 的桌面与窄屏截图。导航与按钮中文无意外换行，边框柔和，页面自然滚动，控件圆角和尺寸均衡，页面层级清晰。
+- 影响：`git apply -R tmp/delegate/20261207-000558-frontend.patch` 可撤回本次管理页面。已检查反向应用。账号表迁移和真实邮件投递仍需在部署环境完成。
+- 遗留：这组管理页面与测试合并在同一补丁中，原始新增 730 行，超出单次交付规模预算，应拆分审核。
+
+## 2026-12-07 · 修复首位管理员初始化入口
+- 时间：2026-12-07 13:38（北京时间）
+- 分支：main
+- 基线：779cc6c 及已有账号体系改动。
+- 目标：修复管理员初始化脚本因引用未导出的连接池函数而无法运行。
+- 关键决策：提取并复用管理台现有 PostgreSQL 连接池配置；新增真正启动 CLI 子进程的回归用例，而非只调用业务函数。
+- 结果：实际 CLI 现在能通过模块加载，在非交互终端返回预期提示；模拟终端与隔离数据库覆盖管理员创建、无效邮箱、密码不一致和取消。
+- 改动文件：backend/console-settings.mjs、backend/console.mjs、backend/tests/console-settings.test.mjs、backend/tests/setup-console-admin.test.mjs、docs/local-console.md、handoff.md。
+- 证据：专项、隔离数据库、模拟交互测试的完整命令与输出见 tmp/admin-bootstrap-factory/verification.md；`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0，见 tmp/delegate/20261207-133746-host-backend.log，末尾如下。
+```
+configfile: pytest.ini
+testpaths: tests
+collected 6 items
+
+tests\test_backend.py .....                                              [ 83%]
+tests\test_console_slots.py .                                            [100%]
+
+============================= 6 passed in 21.74s ==============================
+
+[exit code 0]
+```
+- 影响：不变更数据库、配置或凭据；可反向应用 tmp/delegate/20261207-133220-backend.patch，已通过反向预检。
+- 遗留：未在用户真实终端和正式数据库上创建账号；仍需由用户在已部署账号表的环境里初始化。
+
+## 2026-12-07 · 日常开发采用 BMAD 工作流
+- 时间：2026-12-07 13:50（北京时间）
+- 分支：main
+- 基线：779cc6c，保留工作区已有修改。
+- 目标：每项开发需求先用 Forge Idea 与用户讨论，再用 Build 实现。
+- 关键决策：并入 §3.1，沿用 §7.4–7.7 的分工；精简开头和 §B0 的重复说明以满足文件大小限制。
+- 结果：根规则明确指定 `bmad-forge-idea` 和 `bmad-build`，以讨论确定的范围衔接两个阶段。
+- 改动文件：AGENTS.md、handoff.md。
+- 证据：在仓库根目录执行 `python -B scripts/check_agents.py` 可复核规则预算与交接记录。
+- 影响：后续开发按新规则执行；回退本轮仅需还原上述规则和简介的文字，并移除本条记录。
+- 遗留：首次实际需求中再检验两个工作流的衔接。
+
+## 2026-12-07 · 压缩四项开发规则
+- 时间：2026-12-07 13:52（北京时间）
+- 分支：main
+- 基线：779cc6c 及工作区已写入的 BMAD 流程。
+- 目标：缩短 §2.2、§3.3、§7.3、§7.4，保留执行与验收条件。
+- 关键决策：§3.3 引用附录 P01–P04；压缩其余三条的重复说明，保留执行标签与角色边界。
+- 结果：按自检口径从 12,144 字节减至 11,723 字节，节省 421 字节，余量 565 字节。
+- 改动文件：AGENTS.md、handoff.md。
+- 影响：仅调整规则措辞，回退范围为这四条及本次交接记录。
+- 遗留：无。
+- 证据：在仓库根目录执行 `python -B scripts/check_agents.py`。
+```text
+AGENTS.md self-check
+- lines: 94/120
+- bytes: 11723/12288
+- rules: 31/40
+- S+T share: 15/31 = 48.4% (min 45%)
+- A+R share: 16/31 = 51.6% (max 55%)
+- appendix A: 13/13 filled
+- English-only (§5.4): ok
+- source (§3.3/3.4/3.6): 192 source files, 4 baseline entries, 0 problem(s)
+- handoff: 117 record(s), latest complete
+- taste skill: found
+- result: PASS
+[exit code 0]
+```
+
+## 2026-12-07 13:57｜回声标志设计稿
+- 时间：2026-12-07 13:57（北京时间）
+- 分支：main；基线：779cc6c（已有未提交工作）
+- 目标：由前端设计模型自由创作标志，仅交付设计稿。
+- 关键决策：不指定造型或配色；模型以「回」字的双层对话轮廓表现一问一答。
+- 结果：已目视审阅预览，提供浅色、深色、单色与应用图标，不接入页面。
+- 改动文件：tmp/echo-logo/ 下六个 SVG、三个 PNG；本记录追加至 handoff.md。
+- 证据：tmp/echo-logo/echo-logo-preview.png；委派日志 tmp/delegate/20261207-134046-frontend.log。
+- 影响：独立草案，不采用即可保持原标志。不得反向应用夹带其他工作区差异的委派补丁。
+- 遗留：委派期间观测到八条范围外路径变化，未确认归属，未回退、未纳入本次交付；标志尚未在实际页面验收。
+
+## 2026-12-07 · 收紧新账号密码字符和长度
+- 时间：2026-12-07 13:57（北京时间）
+- 分支：main
+- 基线：779cc6c，保留已有工作区修改。
+- 目标：让网页注册与首位管理员设置密码时遵循相同的 8–20 位规则。
+- 关键决策：至少一个英文字母和一个数字，可含半角英文标点；登录继续核对原密码。
+- 结果：网页、注册接口和管理员命令行应用新规则；12 组前后端边界对照一致。
+- 改动文件：backend/account-password.mjs、backend/tests/{accounts,account-http}.test.mjs、scripts/setup_console_admin.mjs、docs/{local-console,deploy-console}.md、frontend/src/auth.js、frontend/tests/auth.test.mjs、handoff.md。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0，6 项通过；`cd frontend && npm run build && npm test` 退出 0，69 项通过。完整命令及末尾输出见 tmp/delegate/20261207-135015-host-backend.log 和 20261207-135710-host-frontend.log。13 项专项见 tmp/password-policy-node.log。
+- 证据：tmp/password-policy-ui/ 含桌面和窄屏、空态和错误态截图。标签和按钮单行，边框柔和，无固定高度内滚动框，控件尺寸圆角协调，表单和主操作层次清晰。
+- 影响：可反向应用 tmp/password-policy-backend.patch；前端反向应用 tmp/delegate/20261207-135039-frontend.patch 时仅包含 frontend/src/auth.js 与 frontend/tests/auth.test.mjs。两次反向预检均通过。
+- 遗留：未部署。委派范围检查捕获同期 AGENTS.md、handoff.md、frontend/debug.log 变动；已逐项核对，本轮补丁回退不包含这些变动。
+
+## 2026-12-07 14:15｜统一替换回声标志
+- 时间：2026-12-07 14:15（北京时间）；分支：main；基线：779cc6c（保留已有未提交工作）。
+- 目标：将已确认的标志应用于聊天、管理台、登录注册、欢迎区、助手消息、功能介绍及两个网页标签页。
+- 关键决策：只在 frontend/src/assets/echo-logo.svg 存放图稿；各处引用 /echo-logo.svg，构建复制到 dist，开发服务与生产白名单均提供该文件。
+- 结果：已替换旧波形，保留普通功能图标；图片装饰性标注沿用原语义；没有部署或重启用户正在运行的服务。
+- 改动文件：backend/console-api.mjs、backend/tests/account-http.test.mjs；frontend/{build,bundle-options,dev}.mjs、{chat,index}.html、src/{app.css,assets/echo-logo.svg,auth.js,brand.js,chat-ui.jsx,chat.css,showcase-ui.jsx,showcase.css}、tests/brand-logo.test.mjs；追加 handoff.md。
+- 证据：`cd frontend && npm run build && npm test` 退出 0（73 项）；tmp/delegate/20261207-141356-host-frontend.log 含完整命令与末尾 12 行。
+- 证据：`cd backend && ..\.venv\Scripts\python.exe -m pytest` 退出 0（6 项）；tmp/delegate/20261207-140132-host-backend.log 含完整命令与末尾 12 行；并在前端完成后复跑通过。
+- 证据：`node D:/Robot/tmp/verify-echo-logo-ui.mjs` 的命令、退出码 0 和至少 10 行尾部输出见 tmp/delegate/20261207-140224-frontend.log。截图见 tmp/echo-logo-integration/（桌面、窄屏、深色、空态、错误态和代表数据）。
+- 证据：在临时回环端口启动实际开发入口，管理台和聊天均返回 SVG GET/HEAD 200、POST 405，HTML 声明同一标签页图标；未接触模型或服务数据。
+- 影响：浏览器抽样检查确认中文标签与按钮无意外换行、无新增硬边或固定高度的内滚动框、标志尺寸与圆角协调、页面层级保持清楚。
+- 遗留：前端委派快照夹带并行账号改动，范围审计未通过；不整体回退任何委派补丁。若需撤销，只反向处理两个委派补丁中的本轮标志相关差异，尤其保留 auth.js 的密码逻辑与其他并行改动。
+
+## 2026-12-07 · 注册确认密码与独立显示开关
+- 时间：2026-12-07 14:18（北京时间）
+- 分支：main
+- 基线：779cc6c4224e64b23fa68fe01ea86683a0923760 及已有工作区修改。
+- 目标：注册时确认密码，默认隐藏，可分别查看；密码说明使用日常中文。
+- 关键决策：长度含 8 和 20，英文字母、数字、英文标点三类必填；登录兼容已有密码。确认密码仅在网页本地比对。
+- 结果：管理台与聊天入口共用表单；支持分别显示、再次隐藏和键盘切换，缺项或两次输入不一致会阻止注册。管理员终端两次输入均隐藏。
+- 改动文件：backend/account-password.mjs、backend/tests/{account-fixtures,account-http.test,accounts.test}.mjs、scripts/setup_console_admin.mjs、docs/local-console.md、frontend/src/{app.css,auth.css,auth.js,password-field.js}、frontend/tests/auth.test.mjs、handoff.md。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0（6 项）；`cd frontend && npm run build && npm test` 退出 0（73 项）。命令与输出见 tmp/delegate/20261207-140644-host-backend.log、tmp/delegate/20261207-141727-host-frontend.log。
+- 证据：注册和管理员 13 项专项见 tmp/password-policy-backend-focused-node.log；两项终端交互见 tmp/password-policy-backend-terminal.log；浏览器复核可执行 `node tmp/registration-password-ux/verify.mjs`。
+- 证据：tmp/registration-password-ux/{admin-register-invalid-desktop,admin-register-mismatch-narrow}.png；标签按钮单行，错误文字就地换行，边框与圆角协调，无固定高度内滚动，提交与字段层次清晰。
+- 影响：可分别反向应用 tmp/delegate/20261207-140335-backend.patch 和 20261207-140707-frontend.patch，须限定上述对应的业务文件。已做反向预检。委派范围检测同时记录了并行品牌更新和交接变化，保留其原状。
+- 遗留：未部署；浏览器使用合成输入验收。
+
+## 2026-12-07 · 生产部署切换管理数据库名
+- 时间：2026-12-07 20:58（北京时间）
+- 分支：main
+- 基线：779cc6c4224e64b23fa68fe01ea86683a0923760 及此前工作区修改。
+- 目标：在原安装目录通过已有部署入口将管理库 qq_console 切换为 echo_console，并支持已手工改名及重新部署。
+- 关键决策：复用 Compose、settings.json 和 Alembic。应用、部署、连接检查统一读取数据库名文件，保留原卷及私有目录。
+- 结果：先核对卷及集群，旧库有活动连接则停止，备份并读回归档后改名并核对 OID。已有新名可重试，名称冲突时停止。
+- 改动文件：backend/console-db/{database-name.json,env.py}、backend/console-settings.mjs、scripts/{console_runtime.sh,prepare_console.sh,setup_console.py,setup_console_database.py}。
+- 改动文件：backend/tests/{console-settings.test.mjs,console.test.mjs,console_database_cutover.py,start_console.sh,test_console_slots.py}、docs/{deploy-console.md,local-console.md}、AGENTS.md、handoff.md。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest`，退出 0（6 项），完整末尾输出见 tmp/delegate/20261207-205630-host-backend.log。
+- 证据：仓库根目录 PowerShell 设置 `$env:PYTHONPATH=(Resolve-Path .venv/Lib/site-packages).Path` 及 `$env:PYTHONUTF8='1'` 后执行 `python -B backend/tests/console_database_cutover.py`，退出 0，七组断言及末尾输出见 tmp/console-cutover-host-docker-final.log。
+- 证据：`wsl -d Ubuntu-22.04 -- bash /mnt/d/Robot/backend/tests/start_console.sh`，退出 0，部署夹具覆盖中断恢复，末尾输出见 tmp/console-cutover-linux-fixture.log。
+- 影响：生产需维护窗口。先备份，按 docs/deploy-console.md 第 6 节回退。代码补丁在独立副本上依次反向预检并应用成功，顺序为 tmp/delegate/20261207-205223-backend.patch、20261207-204817-backend.patch。
+- 遗留：改动待发布，未操作实际管理库。若项目专用卷中已有同名异库，仅凭卷、集群和新库名无法识别其业务来源。外部连接及备份任务需自行更新。

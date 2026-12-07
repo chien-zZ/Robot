@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="none" role="img" aria-label="回声 Echo 品牌标志">
+  <title>回声 (Echo) Logo Mark</title>
+  <defs>
+    <linearGradient id="echo-outer-grad" x1="14" y1="106" x2="106" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#093832"/>
+      <stop offset="52%" stop-color="#0E5E53"/>
+      <stop offset="100%" stop-color="#168070"/>
+    </linearGradient>
+    <linearGradient id="echo-inner-grad" x1="39" y1="81" x2="81" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22A38D"/>
+      <stop offset="100%" stop-color="#5CE0C8"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer voice chamber: dialogue squircle anchored bottom-left (incoming prompt) -->
+  <path fill-rule="evenodd" d="
+    M 46 12 L 74 12 A 34 34 0 0 1 108 46 L 108 74 A 34 34 0 0 1 74 108 L 21 108 A 9 9 0 0 1 12 99 L 12 46 A 34 34 0 0 1 46 12 Z
+    M 46 26 L 74 26 A 20 20 0 0 1 94 46 L 94 74 A 20 20 0 0 1 74 94 L 30 94 A 4 4 0 0 1 26 90 L 26 46 A 20 20 0 0 1 46 26 Z"
+    fill="url(#echo-outer-grad)"/>
+  <!-- Inner returning echo: 180-degree reciprocal chamber anchored top-right (clear reply) -->
+  <path fill-rule="evenodd" d="
+    M 52 39 L 75.5 39 A 5.5 5.5 0 0 1 81 44.5 L 81 68 A 13 13 0 0 1 68 81 L 52 81 A 13 13 0 0 1 39 68 L 39 52 A 13 13 0 0 1 52 39 Z
+    M 55.5 50.5 L 67.5 50.5 A 2 2 0 0 1 69.5 52.5 L 69.5 64.5 A 5 5 0 0 1 64.5 69.5 L 55.5 69.5 A 5 5 0 0 1 50.5 64.5 L 50.5 55.5 A 5 5 0 0 1 55.5 50.5 Z"
+    fill="url(#echo-inner-grad)"/>
+</svg>

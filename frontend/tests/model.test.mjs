@@ -484,15 +484,21 @@ test('已登录态遇到 401 退回登录页时展示会话过期提示', async 
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
   globalThis.location = dom.window.location;
+  globalThis.customElements = dom.window.customElements;
+  globalThis.HTMLElement = dom.window.HTMLElement;
   t.after(() => {
     globalThis.fetch = originalFetch;
     dom.window.close();
     delete globalThis.window;
     delete globalThis.document;
     delete globalThis.location;
+    delete globalThis.customElements;
+    delete globalThis.HTMLElement;
   });
 
   globalThis.fetch = async (url, options) => {
+    if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
+    if (url === '/api/auth/config') return json({}, 404);
     if (url === '/api/bots') return json([]);
     if (url === '/api/model' && !options?.method) {
       return json({ revision: 1, mode: 'model', text: '收到', systemPrompt: '', pool: samplePool });

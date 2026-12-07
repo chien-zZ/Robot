@@ -8,6 +8,9 @@ def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
     spec = importlib.util.spec_from_file_location("console_setup", path)
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
+    contract = tmp_path / "backend/console-db/database-name.json"
+    contract.parent.mkdir(parents=True)
+    contract.write_bytes((path.parents[1] / "backend/console-db/database-name.json").read_bytes())
     setup.ROOT = tmp_path
     setup.STATE = setup.ROOT / ".qq-console"
     setup.prepare()

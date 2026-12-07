@@ -5,7 +5,8 @@ project=$(cd "$(dirname "$0")/../.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
-mkdir -p scripts bin
+mkdir -p scripts bin backend/console-db
+cp "$project/backend/console-db/database-name.json" backend/console-db/
 cp "$project/start.sh" .
 cp "$project/scripts/"{prepare_console.sh,console_runtime.sh,setup_console.py} scripts/
 export REAL_PYTHON=$(command -v python3)
@@ -40,12 +41,12 @@ case "$(basename "$0")" in
       *'config --services')
         "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
       *'up -d --pull never --no-build --no-recreate') touch qq.started ;;
-      *pg_isready*) test ! -e database.down ;;
-      *'up -d') test -e migration.applied; touch qq.started ;;
+      *'psql -XwAt'*) test ! -e database.down ;;
+      *'up -d --no-deps '*) test -e migration.applied; touch qq.started ;;
     esac ;;
   curl)
     test -e service.active
-    test -e qq.started
+    test -e migration.applied
     printf '%s\n' "${@: -1}" >> web.probes ;;
   python3)
     if [[ "$1 ${2:-}" == '-c import venv, ensurepip' && -f missing.ensurepip ]]; then exit 1; fi
@@ -56,7 +57,12 @@ case "$(basename "$0")" in
       exec "$REAL_PYTHON" "$@"
     fi ;;
   python)
-    if [[ "$*" == *'upgrade head' ]]; then
+    if [[ "$*" == *'--deploy-database' ]]; then
+      [[ ! -e cutover.fail ]] || exit 24
+      "$REAL_PYTHON" scripts/setup_console.py
+      touch database.cutover
+    elif [[ "$*" == *'upgrade head' ]]; then
+      test -e database.cutover
       [[ ! -e migration.fail ]] || exit 23
       touch migration.applied
     fi ;;
@@ -76,10 +82,10 @@ test -e service.active
 printf '%s\n' 'http://127.0.0.1:8080/healthz' 'http://127.0.0.1:8080/' | diff - web.probes
 python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
 cp .qq-console/settings.json original.json
-cp .qq-console/admin-password.txt original-password
+test ! -e .qq-console/admin-password.txt
 bash start.sh --deploy
 cmp original.json .qq-console/settings.json
-cmp original-password .qq-console/admin-password.txt
+test ! -e .qq-console/admin-password.txt
 "$REAL_PYTHON" - <<'PY'
 import json
 from pathlib import Path
@@ -89,18 +95,18 @@ config['services']['qq-01'] = {}
 path.write_text(json.dumps(config))
 PY
 printf 'qq-01\n' >> running.services
-rm service.active qq.started
+rm -f service.active qq.started
 : > commands.log
 bash start.sh
 bash start.sh
 test -e service.active
-deploy_only='npm|node|apt-get|python |install |python3 (-m venv|scripts/)|systemctl (stop|restart|enable|daemon-reload)|docker (run|image|load|pull)'
+deploy_only='npm|node|apt-get|python |install |python3 (-m venv|scripts/.*--deploy-database)|systemctl (stop|restart|enable|daemon-reload)|docker (run|image|load|pull)'
 if grep -Eq "^($deploy_only)" commands.log; then
   echo 'Daily startup invoked a deployment command' >&2
   exit 1
 fi
 cmp original.json .qq-console/settings.json
-cmp original-password .qq-console/admin-password.txt
+test ! -e .qq-console/admin-password.txt
 rm service.active
 touch volume.missing
 rm qq.started
@@ -116,7 +122,11 @@ touch database.down
 if bash start.sh; then exit 1; fi
 test ! -e service.active
 rm database.down
-rm migration.applied qq.started
+rm migration.applied qq.started database.cutover
+touch cutover.fail
+if bash start.sh --deploy; then echo 'Expected cutover failure' >&2; exit 1; fi
+test ! -e migration.applied
+rm cutover.fail
 touch migration.fail
 if bash start.sh --deploy; then echo 'Expected migration failure' >&2; exit 1; fi
 test ! -e service.active

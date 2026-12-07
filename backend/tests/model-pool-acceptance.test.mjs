@@ -1,13 +1,13 @@
+import { accountFixture, isolatedPostgres, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, unlinkSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import pg from 'pg';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { chatServer, consoleServer } from '../console-api.mjs';
 import { makeFleet } from '../console-fleet.mjs';
@@ -151,8 +151,8 @@ async function webTurn(t, pool, question, onFrame = () => {}) {
     unlinkSync(join(dir, 'messages.sqlite3'));
     rmdirSync(dir);
   });
-  const origin = await listen(t, chatServer({ store, channel: fleet.web }));
-  const response = await post(origin, '/api/chat', { question }, { Accept: 'application/x-ndjson' });
+  const origin = await listen(t, chatServer({ store, channel: fleet.web, auth: accountFixture().auth }));
+  const response = await post(origin, '/api/chat', { question }, { Accept: 'application/x-ndjson', Cookie: await loginCookie(origin) });
   assert.equal(response.status, 200);
   const frames = [];
   let pending = '';
@@ -310,53 +310,13 @@ test('全冷却时优先尝试最早到期候选，仍失败则使用标准兜�
   assert.deepEqual(order, ['primary', 'backup', 'backup', 'primary']);
 });
 
-async function postgres(t) {
-  let settings;
-  try {
-    settings = JSON.parse(readFileSync(new URL('../../.qq-console/settings.json', import.meta.url), 'utf8'));
-  } catch (error) {
-    if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return;
-    throw error;
-  }
-  const db = new pg.Client({ host: '127.0.0.1', port: settings.databasePort, database: 'qq_console',
-    user: 'postgres', password: settings.databasePassword, connectionTimeoutMillis: 1000 });
-  try {
-    await db.connect();
-  } catch (error) {
-    await db.end();
-    if (['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EACCES'].includes(error.code) || error.message === 'timeout expired') return;
-    throw error;
-  }
-  t.after(() => db.end());
-  await db.query('CREATE TEMP TABLE console_model (LIKE public.console_model INCLUDING ALL)');
-  await db.query('INSERT INTO console_model(settings) VALUES ($1)', [{ mode: 'fixed', text: '固定' }]);
-  t.diagnostic('Persistence: PostgreSQL temporary console_model');
-  return db;
-}
-
 async function consoleStore(t) {
-  const db = await postgres(t);
-  if (db) return new ConsoleStore(db, randomBytes(32));
-  t.diagnostic('Persistence: SQLite fallback (local PostgreSQL unavailable)');
-  const sqlite = new DatabaseSync(':memory:');
-  t.after(() => sqlite.close());
-  sqlite.exec(`CREATE TABLE console_model (singleton INTEGER PRIMARY KEY, revision INTEGER NOT NULL, settings TEXT NOT NULL);
-    INSERT INTO console_model VALUES (1, 0, '{"mode":"fixed","text":"固定"}');`);
-  return new ConsoleStore({
-    async query(sql, params) {
-      const stmt = sqlite.prepare(sql);
-      if (params) return { rowCount: stmt.run({ 1: JSON.stringify(params[0]), 2: params[1] }).changes };
-      const { revision, settings } = stmt.get();
-      return { rows: [{ revision, settings: JSON.parse(settings) }] };
-    },
-  }, randomBytes(32));
+  return new ConsoleStore(await isolatedPostgres(t, '0001_console'), randomBytes(32));
 }
 
 async function modelConsole(t, store) {
-  const origin = await listen(t, consoleServer({ fleet: { ids: ['test-slot'] }, store, password: 'acceptance-password' }));
-  const login = await post(origin, '/api/login', { password: 'acceptance-password' });
-  assert.equal(login.status, 200);
-  const Cookie = login.headers.get('set-cookie').split(';')[0];
+  const origin = await listen(t, consoleServer({ fleet: { ids: ['test-slot'] }, store, auth: accountFixture().auth }));
+  const Cookie = await loginCookie(origin);
   return (path, data) => data === undefined
     ? fetch(origin + path, { headers: { Cookie }, signal: AbortSignal.timeout(8000) })
     : post(origin, path, data, { Cookie });

@@ -1,4 +1,4 @@
-"""Delegate Robot work from the Claude orchestrator to Codex (backend) or Antigravity (frontend).
+"""Delegate Robot work from the orchestrator to Codex (backend) or Antigravity (frontend).
 
 AGENTS.md §7.4-7.6: each role has a fixed CLI, model and write scope.
 Exit codes: 3 = write outside scope, 5 = host checks still failing after fix rounds.
@@ -123,7 +123,7 @@ def save_patch(before_tree, stamp, role):
 def build_prompt(role, task, plan):
     config = ROLES[role]
     prompt = (
-        f"{config['duty']} Claude is the orchestrator and will accept your work by re-running checks.\n"
+        f"{config['duty']} The orchestrator will accept your work by re-running checks.\n"
         f"Write only inside: {', '.join(config['scope'])}. Preserve existing uncommitted edits.\n"
         "Do not edit handoff.md or _bmad-output/; report completed plan items and screenshot paths instead.\n"
         "Communicate with the orchestrator in English only. Never run git commit, push, reset or branch switches.\n"
@@ -132,8 +132,9 @@ def build_prompt(role, task, plan):
         "the orchestrator answers by resuming this session.\n"
         "After you finish, the orchestrator re-runs the 4.5 checks on the host and resumes you on failure.\n"
     )
-    if role == "backend":
-        prompt += "Your sandbox cannot run venv Python (DLL load fails for _ctypes); that is a sandbox limit, not a code bug.\n"
+    if role == "backend" and os.name == "nt":
+        prompt += ("Run focused Node tests directly. Leave the full pytest suite and Python-spawned Node processes "
+                   "to the host verification below. Windows sandbox startup may display application-error dialogs.\n")
     if role == "frontend":
         prompt = f"Repository instructions:\n{(ROOT / 'AGENTS.md').read_text(encoding='utf-8')}\n\n{prompt}"
     if plan:

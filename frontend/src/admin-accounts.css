@@ -1,0 +1,76 @@
+/* Admin Users Directory & SMTP Settings */
+.users-panel, .smtp-panel { display: grid; gap: var(--space-md); }
+.smtp-panel { max-width: 48rem; }
+.users-head, .smtp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+  padding-block-end: var(--space-md);
+  border-block-end: 1px solid var(--separator);
+}
+.users-head-copy, .smtp-head-copy { display: grid; gap: .2rem; min-width: 0; flex: 1 1 16rem; }
+.users-head-copy h2, .smtp-head-copy h2, .smtp-desc { margin: 0; padding: 0; border: 0; }
+.smtp-desc { color: var(--text-secondary); font-size: .875rem; }
+
+.users-table { width: 100%; border-collapse: collapse; text-align: start; font-size: .9rem; }
+.users-table th {
+  padding: .625rem .875rem;
+  background: var(--bg-subtle);
+  border-block-end: 1px solid var(--separator);
+  color: var(--text-secondary);
+  font-size: .78rem;
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+.users-table td { padding: .875rem; border-block-end: 1px solid var(--separator); vertical-align: middle; }
+.users-table tbody tr:last-child td { border-block-end: 0; }
+.users-table tbody tr:hover { background: var(--hover-bg); }
+.users-table .user-email { font-weight: 600; overflow-wrap: anywhere; }
+.users-table .user-id { overflow-wrap: anywhere; }
+
+.smtp-guide {
+  display: grid;
+  gap: .25rem;
+  padding: .875rem 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--surface-tint);
+  font-size: .84rem;
+}
+.smtp-guide strong { color: var(--accent); }
+.smtp-guide p { margin: 0; color: var(--text-secondary); line-height: 1.55; }
+
+.smtp-form, .smtp-grid { display: grid; gap: var(--space-md); }
+.smtp-security, .smtp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.smtp-security { margin: 0; }
+.smtp-security legend { margin-block-end: .5rem; font-size: .875rem; font-weight: 600; }
+.smtp-panel .smtp-security .platform-choice { display: flex; margin: 0; }
+.smtp-panel .smtp-grid label { margin: 0; align-content: start; }
+.smtp-field-full { grid-column: 1 / -1; }
+.smtp-panel .smtp-grid input { width: 100%; font-weight: 400; }
+.smtp-panel [role=status]:not(:empty) { margin-block-start: 0; }
+.smtp-actions { margin-block-start: var(--space-xs); justify-content: space-between; }
+
+.admin-state-panel { max-width: 44rem; }
+.empty-state .admin-state-error { color: var(--danger); }
+
+@media (max-width: 42rem) {
+  .users-table, .users-table tbody { display: block; width: 100%; }
+  .users-table thead { display: none; }
+  .users-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: .35rem var(--space-sm);
+    padding-block: .875rem;
+    border-block-end: 1px solid var(--separator);
+  }
+  .users-table tbody tr:last-child { border-block-end: 0; }
+  .users-table td { display: block; padding: 0; border: 0; }
+  .users-table td:nth-child(2) { align-self: start; }
+  .users-table td:nth-child(3) { grid-column: 1 / -1; }
+  .smtp-security, .smtp-grid { grid-template-columns: minmax(0, 1fr); }
+  .smtp-actions { flex-direction: column-reverse; align-items: stretch; }
+  .smtp-actions button { width: 100%; }
+}

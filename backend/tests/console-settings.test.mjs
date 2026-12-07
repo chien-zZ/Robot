@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { loadConsoleSettings } from '../console-settings.mjs';
+import { createConsolePool, loadConsoleSettings } from '../console-settings.mjs';
+import databaseName from '../console-db/database-name.json' with { type: 'json' };
 
 test('生产入口在开发模块缺失时仍能进入配置加载', () => {
   const loader = `
@@ -16,7 +17,8 @@ test('生产入口在开发模块缺失时仍能进入配置加载', () => {
       },
       load(url, context, next) {
         if (url.endsWith('/console-settings.mjs')) return { format: 'module', shortCircuit: true,
-          source: 'export function loadConsoleSettings() { throw Error("reached production settings"); }' };
+          source: 'export function loadConsoleSettings() { throw Error("reached production settings"); }'
+            + 'export function createConsolePool() { throw Error("unexpected database access"); }' };
         return next(url, context);
       },
     });`;
@@ -43,4 +45,16 @@ test('管理台配置保留旧版默认值，诊断无效字段时不包含其�
   assert.throws(() => loadConsoleSettings(path, options), /webChatPort.*独立/u);
   writeFileSync(path, JSON.stringify({ ...settings, key: 'private-value' }));
   assert.throws(() => loadConsoleSettings(path, options), error => /key 无效/u.test(error.message) && !error.message.includes('private-value'));
+});
+
+test('console pool shares the configured local PostgreSQL connection without connecting eagerly', async t => {
+  const pool = createConsolePool({ databasePort: 25439, databasePassword: 'synthetic-only' });
+  t.after(() => pool.end());
+  assert.equal(pool.options.host, '127.0.0.1');
+  assert.equal(pool.options.port, 25439);
+  assert.equal(pool.options.user, 'postgres');
+  assert.equal(pool.options.database, databaseName);
+  assert.equal(pool.options.password, 'synthetic-only');
+  assert.equal(pool.options.connectionTimeoutMillis, 3500);
+  assert.equal(pool.totalCount, 0);
 });

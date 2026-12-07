@@ -1,3 +1,4 @@
+import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,7 +19,7 @@ test('追踪接口要求管理员会话，按实例和事件过滤，分页且�
   store.write(request, 'request', 'failed', {});
   store.end(request.id);
   for (let i = 0; i < 31; i++) store.begin('wechat', 'wechat-01', null, false);
-  const server = consoleServer({ fleet: {}, store: {}, password: 'test-password', assets: dir, tracePath }).listen(0, '127.0.0.1');
+  const server = consoleServer({ fleet: {}, store: {}, auth: accountFixture().auth, assets: dir, tracePath }).listen(0, '127.0.0.1');
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
     store.close();
@@ -30,7 +31,7 @@ test('追踪接口要求管理员会话，按实例和事件过滤，分页且�
   assert.equal((await fetch(origin + '/api/traces')).status, 401);
   assert.equal((await fetch(origin + '/api/traces' + bodyPath)).status, 401);
   const login = await fetch(origin + '/api/login', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'test-password' }) });
+    body: JSON.stringify(adminLogin) });
   const Cookie = login.headers.get('set-cookie').split(';')[0];
   const get = resource => fetch(origin + '/api/traces' + resource, { headers: { Cookie } });
   assert.equal((await get('?id=invalid')).status, 400);

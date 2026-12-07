@@ -1,3 +1,4 @@
+import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync } from 'node:fs';
@@ -34,7 +35,7 @@ test('管理接口仅清理已确认的当前账号会话，包括群内各成�
       memory.remember(window, '旧问题' + windows.indexOf(window) + member, '旧回答', member, [pref]);
     }
   }
-  const server = consoleServer({ fleet, password: 'test' }).listen(0, '127.0.0.1');
+  const server = consoleServer({ fleet, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -50,7 +51,7 @@ test('管理接口仅清理已确认的当前账号会话，包括群内各成�
   };
   assert.equal((await history('qq')).status, 401);
   assert.equal((await clear('qq')).status, 401);
-  cookie = (await post('login', { password: 'test' })).headers.get('set-cookie').split(';')[0];
+  cookie = (await post('login', adminLogin)).headers.get('set-cookie').split(';')[0];
   for (const [changes, status] of [[{ confirmed: false }, 422], [{ account: '789' }, 409], [{ target: 'other' }, 422], [{ kind: 'typo' }, 422]]) {
     assert.equal((await clear('qq', changes)).status, status);
     if (!Object.hasOwn(changes, 'confirmed')) assert.equal((await history('qq', changes)).status, status);

@@ -146,6 +146,16 @@ export class ConsoleStore {
     finally { client.release(); }
   }
 
+  async smtpSettings() {
+    const { rows } = await this.pool.query('SELECT smtp_secret FROM console_model WHERE singleton');
+    const secret = rows[0].smtp_secret;
+    return secret ? JSON.parse(unseal(this.key, secret)) : null;
+  }
+
+  async saveSmtpSettings(settings) {
+    await this.pool.query('UPDATE console_model SET smtp_secret = $1 WHERE singleton', [settings ? seal(this.key, JSON.stringify(settings)) : '']);
+  }
+
   async authorize(slot, account) {
     const client = await this.pool.connect();
     try {

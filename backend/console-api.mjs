@@ -1,13 +1,11 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { problem } from './http-errors.mjs';
 import { webChat } from './web-chat.mjs';
+import { host } from './console-listener.mjs';
 import { withAccessLog } from './http-access-log.mjs';
 import { traceDetail, traceEventBody, traceList } from './trace-query.mjs';
-
-function digest(value) { return createHash('sha256').update(value).digest(); }
 
 async function input(req, maxBytes = 16000) {
   if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw problem(415, '需要 JSON 请求');
@@ -23,36 +21,6 @@ async function input(req, maxBytes = 16000) {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error();
     return data;
   } catch { throw problem(400, '无效的 JSON 请求'); }
-}
-
-function sessions(password) {
-  const active = new Map();
-  const failures = new Map();
-  const cookie = (value, seconds) => 'robot_admin=' + value + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + seconds;
-  const token = req => (req.headers.cookie || '').match(/(?:^|; )robot_admin=([a-f0-9]{64})(?:;|$)/)?.[1];
-  return {
-    login(req, res, value) {
-      const ip = req.socket.remoteAddress;
-      const attempts = (failures.get(ip) || []).filter(time => time > Date.now() - 60000);
-      if (attempts.length >= 8) throw problem(429, '尝试次数过多，请一分钟后重试');
-      if (typeof value !== 'string' || !timingSafeEqual(digest(value), digest(password))) {
-        failures.set(ip, [...attempts, Date.now()]);
-        throw problem(401, '管理员口令错误');
-      }
-      failures.delete(ip);
-      for (const [id, end] of active) if (end <= Date.now()) active.delete(id);
-      const id = randomBytes(32).toString('hex');
-      active.set(id, Date.now() + 8 * 3600000);
-      res.setHeader('Set-Cookie', cookie(id, 28800));
-    },
-    require(req) {
-      if (!(active.get(token(req)) > Date.now())) throw problem(401, '请登录管理员账号');
-    },
-    logout(req, res) {
-      active.delete(token(req));
-      res.setHeader('Set-Cookie', cookie('', 0));
-    },
-  };
 }
 
 function instanceRoutes(fleet, store, provision) {
@@ -105,6 +73,8 @@ function route(label, method, handle, options = {}) {
   return { label, pattern: new RegExp('^' + segments.join('/') + '$'), method, handle, ...options };
 }
 
+const registrationWorker = ['altcha-worker.js', 'text/javascript'];
+const echoLogo = ['echo-logo.svg', 'image/svg+xml', ['GET', 'HEAD']];
 const healthMethods = ['GET', 'HEAD'];
 const healthRoute = route('/healthz', undefined, ({ req, res }) => {
   if (!healthMethods.includes(req.method)) {
@@ -135,14 +105,15 @@ function errorBody(error) {
   return { message, field, candidateIndex, candidateId };
 }
 
-function httpServer(assets, files, routes, { server = createServer(), knowledge, dispatch = invokeRoute }) {
+function httpServer(assets, files, routes, { server = createServer(), knowledge, auth }) {
   const entries = [healthRoute, ...routes, route('/v1/(知识库)', undefined,
-    knowledge && (({ req, res, url }) => knowledge.manage(req, res, url)), { pattern: /^\/v1\//, access: 'raw' })];
+    knowledge && (({ req, res, url }) => knowledge.manage(req, res, url)), { pattern: /^\/v1\//, rawBody: true })];
   return server.on('request', (req, res) => {
     const url = URL.parse(req.url, 'http://localhost');
     const path = url?.pathname;
     const { route: matched, params } = matchRoute(entries, path);
-    const file = req.method === 'GET' && Object.hasOwn(files, path) ? files[path] : undefined;
+    const asset = Object.hasOwn(files, path) ? files[path] : undefined;
+    const file = (asset?.[2] ?? ['GET']).includes(req.method) ? asset : undefined;
     const label = file || matched?.quiet?.includes(req.method) ? undefined
       : matched?.label ?? (path?.startsWith('/api/') ? '/api/(未匹配)' : '(未匹配)');
     return withAccessLog(req, res, label, async () => {
@@ -154,13 +125,11 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
         if (!url) throw new TypeError('无效的请求 URL');
         if (file) {
           const [name, type] = file;
-          res.setHeader('Content-Type', type + '; charset=utf-8');
+          res.setHeader('Content-Type', type.startsWith('text/') ? type + '; charset=utf-8' : type);
           return res.end(await readFile(join(assets, name)));
         }
         const request = { req, res, url, route: matched, query: url.searchParams, params };
-        if (matched?.access === 'raw' && matched.handle) return await invokeRoute(request);
-        if (!path.startsWith('/api/') && matched?.access !== 'public') throw problem(404, '未找到页面');
-        const value = await (matched?.access === 'public' ? invokeRoute(request) : dispatch(request));
+        const value = await dispatch(request, auth);
         if (res.writableEnded || res.destroyed) return;
         res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
         res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
@@ -172,26 +141,74 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
   });
 }
 
-function chatRoute(store, channel) {
-  const chat = store && webChat(store, channel);
-  return route('/api/chat', undefined, chat && (async ({ req, res }) => {
-    if (req.method === 'GET' && channel) return chat(req, res);
-    if (req.method !== 'POST') throw problem(405, '请从网页提交问题');
-    if (!['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
-      throw problem(403, '请从同一站点打开聊天页面');
-    }
-    return chat(req, res, await input(req));
-  }), { access: 'public' });
+const mutating = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+
+async function dispatch(request, auth) {
+  const { req, route: matched } = request;
+  if (!matched?.handle) throw problem(404, '未找到接口');
+  if (matched === healthRoute) return invokeRoute(request);
+  if (mutating.has(req.method) && !['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host)) {
+    throw problem(403, '请从同一站点提交请求');
+  }
+  if (matched.access !== 'public') {
+    if (!auth) throw problem(401, '请登录账号');
+    request.account = await auth.require(req, matched.access !== 'account');
+  }
+  const maxBytes = matched.label.startsWith('/api/model') ? 64000 : 16000;
+  if (req.method === 'POST' && !matched.rawBody) request.data = await input(req, maxBytes);
+  return invokeRoute(request);
 }
 
-export function chatServer({ store, assets, server, channel }) {
+function accountRoutes(auth) {
+  if (!auth) return [];
+  return [
+    route('/api/login', 'POST', ({ req, res, data }) => auth.login(req, res, data), { access: 'public' }),
+    route('/api/logout', 'POST', ({ req, res }) => auth.logout(req, res), { access: 'public', rawBody: true }),
+    route('/api/register/challenge', 'GET', ({ req }) => auth.registrationChallenge(req), { access: 'public' }),
+    route('/api/register/code', 'POST', ({ req, data }) => auth.requestCode(req, data), { access: 'public' }),
+    route('/api/register', 'POST', ({ req, data }) => auth.register(req, data), { access: 'public' }),
+    route('/api/me', 'GET', ({ account }) => account, { access: 'account' }),
+  ];
+}
+
+export function accountNavigation(adminPort, chatPort) {
+  const localAuthorities = [adminPort, chatPort].filter(port => port !== undefined).map(port => `localhost:${port}`);
+  return authority => {
+    const hostname = localAuthorities.includes(authority) ? 'localhost' : host;
+    return {
+      adminUrl: `http://${hostname}:${adminPort}/admin`,
+      chatUrl: chatPort === undefined ? null : `http://${hostname}:${chatPort}/`,
+    };
+  };
+}
+
+function navigationRoute(navigation) {
+  return route('/api/auth/config', 'GET', navigation && (({ req }) => navigation(req.headers.host)), { access: 'public' });
+}
+
+function chatRoutes(store, channel) {
+  const chat = store && webChat(store, channel);
+  return [
+    route('/api/chat', undefined, chat && (({ req, res, account, data }) => {
+      if (req.method !== 'POST' && !(req.method === 'GET' && channel)) throw problem(405, '请从网页提交问题');
+      return chat(req, res, account.id, data);
+    }), { access: 'account' }),
+    route('/api/chat/history', 'GET', channel?.transcript && (({ account }) => ({ history: channel.transcript(account.id) })),
+      { access: 'account' }),
+  ];
+}
+
+export function chatServer({ store, assets, server, channel, auth, navigation }) {
   const files = {
     '/': ['chat.html', 'text/html'],
     '/chat.js': ['chat.js', 'text/javascript'],
+    '/altcha-worker.js': registrationWorker,
+    '/echo-logo.svg': echoLogo,
     '/chat.css': ['chat.css', 'text/css'],
     '/app.css': ['app.css', 'text/css'],
   };
-  return httpServer(assets, files, [chatRoute(store, channel)], { server });
+  const routes = [navigationRoute(navigation), ...accountRoutes(auth), ...chatRoutes(store, channel)];
+  return httpServer(assets, files, routes, { server, auth });
 }
 
 const knowledgeAllowed = [
@@ -219,13 +236,18 @@ function knowledgeAdminRoute(knowledge) {
   }), { pattern: /^\/api\/knowledge\/(.+)$/, rawBody: true });
 }
 
-export function consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat, knowledge }) {
-  const auth = sessions(password);
-  const files = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'] };
+export function consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePath, server, includeChat, knowledge, navigation }) {
+  const admin = ['index.html', 'text/html'];
+  const files = {
+    '/': admin, '/admin': admin, '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'],
+    '/altcha-worker.js': registrationWorker,
+    '/echo-logo.svg': echoLogo,
+  };
   const routes = [
-    chatRoute(includeChat ? store : undefined, fleet?.web),
-    route('/api/login', 'POST', ({ req, res, data }) => auth.login(req, res, data.password), { access: 'login' }),
-    route('/api/logout', 'POST', ({ req, res }) => auth.logout(req, res)),
+    ...chatRoutes(includeChat ? store : undefined, includeChat ? fleet?.web : undefined),
+    navigationRoute(navigation),
+    ...accountRoutes(auth),
+    route('/api/admin/users', 'GET', accounts && (async () => ({ users: await accounts.list() }))),
     route('/api/bots', 'GET', () => Promise.all(fleet.ids.map(fleet.describe))),
     route('/api/bots/add', 'POST', provision && (({ data }) => provision.add(data.platform))),
     route('/api/bots/:slot/:action', undefined, instanceRoutes(fleet, store, provision)),
@@ -236,18 +258,9 @@ export function consoleServer({ fleet, store, password, assets, provision, trace
     route('/api/model', 'GET', async () => store.publicModel(await store.model())),
     route('/api/model/test', 'POST', ({ data }) => store.configure(data, false)),
     route('/api/model/save', 'POST', ({ data }) => store.configure(data, true)),
+    route('/api/smtp', 'GET', smtp && (() => smtp.settings())),
+    route('/api/smtp/save', 'POST', smtp && (({ data }) => smtp.save(data))),
     knowledgeAdminRoute(knowledge),
   ];
-  const mutating = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
-  async function dispatch(request) {
-    const { req, route: matched } = request;
-    const writes = req.method === 'POST' || (matched?.rawBody && mutating.has(req.method));
-    if (writes && req.headers.origin !== 'http://' + req.headers.host) throw problem(403, '请从本地管理页面提交');
-    if (matched?.access !== 'login') auth.require(req);
-    if (matched?.rawBody) return invokeRoute({ ...request, data: {} });
-    const maxBytes = matched?.label?.startsWith('/api/model') ? 64000 : 16000;
-    const data = req.method === 'POST' ? await input(req, maxBytes) : {};
-    return invokeRoute({ ...request, data });
-  }
-  return httpServer(assets, files, routes, { server, dispatch, knowledge });
+  return httpServer(assets, files, routes, { server, auth, knowledge });
 }

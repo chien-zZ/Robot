@@ -1,9 +1,7 @@
 import { record, traced, traceScope } from './agent-trace.mjs';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { safetyNotice } from './web-stream.mjs';
 import { problem } from './http-errors.mjs';
-
-const browserId = req => req.headers.cookie?.match(/(?:^|;\s*)robot_chat=([a-f0-9]{64})(?:;|$)/)?.[1];
 
 function streamTurn(res, signal, messageId, streaming, previous) {
   const emit = (type, data) => {
@@ -52,10 +50,9 @@ export function webChat(store, channel) {
   let active = 0;
   let total = 0;
   let minute;
-  return async (req, res, { question, mode, revises } = {}) => {
+  return async (req, res, id, { question, mode, revises } = {}) => {
     if (req.method === 'GET') {
-      const id = browserId(req);
-      return { reminders: id && channel ? channel.reminders(id) : [] };
+      return { reminders: channel.reminders(id) };
     }
     if (typeof question !== 'string' || !question.trim() || question.length > 500 || (mode !== undefined && !['knowledge', 'model'].includes(mode))) {
       throw problem(422, '请输入 1–500 字的消息，并使用支持的问答模式。');
@@ -72,19 +69,15 @@ export function webChat(store, channel) {
     const address = req.socket.remoteAddress;
     const count = attempts.get(address) ?? 0;
     if (total >= 30 || count >= 10 || active >= 4) throw problem(429, '请求较多，请稍后重试。');
-    let id = browserId(req);
     let session = sessions.get(id);
     if (session?.pending) throw problem(409, '上一条消息正在生成，请等待回答。');
     if (!session || session.expires <= now) {
       if (sessions.size >= 300) throw problem(429, '网页会话已满，请稍后重试。');
-      if (!id || !channel) id = randomBytes(32).toString('hex');
       session = { history: [], expires: now + 1800000 };
       sessions.set(id, session);
     }
-    const secure = req.headers.origin?.startsWith('https://') ? '; Secure' : '';
-    res.setHeader('Set-Cookie', `robot_chat=${id}; HttpOnly; SameSite=Strict; Path=/api/chat; Max-Age=${channel ? 2592000 : 1800}${secure}`);
     const streaming = req.headers.accept === 'application/x-ndjson';
-    if (revises !== undefined && (!streaming || !session.latest || revises !== session.latest.id)) throw problem(409, '只能修改本窗口最近的问题。');
+    if (revises !== undefined && (!streaming || !session.latest || revises !== session.latest.id)) throw problem(409, '只能修改此账号最近的问题。');
     const controller = new AbortController();
     const { signal } = controller;
     const messageId = randomUUID();

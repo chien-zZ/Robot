@@ -9,6 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".qq-console"
+PROJECT = "qq-console-local"
+DATABASE_VOLUME = f"{PROJECT}_database"
+
+
+def database_name():
+    path = ROOT / "backend/console-db/database-name.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def save(path, data):
@@ -75,10 +82,6 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
         used = {item["port"] for item in instances}
         port = next(port for port in range(23101, 23117) if port not in used)
         instances.append({"id": f"qq-{settings['lastNumber']:02}", "port": port, "token": secrets.token_hex(24)})
-    password = STATE / "admin-password.txt"
-    if not password.exists():
-        with os.fdopen(os.open(password, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as file:
-            file.write(settings.pop("password", secrets.token_urlsafe(24)) + "\n")
     if not forget:
         save(settings_path, settings)
     write_compose(settings)
@@ -90,10 +93,10 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
 def write_compose(settings):
     services = {"database": {
         "image": "postgres:16-alpine", "restart": "unless-stopped",
-        "environment": {"POSTGRES_DB": "qq_console", "POSTGRES_PASSWORD": settings["databasePassword"]},
+        "environment": {"POSTGRES_DB": database_name(), "POSTGRES_PASSWORD": settings["databasePassword"]},
         "ports": [f"127.0.0.1:{settings['databasePort']}:5432"], "volumes": ["database:/var/lib/postgresql/data"],
     }}
-    volumes = {"database": {}}
+    volumes = {"database": {"external": True, "name": DATABASE_VOLUME}}
     for slot in settings["slots"]:
         if slot.get("removing"):
             continue
@@ -117,7 +120,7 @@ def write_compose(settings):
             "ports": [f"127.0.0.1:{slot['port']}:3001"],
             "volumes": [f"{name}:/app/.config/QQ", f"./{name}/config:/app/napcat/config", f"./{name}/cache:/app/napcat/cache"],
         }
-    save(STATE / "compose.json", {"name": "qq-console-local", "services": services, "volumes": volumes})
+    save(STATE / "compose.json", {"name": PROJECT, "services": services, "volumes": volumes})
 
 
 if __name__ == "__main__":
@@ -127,5 +130,14 @@ if __name__ == "__main__":
     operation.add_argument("--mark-removing")
     operation.add_argument("--forget")
     operation.add_argument("--enable-wechat", action="store_true")
+    operation.add_argument("--deploy-database", action="store_true")
+    operation.add_argument("--database-name", action="store_true")
     args = parser.parse_args()
-    prepare(args.slots, args.mark_removing, args.forget, args.enable_wechat)
+    if args.deploy_database:
+        from setup_console_database import deploy_database
+
+        deploy_database()
+    elif args.database_name:
+        print(database_name())
+    else:
+        prepare(args.slots, args.mark_removing, args.forget, args.enable_wechat)

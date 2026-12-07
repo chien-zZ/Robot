@@ -1,3 +1,4 @@
+import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
@@ -20,14 +21,14 @@ test('管理台知识库路由校验登录态、同源与路径白名单，并�
       res.end(JSON.stringify({ ok: true, targetPath }));
     },
   };
-  const origin = await listen(t, consoleServer({ password: 'test-only', knowledge }));
+  const origin = await listen(t, consoleServer({ auth: accountFixture().auth, knowledge }));
 
   assert.equal((await fetch(origin + '/api/knowledge/library')).status, 401);
 
   const login = await fetch(origin + '/api/login', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'test-only' }),
+    body: JSON.stringify(adminLogin),
   });
   assert.equal(login.status, 200);
   const cookie = login.headers.get('Set-Cookie').split(';')[0];

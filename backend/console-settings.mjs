@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import pg from 'pg';
+import databaseName from './console-db/database-name.json' with { type: 'json' };
 
 const validPort = value => Number.isInteger(value) && value >= 1 && value <= 65535;
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
@@ -27,4 +29,15 @@ export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
     if (!slot || !nonempty(slot.id) || (!slot.removing && (!validPort(slot.port) || !nonempty(slot.token)))) invalid(`slots[${index}]`);
   }
   return { settings, adminPort, webChatPort };
+}
+
+export function createConsolePool(settings) {
+  return new pg.Pool({
+    host: '127.0.0.1',
+    port: settings.databasePort,
+    user: 'postgres',
+    database: databaseName,
+    password: settings.databasePassword,
+    connectionTimeoutMillis: 3500,
+  });
 }

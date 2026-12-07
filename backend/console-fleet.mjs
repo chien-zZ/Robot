@@ -7,6 +7,7 @@ import { problem } from './http-errors.mjs';
 import { startWechat } from './wechat.mjs';
 
 const webAccount = 'web-chat';
+const webConversation = id => ({ platform: 'web', account: webAccount, kind: 'friend', chat: id });
 
 function webChannel(replies, store) {
   const handle = replies.handler(event => ({ web: { friends: [event.chat] }, reply: event.settings }),
@@ -14,12 +15,13 @@ function webChannel(replies, store) {
   return {
     async answer(id, messageId, text, settings, turn) {
       let answer;
-      await handle({ platform: 'web', account: webAccount, kind: 'friend', chat: id, sender: id, id: messageId, text, settings, turn },
+      await handle({ ...webConversation(id), sender: id, id: messageId, text, settings, turn },
         reply => { if (turn?.signal?.aborted) return false; answer = reply; }, turn ? () => !turn.signal.aborted : undefined);
       if (typeof answer !== 'string') throw problem(502, '网页未收到回复，请重试。');
       return answer;
     },
     reminders: id => replies.reminders.delivered(webAccount, 'web', webAccount, id),
+    transcript: id => replies.transcript(webConversation(id)),
   };
 }
 

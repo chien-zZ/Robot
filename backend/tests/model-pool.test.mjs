@@ -1,3 +1,4 @@
+import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -341,13 +342,13 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
 
   // Verify HTTP API body limit > 16KB allowed (200) and > 64KB rejected (413) for /api/model/save
   const dir = mkdtempSync(join(tmpdir(), 'console-api-limit-'));
-  const server = consoleServer({ fleet: { ids: [] }, store, password: 'test-password', assets: dir }).listen(0, '127.0.0.1');
+  const server = consoleServer({ fleet: { ids: [] }, store, auth: accountFixture().auth, assets: dir }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); rmSync(dir, { recursive: true }); });
   const origin = 'http://127.0.0.1:' + server.address().port;
   const login = await fetch(origin + '/api/login', {
     method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'test-password' }),
+    body: JSON.stringify(adminLogin),
   });
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const got = await (await fetch(origin + '/api/model', { headers: { Cookie: cookie } })).json();

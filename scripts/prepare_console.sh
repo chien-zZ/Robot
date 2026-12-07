@@ -26,11 +26,8 @@ fi
 manage enable --now docker.service
 docker info >/dev/null
 docker compose version >/dev/null
-if [[ ! -f .qq-console/settings.json ]]; then
-  volumes=$(docker volume ls -q --filter label=com.docker.compose.project=qq-console-local)
-  if [[ -n "$volumes" || -e .qq-console/compose.json || -e .qq-console/admin-password.txt ]]; then
-    die '检测到旧管理台数据但缺少 settings.json，请从备份恢复原配置后重新启动。'
-  fi
+if [[ -n "$existing_dir" && ! -f .qq-console/settings.json ]]; then
+  die '已安装的管理台缺少 settings.json，请从备份恢复原配置后重试。'
 fi
 
 node_ready() {
@@ -80,18 +77,19 @@ npm --prefix frontend ci --include=dev
 npm --prefix frontend run build
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/console-db/requirements.txt
-python3 scripts/setup_console.py
-
-stage=启动数据库
-"${dc[@]}" config --quiet
-"${dc[@]}" up -d database
-wait_for_database
-stage=迁移qq_console数据库
+stage=切换管理台数据库
+.venv/bin/python scripts/setup_console.py --deploy-database
+stage=迁移管理台数据库
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini upgrade head
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini current
 
 stage=启动QQ实例
-"${dc[@]}" up -d
+configured=$("${dc[@]}" config --services)
+qq_services=()
+while IFS= read -r service; do
+  if [[ "$service" != database ]]; then qq_services+=("$service"); fi
+done <<< "$configured"
+if (( ${#qq_services[@]} )); then "${dc[@]}" up -d --no-deps "${qq_services[@]}"; fi
 stage=安装并启动管理服务
 python3 - "$(command -v node)" "$(id -un)" "$(command -v docker)" "$(command -v python3)" <<'PY'
 from pathlib import Path
@@ -132,4 +130,4 @@ manage restart "$unit"
 stage=检查服务
 check_console
 rm -f .qq-console/deploy.pending
-printf '管理员口令文件：%s/.qq-console/admin-password.txt\n' "$PWD"
+printf '账号表部署完成。首次部署请在交互式终端执行 node scripts/setup_console_admin.mjs。\n'

@@ -1,0 +1,175 @@
+"""Explicit admin database cutover. Run before Alembic, with application writers stopped."""
+import json
+import os
+import secrets
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from setup_console import DATABASE_VOLUME, PROJECT, STATE, database_name, prepare, write_compose
+
+LEGACY_DATABASE = "qq_console"
+PGDATA = "/var/lib/postgresql/data"
+PROJECT_LABEL = "com.docker.compose.project"
+BOOTSTRAP_LABEL = "io.robot.console.bootstrap"
+IDENTITY = "SELECT system_identifier::text || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_control_system()"
+COMPOSE = ("compose", "-p", PROJECT, "-f", str(STATE / "compose.json"))
+
+
+def docker(*args, **kwargs):
+    return subprocess.run(("docker", *args), check=True, **kwargs)
+
+
+def text(*args):
+    return docker(*args, stdout=subprocess.PIPE).stdout.decode("utf-8").strip()
+
+
+def database_volume(settings_path, marker):
+    volumes = text("volume", "ls", "--format", "{{.Name}}").splitlines()
+    token = marker.read_text(encoding="ascii").strip() if marker.exists() else None
+    if DATABASE_VOLUME not in volumes:
+        private = (settings_path, STATE / "compose.json", STATE / "admin-password.txt", *STATE.glob("*.sqlite3*"))
+        if any(path.exists() for path in private) or any(name.startswith(f"{PROJECT}_") for name in volumes):
+            raise SystemExit("已有管理台缺少数据库卷；请恢复原卷，部署不会创建替代卷。")
+        if not token:
+            token = secrets.token_hex(24)
+            with marker.open("x", encoding="ascii") as stream:
+                stream.write(token)
+        docker("volume", "create", "--label", f"{PROJECT_LABEL}={PROJECT}", "--label", "com.docker.compose.volume=database",
+               "--label", f"{BOOTSTRAP_LABEL}={token}", DATABASE_VOLUME)
+    labels = json.loads(text("volume", "inspect", "--format", "{{json .Labels}}", DATABASE_VOLUME)) or {}
+    if labels.get(PROJECT_LABEL) != PROJECT or labels.get("com.docker.compose.volume") != "database":
+        raise SystemExit("数据库卷标签不匹配；请核对原部署的 Docker 主机与数据库卷。")
+    if token and labels.get(BOOTSTRAP_LABEL) != token:
+        raise SystemExit("首次初始化记录与数据库卷不匹配；请核对 Docker 主机与数据库卷。")
+    if not settings_path.is_file() and (not token or (STATE / "compose.json").exists()):
+        raise SystemExit("检测到已有管理台数据但缺少 settings.json，请从备份恢复原配置。")
+    return bool(token)
+
+
+def verify_container(required=False):
+    containers = text("ps", "-aq", "--no-trunc", "--filter", f"volume={DATABASE_VOLUME}").splitlines()
+    selected = text(*COMPOSE, "ps", "-aq", "database").splitlines()
+    if not containers and not selected and not required:
+        return None
+    if len(containers) == len(selected) == 1 and containers[0].startswith(selected[0]):
+        container = containers[0]
+        config = '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}'
+        directory = json.loads(text("inspect", "--format", config, container))
+        mounts = json.loads(text("inspect", "--format", "{{json .Mounts}}", container))
+        if directory and Path(directory).resolve() == STATE.resolve() and any(
+            mount.get("Type") == "volume" and mount.get("Name") == DATABASE_VOLUME and mount.get("Destination") == PGDATA
+            for mount in mounts
+        ):
+            return container
+    raise SystemExit("数据库容器、工作目录或数据卷不匹配；请核对 Compose 项目后重试。")
+
+
+def container_identity(container):
+    for _ in range(45):
+        result = subprocess.run(("docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-q", "-U", "postgres"),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode == 0:
+            return text("exec", container, "psql", "-XwAt", "-U", "postgres", "-d", "postgres", "-c", IDENTITY)
+        time.sleep(2)
+    raise SystemExit("数据库尚未就绪，请查看 docker compose -f .qq-console/compose.json logs database。")
+
+
+def backup(container):
+    directory = STATE / "backups"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    # A completed file is published only after successful dump and full archive read.
+    with tempfile.NamedTemporaryFile(prefix=f"{LEGACY_DATABASE}-", suffix=".partial", dir=directory, delete=False) as stream:
+        partial = directory / os.path.basename(stream.name)
+        try:
+            docker("exec", container, "pg_dump", "-w", "-U", "postgres", "-d", LEGACY_DATABASE, "-Fc", stdout=stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            partial.unlink(missing_ok=True)
+            raise
+    try:
+        with partial.open("rb") as stream:
+            docker("exec", "-i", container, "pg_restore", "--exit-on-error", "--file=/dev/null", stdin=stream)
+        archive = partial.with_suffix(".dump")
+        partial.replace(archive)
+    finally:
+        partial.unlink(missing_ok=True)
+    print(f"已备份数据库：{archive}", flush=True)
+
+
+def reconcile_database(connection, canonical, identity, make_backup, fresh):
+    from psycopg import sql
+
+    def names():
+        return dict(connection.execute("SELECT datname, oid FROM pg_database WHERE datname IN (%s, %s)",
+                                       (LEGACY_DATABASE, canonical)).fetchall())
+
+    if connection.execute(IDENTITY).fetchone()[0] != identity:
+        raise SystemExit("本机配置端口指向其他 PostgreSQL 集群；未执行数据库切换。")
+    if not connection.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (canonical,)).fetchone()[0]:
+        raise SystemExit("另一个数据库切换正在执行。")
+    current = names()
+    if set(current) == {canonical}:
+        return current[canonical]
+    if set(current) != {LEGACY_DATABASE} or fresh:
+        raise SystemExit(f"数据库名称状态不符合预期（现有：{', '.join(sorted(current)) or '无'}）；请核对原卷与备份。")
+    oid = current[LEGACY_DATABASE]
+    active = connection.execute("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datid = %s) OR "
+                                "EXISTS (SELECT FROM pg_prepared_xacts WHERE database = %s)",
+                                (oid, LEGACY_DATABASE)).fetchone()[0]
+    if active:
+        raise SystemExit("旧数据库仍有连接或预备事务；请处理后重试。")
+    make_backup()
+    with connection.transaction():
+        connection.execute("SET LOCAL lock_timeout = '5s'")
+        connection.execute("LOCK TABLE pg_catalog.pg_database IN SHARE ROW EXCLUSIVE MODE")
+        if names() != current:
+            raise SystemExit("备份期间数据库身份发生变化；未执行重命名。")
+        connection.execute(sql.SQL("ALTER DATABASE {} RENAME TO {}").format(sql.Identifier(LEGACY_DATABASE), sql.Identifier(canonical)))
+        if names() != {canonical: oid}:
+            raise SystemExit("重命名后数据库 OID 校验失败；重命名已回滚。")
+    print(f"已将 {LEGACY_DATABASE} 重命名为 {canonical}（OID {oid}）。")
+    return oid
+
+
+def deploy_database():
+    import psycopg
+
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    settings_path = STATE / "settings.json"
+    marker = STATE / "database.bootstrap"
+    try:
+        fresh = database_volume(settings_path, marker)
+        if not settings_path.is_file():
+            prepare()
+        else:
+            write_compose(json.loads(settings_path.read_text(encoding="utf-8")))
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+        canonical = database_name()
+        verify_container()
+        if not fresh:
+            docker(*COMPOSE, "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", "database", "-ec",
+                   f'test "$(cat {PGDATA}/PG_VERSION)" = 16 || {{ echo "数据库卷缺少 PostgreSQL 16 数据；请恢复原卷。" >&2; exit 1; }}')
+        docker(*COMPOSE, "up", "-d", "--no-recreate", "database")
+        container = verify_container(required=True)
+        identity = container_identity(container)
+        options = dict(host="127.0.0.1", port=settings["databasePort"], user="postgres", password=settings["databasePassword"],
+                       connect_timeout=5, autocommit=True)
+        with psycopg.connect(dbname="postgres", **options) as maintenance:
+            oid = reconcile_database(maintenance, canonical, identity, lambda: backup(container), fresh)
+            with psycopg.connect(dbname=canonical, **options) as target:
+                if target.execute(IDENTITY).fetchone()[0] != identity or target.execute(
+                    "SELECT oid FROM pg_database WHERE datname = current_database()"
+                ).fetchone()[0] != oid:
+                    raise SystemExit("目标数据库身份校验失败；请核对卷与端口后重试。")
+        marker.unlink(missing_ok=True)
+        print(f"数据库已就绪：{canonical}（OID {oid}）。")
+    except psycopg.errors.ObjectInUse:
+        raise SystemExit("切换时发现数据库仍有连接或预备事务；备份已保留，请停止写入后重试。") from None
+    except psycopg.Error as error:
+        raise SystemExit(f"数据库检查或切换失败（SQLSTATE {error.sqlstate or '连接失败'}）；请核对数据库状态与端口后重试。") from None
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"Docker 数据库步骤失败（退出码 {error.returncode}）；请检查上方错误后重试。") from None

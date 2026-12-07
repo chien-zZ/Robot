@@ -1,13 +1,13 @@
+import { accountFixture, adminLogin, isolatedPostgres, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import pg from 'pg';
 import { WebSocketServer } from 'ws';
 import { DatabaseSync } from 'node:sqlite';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
@@ -19,27 +19,11 @@ import { chatServer, consoleServer } from '../console-api.mjs';
 import { provisioner } from '../console-provision.mjs';
 import { wechatConsole } from '../console-wechat.mjs';
 
-const settingsFile = new URL('../../.qq-console/settings.json', import.meta.url);
 const notice = '（该消息为机器人自动回复）\n';
 async function localStore(t) {
-  const settings = JSON.parse(readFileSync(settingsFile, 'utf8'));
-  const db = new pg.Client({ host: '127.0.0.1', port: settings.databasePort,
-    database: 'qq_console', user: 'postgres', password: settings.databasePassword });
-  await db.connect();
-  t.after(() => db.end());
-  for (const table of ['console_robots', 'console_grants', 'console_model']) {
-    await db.query('CREATE TEMP TABLE ' + table + ' (LIKE public.' + table + ' INCLUDING ALL)');
-  }
-  await db.query('INSERT INTO console_model(settings) VALUES ($1)', [{ mode: 'fixed', text: '测试回复' }]);
-  // The temporary schema belongs to a single connection, so serialize its queries.
-  let idle = Promise.resolve();
-  const query = (...args) => {
-    const result = idle.then(() => db.query(...args));
-    idle = result.catch(() => {});
-    return result;
-  };
-  return new ConsoleStore({ query, connect: async () => ({ query, release() {} }) }, randomBytes(32),
-    { account: '101', qq: { friends: ['301'], groups: ['401'] } });
+  const db = await isolatedPostgres(t, '0001_console');
+  await db.query('UPDATE console_model SET settings = $1', [{ mode: 'fixed', text: '测试回复' }]);
+  return new ConsoleStore(db, randomBytes(32), { account: '101', qq: { friends: ['301'], groups: ['401'] } });
 }
 
 async function peer(t, account) {
@@ -110,13 +94,13 @@ function wxPeer() {
     get attempts() { return attempts; }, get processed() { return processed; } };
 }
 
-test('管理台微信：失败重试、扫码确认、即时授权与名单、共享回复设置', { skip: !existsSync(settingsFile), timeout: 18000 }, async t => {
+test('管理台微信：失败重试、扫码确认、即时授权与名单、共享回复设置', { timeout: 18000 }, async t => {
   const store = await localStore(t);
   const dir = mkdtempSync(join(tmpdir(), 'wx-console-'));
   const wx = wxPeer();
   const fleet = makeFleet([], dir, store, undefined, wechatConsole(wx.request, ':memory:'));
   t.after(() => fleet.close());
-  const server = consoleServer({ fleet, store, assets: dir, password: 'test-password' }).listen(0, '127.0.0.1');
+  const server = consoleServer({ fleet, store, assets: dir, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -126,7 +110,7 @@ test('管理台微信：失败重试、扫码确认、即时授权与名单、�
   });
   const bot = (action, body) => call('bots/wechat-01/' + action, body);
   assert.equal((await bot('login', {})).status, 401);
-  cookie = (await call('login', { password: 'test-password' })).headers.get('set-cookie').split(';')[0];
+  cookie = (await call('login', adminLogin)).headers.get('set-cookie').split(';')[0];
   assert.equal((await bot('login', {})).status, 200);
   assert.match((await (await call('bots')).json())[0].login.message, /login_failed/);
   await bot('login', {});
@@ -246,7 +230,7 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
 });
 
 test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时名单和账号变化',
-  { skip: !existsSync(settingsFile), timeout: 15000 }, async t => {
+  { timeout: 15000 }, async t => {
     const store = await localStore(t);
     await store.initialize('slot0');
     const a = await peer(t, '101'), b = await peer(t, '202');
@@ -255,7 +239,7 @@ test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时�
     const fleet = makeFleet(slots, dir, store);
     t.after(() => fleet.close());
     await Promise.all([a.connections, b.connections]);
-    const server = consoleServer({ fleet, store, password: 'test-password', assets: dir }).listen(0, '127.0.0.1');
+    const server = consoleServer({ fleet, store, auth: accountFixture().auth, assets: dir }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => server.close());
     const origin = 'http://127.0.0.1:' + server.address().port;
@@ -266,8 +250,8 @@ test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时�
     });
     assert.equal((await call('bots')).status, 401);
     assert.equal((await call('bots/slot0/qr')).status, 401);
-    assert.equal((await call('login', { password: 'wrong' })).status, 401);
-    const login = await call('login', { password: 'test-password' });
+    assert.equal((await call('login', { ...adminLogin, password: 'wrong' })).status, 401);
+    const login = await call('login', adminLogin);
     cookie = login.headers.get('set-cookie').split(';')[0];
     assert.match(login.headers.get('set-cookie'), /HttpOnly/);
     const bots = await (await call('bots')).json();
@@ -309,7 +293,7 @@ test('同一后台管理两个 QQ：登录、授权、隔离、暂停、即时�
     assert.equal((await call('bots')).status, 401);
   });
 
-test('模型测试与保存：加密持久化、地址换 key、失败保留、版本冲突', { skip: !existsSync(settingsFile) }, async t => {
+test('模型测试与保存：加密持久化、地址换 key、失败保留、版本冲突', async t => {
   const store = await localStore(t);
   const model = createServer((req, res) => {
     if (req.headers.authorization !== 'Bearer test-secret') res.writeHead(401);
@@ -343,7 +327,7 @@ test('模型测试与保存：加密持久化、地址换 key、失败保留、�
   assert.equal((await store.model()).systemPrompt, '');
 });
 
-test('删除仅解除目标实例的授权，重新接入时仍能读取账号名单', { skip: !existsSync(settingsFile) }, async t => {
+test('删除仅解除目标实例的授权，重新接入时仍能读取账号名单', async t => {
   const store = await localStore(t);
   await store.initialize('slot0');
   await store.authorize('slot0', '101');
@@ -362,6 +346,8 @@ test('删除中断持久化，重启可继续清理；已变更的账号不会�
   mkdirSync(dir);
   mkdirSync(join(root, 'scripts'));
   copyFileSync(new URL('../../scripts/setup_console.py', import.meta.url), join(root, 'scripts/setup_console.py'));
+  mkdirSync(join(root, 'backend/console-db'), { recursive: true });
+  copyFileSync(new URL('../console-db/database-name.json', import.meta.url), join(root, 'backend/console-db/database-name.json'));
   const settings = join(dir, 'settings.json');
   const readSlots = () => JSON.parse(readFileSync(settings, 'utf8')).slots;
   writeFileSync(settings, JSON.stringify({ slots: [{ id, port: 23101, token: 'test' }], databasePort: 25433, databasePassword: 'test' }));
@@ -406,6 +392,8 @@ test('微信从空管理台手动添加，删除中断后可重启续删并再�
   mkdirSync(dir);
   mkdirSync(join(root, 'scripts'));
   copyFileSync(new URL('../../scripts/setup_console.py', import.meta.url), join(root, 'scripts/setup_console.py'));
+  mkdirSync(join(root, 'backend/console-db'), { recursive: true });
+  copyFileSync(new URL('../console-db/database-name.json', import.meta.url), join(root, 'backend/console-db/database-name.json'));
   const file = join(dir, 'settings.json');
   writeFileSync(file, JSON.stringify({ slots: [], wechat: false, databasePort: 25433, databasePassword: 'synthetic' }));
   const state = () => JSON.parse(readFileSync(file, 'utf8')).wechat;
@@ -469,7 +457,7 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
   const answer = responder({ reply: { mode: 'model' } }, { LLM_BASE_URL: `http://127.0.0.1:${model.address().port}`, LLM_MODEL: 'local' });
   const store = { model: () => ({ mode: 'model' }), answer: (_config, ...args) => answer(...args) };
   const fleet = makeFleet([], directory, store);
-  const server = chatServer({ store, channel: fleet.web }).listen(0, '127.0.0.1');
+  const server = chatServer({ store, channel: fleet.web, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     for (const s of [server, model]) { s.closeAllConnections(); s.close(); }
@@ -477,12 +465,11 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
     rmSync(directory, { recursive: true });
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  const headers = { origin, accept: 'application/x-ndjson', 'content-type': 'application/json' };
+  const headers = { origin, accept: 'application/x-ndjson', 'content-type': 'application/json', cookie: await loginCookie(origin) };
   const post = (question, revises, signal) => fetch(origin + '/api/chat', { method: 'POST', headers, signal, body: JSON.stringify({ question, revises }) });
   async function open(text, revises, signal) {
     const response = await post(text, revises, signal);
     assert.equal(response.status, 200);
-    headers.cookie = response.headers.get('set-cookie').split(';')[0];
     let pending = '';
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     const next = async () => {
@@ -499,6 +486,9 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
   const first = await open('原问题');
   assert.equal((await post('冲突')).status, 409);
   finish(); assert.deepEqual(await first.next(), { type: 'done', answer: '正文' });
+  const transcript = await fetch(origin + '/api/chat/history', { headers: { Cookie: headers.cookie } });
+  assert.equal(transcript.status, 200);
+  assert.deepEqual(await transcript.json(), { history: [{ question: '原问题', reply: '正文' }] });
   const revised = await open('编辑问题', first.id);
   assert.ok(!histories.at(-1).includes('原问题'));
   verdict = 'POLICY_VIOLATION'; finish();

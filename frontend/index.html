@@ -4,38 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>回声 · 机器人管理台</title>
+  <link rel="icon" type="image/svg+xml" href="/echo-logo.svg">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-<section id="login" aria-labelledby="login-title" hidden>
-  <header class="login-header">
-    <div class="brand"><b class="mark" aria-hidden="true">∿</b><span>回声</span></div>
-  </header>
-  <div class="login-content">
-    <div class="login-card">
-      <p class="eyebrow">Echo Console</p>
-      <h1 id="login-title">登录管理台</h1>
-      <p class="login-subtitle">输入管理员口令，集中管理 QQ 与微信机器人实例、回复名单及模型策略。</p>
-      <form id="credentials">
-        <div class="login-field">
-          <label for="admin-password">管理员口令</label>
-          <input id="admin-password" type="password" name="password" placeholder="请输入管理员口令" required
-            autocomplete="current-password" aria-describedby="login-error">
-          <p role="alert" id="login-error"></p>
-        </div>
-        <button class="primary" type="submit">进入管理台</button>
-      </form>
-    </div>
-  </div>
-</section>
+<section id="login" aria-labelledby="login-title" hidden></section>
 <div id="shell" hidden>
   <header class="mobile-topbar">
     <button class="quiet nav-toggle" id="nav-toggle" type="button" aria-label="打开导航菜单" aria-controls="masthead-drawer" aria-expanded="false">
       <svg viewBox="0 0 20 20" aria-hidden="true" width="20" height="20"><path fill="currentColor" d="M3 5.25A.75.75 0 0 1 3.75 4.5h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 5.25Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 10Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75a.75.75 0 0 1-.75-.75Z"/></svg>
     </button>
     <div class="brand">
-      <b class="mark" aria-hidden="true">∿</b>
+      <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
       <span>回声</span>
     </div>
   </header>
@@ -44,7 +25,7 @@
     <div class="masthead-inner">
       <div class="masthead-head">
         <div class="brand">
-          <b class="mark" aria-hidden="true">∿</b>
+          <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
           <div class="brand-copy">
             <span>回声</span>
             <small>机器人管理台</small>
@@ -57,9 +38,12 @@
         <a href="#directory">回复名单</a>
         <a href="#knowledge">知识库</a>
         <a href="#model">模型设置</a>
+        <a href="#users">用户管理</a>
+        <a href="#smtp">发信设置</a>
         <a href="#traces">请求追踪</a>
       </nav>
       <div class="masthead-footer">
+        <p id="account-email" class="masthead-account" hidden></p>
         <button class="quiet logout-btn" id="logout" type="button">退出登录</button>
       </div>
     </div>

@@ -5,6 +5,8 @@ import { StyleProvider } from '@ant-design/cssinjs';
 import antdZhRaw from 'antd/locale/zh_CN.js';
 import { Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
 import xZhRaw from '@ant-design/x/es/locale/zh_CN.js';
+import { ECHO_LOGO_URL } from './brand.js';
+import { ShowcaseWorkspace } from './showcase-ui.jsx';
 
 const LOCALE = { ...(antdZhRaw?.default ?? antdZhRaw), ...(xZhRaw?.default ?? xZhRaw) };
 const TOKENS = [
@@ -46,7 +48,47 @@ const ChatTextArea = React.forwardRef((props, ref) => (
   <Input.TextArea {...props} ref={ref} id="question" rows={1} maxLength={500} aria-label="你的问题" aria-describedby="chat-status chat-error" />
 ));
 
-export function EchoChatWidgets({ messagesEl, composerEl, glyphs, state, onSubmit, onCancel, onCancelEdit, onChangeInput }) {
+const ALERT_GLYPH = 'M8 5.25v3.5M8 11.25h.01M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z';
+
+function HistoryStateView({ state, onRetry }) {
+  if (state.hasTurns) return null;
+  if (state.historyState === 'loading') {
+    return (
+      <div id="history-state" className="chat-history-state is-loading" role="status" aria-live="polite">
+        <div className="history-skeleton" aria-hidden="true">
+          <div className="history-skeleton-user" />
+          <div className="history-skeleton-assistant">
+            <span className="history-skeleton-line is-short" />
+            <span className="history-skeleton-line is-full" />
+            <span className="history-skeleton-line is-mid" />
+          </div>
+        </div>
+        <p className="history-state-caption">正在加载历史对话…</p>
+      </div>
+    );
+  }
+  if (state.historyState !== 'error' && state.historyState !== 'forbidden') return null;
+  const forbidden = state.historyState === 'forbidden';
+  return (
+    <div id="history-state" className={`chat-history-state ${forbidden ? 'is-forbidden' : 'is-error'}`} role="alert">
+      <div className="history-state-card">
+        <span className="history-state-mark" aria-hidden="true"><Glyph path={ALERT_GLYPH} /></span>
+        <h2 className="history-state-title">{forbidden ? '无法查看历史对话' : '历史对话加载失败'}</h2>
+        <p className="history-state-desc">{state.historyError}</p>
+        {!forbidden ? <p className="history-state-hint">你仍可在下方直接发送新消息。</p> : null}
+        {!forbidden && onRetry ? (
+          <div className="history-state-actions">
+            <Button type="primary" className="history-retry-btn" onClick={onRetry}>重新加载</Button>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function EchoChatWidgets({
+  messagesEl, composerEl, headerEl, overlayEl, glyphs, state, onSubmit, onCancel, onCancelEdit, onRetryHistory, onChangeInput,
+}) {
   const mq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : null;
   const [dark, setDark] = React.useState(Boolean(mq?.matches));
   const formRef = React.useRef(null);
@@ -77,9 +119,15 @@ export function EchoChatWidgets({ messagesEl, composerEl, glyphs, state, onSubmi
   return (
     <StyleProvider mock="server">
       <XProvider theme={cfg} locale={LOCALE}>
+      {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
+        <HistoryStateView state={state} onRetry={onRetryHistory} />,
+        messagesEl,
+      ) : null}
       {state.showEmpty && messagesEl ? createPortal(
         <div id="empty" className="chat-empty">
-          <Welcome variant="borderless" icon={<b className="welcome-mark" aria-hidden="true">∿</b>} title="你好，我是回声"
+          <Welcome variant="borderless"
+            icon={<img className="welcome-mark" src={ECHO_LOGO_URL} alt="" aria-hidden="true" width={56} height={56} decoding="async" />}
+            title="你好，我是回声"
             description="发条消息开始对话。你可以直接询问制度细则、报销标准，或让我为你设置定时提醒。"
             classNames={{ root: 'chat-welcome', title: 'welcome-title', description: 'welcome-desc' }} />
           <Prompts wrap aria-label="示例提问" items={PROMPTS.map(p => ({ key: p.key, label: p.label, disabled: state.busy }))}
@@ -117,6 +165,7 @@ export function EchoChatWidgets({ messagesEl, composerEl, glyphs, state, onSubmi
         </form>,
         composerEl,
       ) : null}
+      <ShowcaseWorkspace headerEl={headerEl} overlayEl={overlayEl} />
       </XProvider>
     </StyleProvider>
   );

@@ -4,24 +4,29 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import pg from 'pg';
+import { accountAuth } from './console-auth.mjs';
+import { consoleAccounts } from './console-accounts.mjs';
+import { consoleSmtp } from './console-smtp.mjs';
 import { ConsoleStore } from './console-store.mjs';
 import { provisioner } from './console-provision.mjs';
 import { makeFleet } from './console-fleet.mjs';
-import { chatServer, consoleServer } from './console-api.mjs';
+import { accountNavigation, chatServer, consoleServer } from './console-api.mjs';
 import { knowledgeRuntime } from './knowledge-runtime.mjs';
 import { hasWechatRuntime, openWechatRuntime } from './console-wechat.mjs';
 import { host, listenFixed, shellLog } from './console-listener.mjs';
-import { loadConsoleSettings } from './console-settings.mjs';
+import { createConsolePool, loadConsoleSettings } from './console-settings.mjs';
 
 const localDev = process.argv.length === 3 && process.argv[2] === '--local-dev';
 if (process.argv.length > 2 && !localDev) throw Error('管理台启动命令为 npm start，账号和名单在管理页面配置。');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const directory = resolve(root, '.qq-console');
-const developmentPort = localDev ? (await import('../local-dev.mjs')).apiPort : undefined;
+const development = localDev ? await import('../local-dev.mjs') : undefined;
+const developmentPort = development?.apiPort;
 const webChatEnabled = !localDev && process.env.ROBOT_WEB_CHAT === '1';
 const { settings, adminPort, webChatPort } = loadConsoleSettings(resolve(directory, 'settings.json'), { developmentPort, webChatEnabled });
+const navigation = accountNavigation(development?.apps.admin.port ?? adminPort,
+  development?.apps.chat.port ?? (webChatEnabled ? webChatPort : undefined));
 const starting = (_req, res) => res.writeHead(503).end('服务正在启动');
 const server = createServer(starting);
 const chat = webChatEnabled ? createServer(starting) : undefined;
@@ -32,9 +37,9 @@ try {
   shellLog('ERROR', '后端', error.message);
   process.exit(1);
 }
-const pool = new pg.Pool({ host: '127.0.0.1', port: settings.databasePort, user: 'postgres',
-  database: 'qq_console', password: settings.databasePassword, connectionTimeoutMillis: 3500 });
-await pool.query('SELECT revision FROM console_model');
+const pool = createConsolePool(settings);
+await pool.query('SELECT revision, smtp_secret FROM console_model');
+await pool.query('SELECT 1 FROM console_accounts LIMIT 0');
 const tracePath = resolve(directory, 'agent-trace.sqlite3');
 installTracing(() => openTraceStore(tracePath, settings.agentTrace));
 const priorEnv = resolve(root, '.qq-runtime/compose.env');
@@ -54,15 +59,16 @@ const openWechat = setup => openWechatRuntime(root, wechatRuntime, resolve(direc
 const wechatEnabled = settings.wechat === undefined ? hasWechatRuntime(wechatRuntime) : Boolean(settings.wechat);
 const fleet = makeFleet(settings.slots, directory, store, undefined, wechatEnabled ? await openWechat() : undefined,
   settings.wechat === 'removing');
-const password = readFileSync(resolve(directory, 'admin-password.txt'), 'utf8').trim();
-if (password.length < 16) throw Error('管理员口令至少需要 16 位');
+const smtp = consoleSmtp(store);
+const accounts = consoleAccounts(pool);
+const auth = accountAuth(accounts, smtp.sendCode);
 const provision = provisioner(root, directory, fleet, store, undefined, openWechat);
 const assets = resolve(root, 'frontend/dist');
 server.off('request', starting);
-consoleServer({ fleet, store, password, assets, provision, tracePath, server, includeChat: localDev, knowledge });
+consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePath, server, includeChat: localDev, knowledge, navigation });
 if (chat) {
   chat.off('request', starting);
-  chatServer({ store, assets, server: chat, channel: fleet.web });
+  chatServer({ store, assets, server: chat, channel: fleet.web, auth, navigation });
 }
 shellLog('INFO', '后端', `${localDev ? '管理台与聊天 API' : '管理台'}已启动 http://${host}:${adminPort}/`);
 if (chat) shellLog('INFO', '后端', `网页聊天已启动 http://${host}:${webChatPort}/`);

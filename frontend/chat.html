@@ -4,25 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>和回声对话</title>
+  <link rel="icon" type="image/svg+xml" href="/echo-logo.svg">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/chat.css">
   <script type="module" src="/chat.js"></script>
 </head>
 <body class="chat-page">
-  <main class="chat">
+  <section id="login" aria-labelledby="login-title" hidden></section>
+  <main class="chat" hidden>
     <header class="chat-title">
       <div class="brand">
-        <b class="mark" aria-hidden="true">∿</b>
+        <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
         <div class="brand-copy">
           <h1>和回声对话</h1>
           <small>知识问答 · 政策检索 · 对话提醒</small>
         </div>
+      </div>
+      <div class="chat-header-tools">
+        <div id="showcase-header-root"></div>
+        <div id="chat-account-root"></div>
       </div>
     </header>
     <div id="messages" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
     <div id="composer-root"></div>
     <div id="chat-bridge" hidden></div>
   </main>
+  <div id="showcase-root"></div>
   <noscript>请启用 JavaScript 使用网页对话。</noscript>
 </body>
 </html>

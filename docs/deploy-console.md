@@ -37,7 +37,7 @@ bash start.sh --deploy
 | 1 | Docker 和运行环境 | 启用 Docker 自启，检查 Python 和 Compose；优先使用服务器已有的 Node 24.15+（24.x），缺少时从 Node 官方 Docker 镜像准备项目专用运行时。 |
 | 2 | NapCat 镜像和程序依赖 | 优先复用指定的 NapCat 镜像，缺少时导入本地归档或下载、校验并导入；安装依赖并构建网页。 |
 | 3 | PostgreSQL | 启动专用数据库容器，等待 PostgreSQL 接受连接。 |
-| 4 | 数据库迁移 | 对 `qq_console` 执行 Alembic `upgrade head`，打印当前版本。迁移成功后继续启动。 |
+| 4 | 数据库迁移 | 核对数据库卷，按需备份并切换数据库名称。校验目标后执行 Alembic `upgrade head` 并打印当前版本。 |
 | 5 | 账号实例 | 首次启动实例列表为空。已有环境按保存的实例清单启动，保留登录卷、名单和授权。 |
 | 6 | 管理网页和自动回复 | 安装或更新 `qq-console.service`，设置开机自启并启动，检查网页可访问和所有配置的容器均在运行。 |
 
@@ -66,7 +66,7 @@ docker compose -f .qq-console/compose.json stop
 
 ### 启用知识库
 
-使用运行回声的同一个 Linux 用户，在项目根目录按[知识库初始化步骤](local-console.md#知识库和网页对话)安装 Python 3.12+ 的锁定依赖并准备知识库数据库。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端访问本机管理台端口上的 `/v1/` 接口。
+使用运行回声的同一个 Linux 用户，在项目根目录按[知识库初始化步骤](local-console.md#知识库和网页对话)安装 Python 3.12+ 的锁定依赖并准备知识库数据库。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端使用服务令牌和管理员登录会话访问本机管理台端口上的 `/v1/` 接口。
 
 ## 3. 检查运行状态
 
@@ -85,7 +85,7 @@ journalctl -u qq-console.service -n 40 --no-pager
 ## 4. 打开网页，切换和授权 QQ
 
 1. 在自己的电脑上打开终端，将命令中的 `SSH主机别名` 改成已配置的服务器别名或 `用户@服务器地址`，执行 `ssh -N -o ExitOnForwardFailure=yes -L 16881:127.0.0.1:8080 SSH主机别名`。已有服务器使用自定义端口时，将命令中的 8080 换成服务器配置的 `port`。在浏览器打开[服务器管理台](http://127.0.0.1:16881/)。本地开发版默认使用 8080，可以同时打开。
-2. 在自己的服务器终端执行 `cat .qq-console/admin-password.txt` 读取管理员口令，登录网页。服务器只需开放 SSH 入口。
+2. 首次部署时，在服务器项目目录的交互式终端执行 `node scripts/setup_console_admin.mjs` 预置首位管理员，按[新密码规则](local-console.md#预置首位管理员)设置密码，随后使用邮箱和密码登录网页。服务器只需开放 SSH 入口。
 3. 若同一个 QQ 已在原单账号服务运行，先在原主机停用旧服务，保留原登录卷与消息库。若旧账号在另一套多账号后台运行，先暂停该账号回复，再切换登录。保留旧配置和卷。
 4. 在「机器人」选择实例，使用对应手机 QQ 扫码并确认。核对 QQ 号后点击「授权此账号回复」。进入「回复名单」，开启指定好友和群。第二个账号使用另一个实例。各账号共用「模型设置」中的固定回复或模型连接。
 5. 验收时让已开启的好友私聊一次，在已开启的群里先发普通文字、再真正点选 @ 当前机器人。预期私聊和真正的 @ 各收到一次回复。再检查名单外会话保持安静。后台在线表示管理服务可用，QQ 登录状态在「机器人」中单独查看；登录失效时需重新扫码。
@@ -97,10 +97,29 @@ journalctl -u qq-console.service -n 40 --no-pager
 ## 6. 更新与备份
 
 - **更新管理台**。记录当前可用提交，在维护窗口执行文末命令。部署脚本会安装依赖、构建网页、运行迁移并重启管理台。浏览器需要重新登录，再按第 4 节核验实际账号收发。
-- **备份**。更新前保留数据库、整个私有目录 `.qq-console/` 和在用的 QQ 登录卷。数据库含名单、授权、加密后的模型设置，私有目录含解密所需的密钥、管理员口令和去重记录。维护窗口中可用 `(umask 077; docker compose -f .qq-console/compose.json exec -T database pg_dump -U postgres -d qq_console -Fc > "$HOME/qq-console-$(date +%Y%m%d-%H%M%S).dump")` 导出数据库。登录卷和私有目录可在停止写入后做磁盘快照；备份应放在受限位置。排除 `.qq-console/agent-trace.sqlite3*`。
+- **备份**。在维护窗口暂停管理台和其他数据库写入方，备份 `.qq-console/`（排除 `agent-trace.sqlite3*`）、数据库与 QQ 登录卷。保留部署密钥和数据库角色。首次切换前可从已确认的旧库 `qq_console` 导出备份；已经切换的版本从仓库读取当前目标名称：
+
+```bash
+DB=$(python3 scripts/setup_console.py --database-name) &&
+(umask 077; docker compose -f .qq-console/compose.json exec -T database pg_dump -U postgres -d "$DB" -Fc > "$HOME/admin-$(date +%Y%m%d-%H%M%S).dump")
+```
+
+执行更新前备份时，请在 `git pull` 前读取数据库名称。若当前旧提交没有 `--database-name`，确认原库仍叫 `qq_console` 后，将第一行替换为 `DB=qq_console &&`。
 
 ```bash
 cd "$HOME/robot"
 git rev-parse HEAD
 git pull --ff-only origin main && bash start.sh --deploy
+```
+
+### 数据库名称切换
+
+部署会在运行迁移前将现有 `qq_console` 重命名为 `echo_console`，保留原卷与数据库 OID。脚本打印并保留 `.qq-console/backups/` 下的私有备份。已手动改名的部署直接执行同一条更新命令即可。首次安装会初始化 `echo_console`。
+
+若两个名称同时存在、均不存在、原卷丢失或原库仍有连接，部署会报错，管理服务保持停止。核对 Compose 容器、原卷和数据库连接，修复后重新执行 `bash start.sh --deploy`。不要创建空卷替代旧卷。若输出已经完成重命名，重试会核对新名称并继续迁移，无需手动改回。
+
+回退到只识别旧名称的提交时，先停止写入并另存新库与私有目录的备份。若 Alembic 已运行，先确认旧提交兼容当前架构，必要时恢复部署前快照。若架构兼容且旧名称未被占用，可在同一确认过的卷上从 `postgres` 库执行反向重命名，然后从已记录的旧提交部署：
+
+```bash
+docker compose -f .qq-console/compose.json exec -T database psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'ALTER DATABASE echo_console RENAME TO qq_console'
 ```

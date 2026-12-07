@@ -1,3 +1,4 @@
+import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
@@ -18,6 +19,7 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
 
   const ids = new Map();
   const bothStarted = Promise.withResolvers();
+  t.after(() => bothStarted.resolve());
   const store = {
     model: async () => ({ mode: 'model' }),
     answer: async (_settings, question) => {
@@ -28,7 +30,10 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
       return '回答';
     },
   };
-  const server = consoleServer({ store, includeChat: true, password: 'test-password',
+  const { auth, users } = accountFixture();
+  const other = { ...adminLogin, email: 'second@example.test' };
+  users.set(other.email, { ...users.get(adminLogin.email), id: crypto.randomUUID(), email: other.email, role: 'user' });
+  const server = consoleServer({ store, includeChat: true, auth, tracePath: 'unused',
     fleet: { ids: ['private-slot'], qr: slot => ({ slot }) } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -44,10 +49,12 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
   assert.equal(denied.status, 401);
   assert.match(logs.find(line => line.includes('完成请求')), /WARN .*route=\/api\/traces\/:traceId status=401 duration_ms=\d+$/);
 
+  const Cookie = await loginCookie(origin);
+  const cookies = [Cookie, await loginCookie(origin, other)];
   const questions = ['private-question-ok', 'private-question-fail'];
-  const results = await Promise.all(questions.map(question => fetch(origin + '/api/chat?key=private-query', {
+  const results = await Promise.all(questions.map((question, index) => fetch(origin + '/api/chat?key=private-query', {
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json', Authorization: 'Bearer private-token' },
+    headers: { Origin: origin, Cookie: cookies[index], 'Content-Type': 'application/json', Authorization: 'Bearer private-token' },
     body: JSON.stringify({ mode: 'model', question }),
   })));
   assert.deepEqual(results.map(response => response.status), [200, 502]);
@@ -69,16 +76,11 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
 
   assert.doesNotMatch(logs.join('\n'), /private-/);
 
-  const login = await fetch(origin + '/api/login', {
-    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: 'test-password' }),
-  });
-  const Cookie = login.headers.get('set-cookie').split(';')[0];
   const qr = await fetch(origin + '/api/bots/private-slot/qr', { headers: { Cookie } });
   assert.deepEqual(await qr.json(), { slot: 'private-slot' });
   const extra = await fetch(origin + '/api/bots/private-slot/qr/private-segment', { headers: { Cookie } });
   assert.equal(extra.status, 404);
-  const wrongMethod = await fetch(origin + '/api/bots/private-slot/qr', { method: 'PUT', headers: { Cookie } });
+  const wrongMethod = await fetch(origin + '/api/bots/private-slot/qr', { method: 'PUT', headers: { Cookie, Origin: origin } });
   assert.equal(wrongMethod.status, 405);
   for (const [response, label] of [[qr, '/api/bots/:slot/:action'], [extra, '/api/(未匹配)']]) {
     const lines = logs.filter(line => line.includes(response.headers.get('X-Request-ID')));
@@ -107,7 +109,7 @@ test('客户端断开时只记录一次请求中断', { timeout: 5000 }, async t
       return answer.promise;
     },
   };
-  const server = consoleServer({ store, includeChat: true });
+  const server = consoleServer({ store, includeChat: true, auth: accountFixture().auth });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => {
@@ -115,11 +117,13 @@ test('客户端断开时只记录一次请求中断', { timeout: 5000 }, async t
     server.close();
   });
   const origin = 'http://127.0.0.1:' + server.address().port;
+  const Cookie = await loginCookie(origin);
+  logs.length = 0;
   const controller = new AbortController();
   const pending = fetch(origin + '/api/chat', {
     signal: controller.signal,
     method: 'POST',
-    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    headers: { Origin: origin, Cookie, 'Content-Type': 'application/json' },
     body: JSON.stringify({ mode: 'model', question: '测试问题' }),
   });
   const aborted = assert.rejects(pending, { name: 'AbortError' });

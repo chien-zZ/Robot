@@ -1,13 +1,20 @@
 import { api, button, element as el } from './ui.js';
+import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
 import { robots } from './robots.js';
 import { directory } from './directory.js';
 import { knowledge } from './knowledge.js';
 import { model } from './model.js';
+import { users } from './users.js';
+import { smtp } from './smtp.js';
 import { traces } from './traces.js';
 
 const $ = selector => document.querySelector(selector);
-const pages = { robots: '机器人', directory: '回复名单', knowledge: '知识库', model: '模型设置', traces: '请求追踪' };
-let selectedId, generation = 0, timer;
+const pages = {
+  robots: '机器人', directory: '回复名单', knowledge: '知识库',
+  model: '模型设置', users: '用户管理', smtp: '发信设置', traces: '请求追踪',
+};
+const noBots = new Set(['traces', 'knowledge', 'users', 'smtp']);
+let selectedId, generation = 0, timer, currentAccount = null;
 const filter = { kind: 'friends', term: '' };
 function setNavOpen(open, { restoreFocus = false } = {}) {
   const shell = $('#shell');
@@ -20,22 +27,70 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
   if (open) $('#masthead-drawer nav a[aria-current]')?.focus();
   else if (restoreFocus) toggle.focus();
 }
-function login(message = '') {
+function resetGate() {
   generation++;
   clearTimeout(timer);
   setNavOpen(false);
-  $('#shell').hidden = true;
-  $('#login').hidden = false;
-  $('#login-error').textContent = message;
-  $('#credentials input').focus();
 }
-function fail(error) {
+function login(message = '', notice = '', { keepHash = true } = {}) {
+  currentAccount = null;
+  resetGate();
+  if (isAdminPath()) window.history?.replaceState(null, '', keepHash ? '/' + location.hash : '/');
+  authGate.showLogin({ error: message, notice });
+}
+async function routeForAccount(account, config = authGate.getConfig()) {
+  currentAccount = account;
+  if (account.role === 'admin') {
+    if (!isAdminPath()) window.history?.pushState(null, '', '/admin' + location.hash);
+    const emailEl = $('#account-email');
+    if (emailEl) Object.assign(emailEl, { textContent: account.email, title: account.email, hidden: false });
+    return load();
+  }
+  resetGate();
+  if (isAdminPath()) {
+    return authGate.showNotice({
+      eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
+      subtitle: '管理台仅限管理员账号访问。你可以前往网页对话，或退出后使用管理员账号登录。',
+    });
+  }
+  if (config.chatUrl) return navigateExternal(config.chatUrl);
+  authGate.showNotice({
+    eyebrow: '已登录', heading: '当前账号已登录', account,
+    subtitle: '普通账号可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
+  });
+}
+async function handleLogout() {
+  await logoutSession();
+  login('', '已退出登录。', { keepHash: false });
+}
+const authGate = createSessionGate({
+  loginEl: $('#login'),
+  appEl: $('#shell'),
+  onSession: routeForAccount,
+  onAuthenticated: routeForAccount,
+  onUnauthenticated: notice => login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : '')),
+  onLogout: handleLogout,
+});
+async function fail(error, token = generation) {
+  if (token !== generation) return;
   if (error.status === 401) {
     const notice = $('#shell').hidden ? '' : '登录会话已过期，请重新登录。如有未保存的修改，请登录后重新提交。';
     return login(notice);
   }
-  $('#notice').textContent = error.status === 403 ? '当前会话无权访问此页面。' : error.message;
-  if (error.status !== 403) $('#notice').append(' ', button('重试', load));
+  if (error.status === 403) {
+    try {
+      const account = await fetchSession();
+      if (token !== generation) return;
+      if (account.role !== 'admin') return routeForAccount(account);
+    } catch (meError) {
+      if (token !== generation) return;
+      if (meError.status === 401) return login('登录会话已过期，请重新登录。');
+    }
+    $('#notice').textContent = '当前会话无权访问此页面。';
+    return;
+  }
+  $('#notice').textContent = error.message;
+  $('#notice').append(' ', button('重试', load));
 }
 async function load({ keepRobotList = false } = {}) {
   const [route, query] = location.hash.slice(1).split('?');
@@ -56,7 +111,7 @@ async function load({ keepRobotList = false } = {}) {
     view.textContent = '正在加载…';
   }
   try {
-    const bots = page === 'traces' || page === 'knowledge' ? [] : await api('bots');
+    const bots = noBots.has(page) ? [] : await api('bots');
     if (!fresh()) return;
     $('#login').hidden = true;
     $('#shell').hidden = false;
@@ -77,8 +132,9 @@ async function load({ keepRobotList = false } = {}) {
       view.append(empty);
       return;
     }
+    const failForToken = error => fail(error, token);
     const ui = {
-      selected, bots, view, pageActions, fresh, reload: load, fail,
+      selected, bots, view, pageActions, fresh, reload: load, fail: failForToken,
       async select(id) {
         const keepRobotList = page === 'robots' && bots.some(bot => bot.slot === id);
         selectedId = id;
@@ -86,11 +142,11 @@ async function load({ keepRobotList = false } = {}) {
         const loaded = await load({ keepRobotList });
         if (loaded && selectedId === id) view.querySelector('.robot-detail h2')?.focus();
       },
-      async run(action) { try { await action(); } catch (error) { if (fresh()) fail(error); } },
+      async run(action) { try { await action(); } catch (error) { if (fresh()) failForToken(error); } },
       poll(ms, action) {
         const tick = async () => {
           if (!fresh()) return;
-          try { await action(); } catch (error) { if (fresh()) fail(error); }
+          try { await action(); } catch (error) { if (fresh()) failForToken(error); }
           if (fresh()) timer = setTimeout(tick, ms);
         };
         timer = setTimeout(tick, ms);
@@ -104,27 +160,30 @@ async function load({ keepRobotList = false } = {}) {
     else if (page === 'directory') await directory(ui, filter);
     else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
     else if (page === 'model') await model(ui);
+    else if (page === 'users') await users(ui);
+    else if (page === 'smtp') await smtp(ui);
     else await traces(ui, new URLSearchParams(query));
     return fresh();
   } catch (error) {
     if (fresh()) {
-      if ($('#shell').hidden && error.status !== 401) login(error.message);
-      else { if (keepRobotList || view.textContent === '正在加载…') view.replaceChildren(); fail(error); }
+      if (keepRobotList || view.textContent === '正在加载…') view.replaceChildren();
+      if ($('#shell').hidden && error.status !== 401 && error.status !== 403) {
+        $('#login').hidden = true;
+        $('#shell').hidden = false;
+      }
+      fail(error, token);
     }
   } finally {
     if (keepRobotList && fresh()) view.removeAttribute('aria-busy');
   }
 }
-$('#credentials').onsubmit = async event => {
-  event.preventDefault();
-  const input = $('#credentials input');
-  const submit = $('#credentials button');
-  submit.disabled = true;
-  try { await api('login', { password: input.value }); input.value = ''; await load(); }
-  catch (error) { $('#login-error').textContent = error.message; }
-  finally { submit.disabled = false; }
+$('#logout').onclick = async () => {
+  const btn = $('#logout');
+  btn.disabled = true;
+  try { await handleLogout(); }
+  catch (error) { fail(error); }
+  finally { btn.disabled = false; }
 };
-$('#logout').onclick = async () => { try { await api('logout', {}); login(); } catch (error) { fail(error); } };
 $('#refresh').onclick = load;
 $('#nav-toggle')?.addEventListener('click', () => setNavOpen(!$('#shell').classList.contains('nav-open')));
 $('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
@@ -137,5 +196,14 @@ window.addEventListener('keydown', event => {
     setNavOpen(false, { restoreFocus: true });
   }
 });
-window.onhashchange = () => { setNavOpen(false); load(); };
-load();
+window.addEventListener('popstate', () => {
+  if (currentAccount?.role === 'admin' && isAdminPath() && !$('#shell').hidden) return;
+  if (currentAccount) routeForAccount(currentAccount);
+  else authGate.check();
+});
+window.onhashchange = () => {
+  if (currentAccount?.role !== 'admin' || !isAdminPath()) return;
+  setNavOpen(false);
+  load();
+};
+authGate.check();

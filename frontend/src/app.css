@@ -1,3 +1,4 @@
+@import './auth.css';
 @import './confirmation.css';
 @import './history.css';
 @import './knowledge.css';
@@ -6,6 +7,7 @@
 @import './traces.css';
 @import './views.css';
 @import './model.css';
+@import './admin-accounts.css';
 
 :root {
   color-scheme: light dark;
@@ -32,6 +34,8 @@
   --danger-soft: #fef3f2;
   --shadow-card: 0 1px 2px rgba(16, 24, 20, 0.04), 0 8px 24px rgba(16, 24, 20, 0.04);
   --shadow-xl: 0 12px 32px rgba(16, 24, 20, 0.12), 0 2px 6px rgba(16, 24, 20, 0.06);
+  --brand-logo-url: url("/echo-logo.svg");
+  --brand-logo-filter: none;
   --space-xs: .375rem;
   --space-sm: .625rem;
   --space-md: 1rem;
@@ -77,6 +81,7 @@
     --danger-soft: rgba(255, 143, 133, 0.12);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.24);
     --shadow-xl: 0 20px 48px rgba(0, 0, 0, 0.55);
+    --brand-logo-filter: brightness(1.38) contrast(0.96);
   }
 }
 
@@ -169,15 +174,13 @@ small, .mono { color: var(--text-secondary); }
 .brand-copy small { font-size: .75rem; font-weight: 400; color: var(--text-tertiary); }
 
 .mark {
-  display: grid;
+  display: block;
   flex: none;
-  place-items: center;
-  inline-size: 2rem;
-  block-size: 2rem;
-  background: var(--accent);
-  color: var(--on-accent);
-  border-radius: .625rem;
-  font-size: 1.05rem;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  object-fit: contain;
+  user-select: none;
+  filter: var(--brand-logo-filter);
 }
 
 .masthead nav { display: grid; gap: .25rem; }
@@ -397,8 +400,9 @@ input:not([type=checkbox]):focus, select:not(.select-native):focus, textarea:foc
 #credentials, .login-field { display: grid; }
 #credentials { gap: var(--space-lg); }
 .login-field { gap: .5rem; }
-.login-field label { font-size: .875rem; font-weight: 600; }
-#credentials input, #credentials button { width: 100%; min-height: 2.75rem; }
+.login-field > label, .login-field > .login-field-label { font-size: .875rem; font-weight: 600; }
+#credentials input:where(:not([type=checkbox]):not([type=hidden])),
+#credentials button:where(:not(.altcha-button):not(.password-toggle)) { width: 100%; min-height: 2.75rem; }
 
 @media (max-width: 48rem) {
   #shell {

@@ -19,8 +19,10 @@ lock_console() {
 }
 
 wait_for_database() {
+  local database_name attempt
+  database_name=$(python3 scripts/setup_console.py --database-name)
   for attempt in {1..45}; do
-    if "${dc[@]}" exec -T database pg_isready -h 127.0.0.1 -q -U postgres -d qq_console; then break; fi
+    if "${dc[@]}" exec -T database psql -XwAt -U postgres -d "$database_name" -c 'SELECT 1' >/dev/null 2>&1; then break; fi
     if (( attempt == 45 )); then die '数据库尚未就绪，请执行 docker compose -f .qq-console/compose.json logs database'; fi
     sleep 2
   done

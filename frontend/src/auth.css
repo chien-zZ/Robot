@@ -1,0 +1,137 @@
+@import 'altcha/altcha.css';
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .25rem;
+  padding: .25rem;
+  margin-block-end: var(--space-lg);
+  border-radius: var(--control-radius);
+  background: var(--bg-subtle);
+}
+
+.auth-tab {
+  min-height: 2.375rem;
+  padding: .375rem var(--space-md);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: .9rem;
+  font-weight: 500;
+}
+
+.auth-tab:hover:not([aria-selected="true"]) { color: var(--text-primary); }
+.auth-tab[aria-selected="true"] {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.08);
+}
+
+.auth-code-row { display: flex; align-items: stretch; gap: var(--space-sm); }
+.auth-code-row input { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; letter-spacing: .12em; }
+#credentials .auth-send-btn { flex: none; width: auto; padding-inline: var(--space-md); }
+.password-field { position: relative; display: flex; align-items: center; }
+.password-field input { width: 100%; padding-inline-end: 2.875rem; }
+.password-field input::-ms-reveal,
+.password-field input::-ms-clear { display: none; }
+.password-toggle {
+  position: absolute;
+  inset-inline-end: .3125rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.125rem;
+  block-size: 2.125rem;
+  min-height: 2.125rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.password-toggle:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+.password-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+.password-toggle[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--selected-bg);
+  color: var(--accent-hover);
+}
+.password-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.password-toggle svg { display: block; pointer-events: none; }
+.auth-altcha-slot { display: block; min-width: 0; }
+.auth-altcha {
+  display: block;
+  width: 100%;
+  --altcha-max-width: 100%;
+  --altcha-padding: .75rem;
+  --altcha-border-width: 1px;
+  --altcha-border-color: var(--control-border);
+  --altcha-border-radius: var(--control-radius);
+  --altcha-color-base: var(--bg-elevated);
+  --altcha-color-base-content: var(--text-primary);
+  --altcha-color-neutral: var(--control-border);
+  --altcha-color-neutral-content: var(--text-secondary);
+  --altcha-color-primary: var(--accent);
+  --altcha-color-primary-content: var(--on-accent);
+  --altcha-color-success: var(--accent);
+  --altcha-color-success-content: var(--on-accent);
+  --altcha-color-error: var(--danger);
+  --altcha-color-error-content: #ffffff;
+  --altcha-checkbox-border-color: var(--text-tertiary);
+  --altcha-checkbox-border-radius: var(--radius-sm);
+  --altcha-checkbox-border-width: 1.5px;
+  --altcha-checkbox-outline: 2px solid var(--accent);
+  --altcha-checkbox-outline-offset: 2px;
+  --altcha-checkbox-size: 1.25rem;
+  --altcha-spinner-color: var(--accent);
+  --altcha-shadow: drop-shadow(0 6px 16px rgba(16, 24, 20, 0.12));
+  --altcha-transition-duration: 200ms;
+}
+.auth-altcha[aria-invalid="true"] { --altcha-border-color: var(--danger); }
+@media (prefers-color-scheme: dark) {
+  .auth-altcha {
+    --altcha-color-error-content: #2d0c09;
+    --altcha-shadow: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.45));
+  }
+}
+.auth-hint { margin: 0; color: var(--text-secondary); font-size: .8125rem; }
+.field-error:empty, .auth-status:empty { display: none; margin: 0; }
+.field-error:not(:empty) { margin: 0; color: var(--danger); font-size: .85rem; font-weight: 500; overflow-wrap: anywhere; }
+.auth-status:not(:empty) {
+  margin: 0;
+  padding: .625rem .875rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-tint);
+  color: var(--accent);
+  font-size: .875rem;
+  font-weight: 500;
+}
+.login-field input[aria-invalid="true"] { border-color: var(--danger); }
+.auth-account-pill {
+  display: inline-flex;
+  max-width: 100%;
+  margin-block-end: var(--space-sm);
+  padding: .3rem .75rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: .85rem;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.auth-actions { margin-block-start: var(--space-lg); }
+.auth-link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .5rem 1.125rem; }
+.auth-link-btn:hover { color: var(--on-accent); text-decoration: none; }
+.masthead-account, .chat-account-email { color: var(--text-secondary); font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.masthead-account { margin-block-end: var(--space-xs); padding-inline: .875rem; }
+@media (max-width: 48rem) { .auth-tab { min-height: 2.75rem; } }
