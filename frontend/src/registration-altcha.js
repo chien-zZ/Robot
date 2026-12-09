@@ -41,6 +41,7 @@ export function ensureRegistrationAltcha() {
   runtime.defaults.set({
     language: 'zh-cn',
     hideFooter: true,
+    hideLogo: true,
     fetch: fetchChallenge,
     formatError: formatAltchaError,
   });

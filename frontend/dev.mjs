@@ -20,7 +20,9 @@ const source = `${label}前端`;
 const entries = bundleOptions.entryPoints.filter(file => name === 'chat' || !file.startsWith('src/chat.'));
 const types = { '.js': 'text/javascript', '.css': 'text/css' };
 const chatApiPaths = new Set([
-  '/api/chat', '/api/chat/history', '/api/me', '/api/login', '/api/logout',
+  '/api/chat', '/api/chat/history', '/api/chat/threads',
+  '/api/me', '/api/me/profile', '/api/me/avatar', '/api/me/password',
+  '/api/login', '/api/logout',
   '/api/register', '/api/register/challenge', '/api/register/code', '/api/auth/config',
 ]);
 let files = new Map();
@@ -74,6 +76,10 @@ const server = createServer(async (req, res) => {
   try {
     if (path === '/' || (name === 'admin' && (path === '/admin' || path === '/admin/'))) {
       const html = await readFile(new URL(page, import.meta.url));
+      return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+    }
+    if (path === '/card-preview' || path === '/card-preview.html') {
+      const html = await readFile(new URL('card-preview.html', import.meta.url));
       return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html);
     }
     if (path === '/altcha-worker.js') {

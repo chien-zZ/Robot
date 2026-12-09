@@ -8,7 +8,7 @@ const altchaWorker = fileURLToPath(import.meta.resolve('altcha/workers/pbkdf2'))
 await mkdir('dist', { recursive: true });
 await build(bundleOptions);
 await Promise.all([
-  ...['index.html', 'chat.html'].map(file => copyFile(file, 'dist/' + file)),
+  ...['index.html', 'chat.html', 'card-preview.html'].map(file => copyFile(file, 'dist/' + file)),
   copyFile(altchaWorker, 'dist/altcha-worker.js'),
   copyFile(ECHO_LOGO_SOURCE, 'dist/echo-logo.svg'),
 ]);

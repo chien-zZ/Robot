@@ -17,13 +17,27 @@ export function normalizeAccountEmail(value) {
 export function consoleAccounts(pool) {
   const first = async (sql, values) => (await pool.query(sql, values)).rows[0];
   return {
-    credentials: email => first('SELECT id, email, role, password_hash FROM console_accounts WHERE email = $1', [email]),
-    account: id => first('SELECT id, email, role FROM console_accounts WHERE id = $1', [id]),
+    credentials: email => first('SELECT id, email, role, credential_version, password_hash FROM console_accounts WHERE email = $1', [email]),
+    account: id => first('SELECT id, email, role, credential_version FROM console_accounts WHERE id = $1', [id]),
+    profile: id => first('SELECT display_name, email, avatar_version FROM console_accounts WHERE id = $1', [id]),
+    setDisplayName: (id, name) => first(`
+      UPDATE console_accounts SET display_name = $2 WHERE id = $1 RETURNING display_name, email, avatar_version
+    `, [id, name]),
+    avatar: id => first('SELECT avatar FROM console_accounts WHERE id = $1', [id]),
+    setAvatar: (id, avatar) => first(`
+      UPDATE console_accounts SET avatar = $2, avatar_version = gen_random_uuid()
+      WHERE id = $1 RETURNING display_name, email, avatar_version
+    `, [id, avatar]),
+    password: id => first('SELECT password_hash, credential_version FROM console_accounts WHERE id = $1', [id]),
+    updatePassword: (id, version, hash) => first(`
+      UPDATE console_accounts SET password_hash = $3, credential_version = credential_version + 1
+      WHERE id = $1 AND credential_version = $2 RETURNING id
+    `, [id, version, hash]),
     list: async () => (await pool.query('SELECT id, email, role FROM console_accounts ORDER BY email')).rows,
-    register: (email, passwordHash) => first(`
-      INSERT INTO console_accounts (email, password_hash, role, email_verified_at)
-      VALUES ($1, $2, 'user', now()) ON CONFLICT (email) DO NOTHING RETURNING id, email, role
-    `, [email, passwordHash]),
+    register: (email, passwordHash, displayName) => first(`
+      INSERT INTO console_accounts (email, password_hash, role, email_verified_at, display_name)
+      VALUES ($1, $2, 'user', now(), $3) ON CONFLICT (email) DO NOTHING RETURNING id, email, role
+    `, [email, passwordHash, displayName]),
   };
 }
 

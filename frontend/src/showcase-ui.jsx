@@ -1,17 +1,25 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { CASES, EVIDENCE_TONES, FEATURES, MEDIA_KIND_TONES } from './showcase-data.js';
+import { CASES, EVIDENCE_TONES, FEATURES, HISTORY_MILESTONES, MEDIA_KIND_TONES } from './showcase-data.js';
+import { HistoryTimeline } from './showcase-history.jsx';
+import { EvidencePopover } from './showcase-zoom-popover.jsx';
 import { ECHO_LOGO_URL } from './brand.js';
 import SCREENSHOT_BASE64 from './showcase-assets.json';
 
 const ICONS = {
   features: 'M2.5 3.5h4.2v4.2H2.5zm6.8 0h4.2v4.2H9.3zM2.5 9.3h4.2v4.2H2.5zm6.8 0h4.2v4.2H9.3z',
   cases: 'M3 4.5h10M3 8h6.5M3 11.5h4.5m4.2-1 1.6 1.6 3-3.2',
+  history: 'M8 4.25V8l2.5 1.5M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.75v2.25h-2.25',
   close: 'M4.5 4.5l7 7m0-7-7 7',
   arrowLeft: 'M9.75 3.75 5.5 8l4.25 4.25',
   arrowRight: 'M6.25 3.75 10.5 8l-4.25 4.25',
-  zoom: 'M7 11.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9Zm3.3-1.2 3.2 3.2',
 };
+
+const SHOWCASE_VIEWS = [
+  { id: 'features', label: '功能介绍', tabId: 'tab-features', count: () => FEATURES.length },
+  { id: 'cases', label: '对话测试案例', tabId: 'tab-cases', count: () => CASES.length },
+  { id: 'history', label: '修复历史', tabId: 'tab-history', count: () => HISTORY_MILESTONES.length },
+];
 
 function Icon({ name, className = 'showcase-icon' }) {
   return (
@@ -48,11 +56,12 @@ function useShowcaseImages(active) {
   return urls;
 }
 
-function EvidenceBadge({ type, missingLabel, partialFix }) {
+function EvidenceBadge({ type, missingLabel, partialFix, scopeLabel }) {
   const tone = type ? (EVIDENCE_TONES[type] || 'code') : 'muted';
   const label = type || missingLabel || '未留存';
   return (
     <span className="evidence-badge-group">
+      {scopeLabel ? <span className="evidence-badge tone-trace">{scopeLabel}</span> : null}
       <span className={`evidence-badge tone-${tone}`}>{label}</span>
       {partialFix ? <span className="evidence-badge tone-trace">部分修复</span> : null}
     </span>
@@ -62,13 +71,7 @@ function EvidenceBadge({ type, missingLabel, partialFix }) {
 function FeatureGrid({ onJumpCase }) {
   return (
     <section className="showcase-section" aria-labelledby="showcase-features-heading">
-      <header className="showcase-intro">
-        <p className="showcase-eyebrow">工程实现 · 8 项核心机制</p>
-        <h2 id="showcase-features-heading">功能介绍</h2>
-        <p className="showcase-lead">
-          面向模型稳定性、证据约束与长对话记忆的非显性工程问题与做法，每项均标注验证方式与代码位置。
-        </p>
-      </header>
+      <h2 id="showcase-features-heading" className="sr-only">功能介绍（{FEATURES.length} 项）</h2>
       <div className="feature-grid">
         {FEATURES.map(item => (
           <article key={item.id} className="feature-card">
@@ -77,7 +80,7 @@ function FeatureGrid({ onJumpCase }) {
                 <span className="feature-num mono">{item.num}</span>
                 <h3>{item.title}</h3>
               </div>
-              <EvidenceBadge type={item.evidenceType} />
+              <EvidenceBadge type={item.evidenceType} scopeLabel={item.scopeLabel} />
             </div>
             <dl className="feature-body">
               <div className="feature-row">
@@ -92,9 +95,9 @@ function FeatureGrid({ onJumpCase }) {
             <footer className="feature-evidence">
               <div className="feature-evidence-head">
                 <span className="feature-evidence-title">证据</span>
-                {item.id === 'search-review' ? (
-                  <button type="button" className="showcase-inline-link" onClick={() => onJumpCase('C1')}>
-                    查看案例 C1
+                {item.jumpCaseId ? (
+                  <button type="button" className="showcase-inline-link" onClick={() => onJumpCase(item.jumpCaseId)}>
+                    查看案例 {item.jumpCaseId}
                   </button>
                 ) : null}
               </div>
@@ -110,23 +113,29 @@ function FeatureGrid({ onJumpCase }) {
   );
 }
 
-function EvidenceFigure({ media, src, onZoom, variant = 'card' }) {
+function EvidenceFigure({ media, src, variant = 'card' }) {
+  const popoverId = `showcase-shot-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   if (!media || !src) return null;
   const tone = MEDIA_KIND_TONES[media.kind] || 'code';
+  const alt = media.alt || media.caption;
   return (
     <figure className={`compare-shot is-${variant}`}>
       <button
         type="button"
-        className="showcase-shot-btn"
-        onClick={event => onZoom({ ...media, src }, event.currentTarget)}
-        aria-label={`放大查看 ${media.kind}：${media.caption}`}
+        className="showcase-shot-trigger"
+        popoverTarget={popoverId}
+        aria-label={`放大预览图片（${media.kind}）：${media.caption}`}
       >
-        <img src={src} alt={media.alt || media.caption} loading="lazy" />
-        <span className="showcase-shot-hint">
-          <Icon name="zoom" />
-          <span>点击查看大图</span>
-        </span>
+        <img src={src} alt={alt} />
       </button>
+      <EvidencePopover
+        popoverId={popoverId}
+        src={src}
+        alt={alt}
+        kind={media.kind}
+        caption={media.caption}
+        closeIcon={<Icon name="close" />}
+      />
       <figcaption className="media-figcaption">
         <span className="media-caption-row">
           <span className={`media-kind-badge tone-${tone}`}>{media.kind}</span>
@@ -138,27 +147,56 @@ function EvidenceFigure({ media, src, onZoom, variant = 'card' }) {
   );
 }
 
-function ComparisonCard({ role, title, data, images, onZoom }) {
+function ComparisonCard({ role, title, data, images }) {
   const src = data.media ? images[data.media.key] : '';
   return (
     <section className={`compare-card is-${role}`}>
       <header className="compare-head">
-        <span className="compare-role">{title}</span>
+        <span className="compare-role">{data.roleLabel || title}</span>
         <EvidenceBadge type={data.evidenceType} missingLabel={data.missingLabel} partialFix={data.partialFix} />
       </header>
       {data.context ? <p className="compare-context">{data.context}</p> : null}
       <blockquote className="compare-quote">{data.quote}</blockquote>
       {data.note ? <p className="compare-note">{data.note}</p> : null}
-      <EvidenceFigure media={data.media} src={src} onZoom={onZoom} />
+      <EvidenceFigure media={data.media} src={src} />
     </section>
   );
 }
 
-function CaseDetail({ item, index, total, images, onSelectIndex, onZoom }) {
+function CaseDetailExtras({ item, images }) {
   const sheetMedia = item.evidenceSheet?.media;
   const sheetSrc = sheetMedia ? images[sheetMedia.key] : '';
   const limitMedia = item.limitation?.media;
   const limitSrc = limitMedia ? images[limitMedia.key] : '';
+  return (
+    <>
+      {item.evidenceSheet ? (
+        <section className="case-evidence-sheet" aria-label={item.evidenceSheet.title}>
+          <div className="case-evidence-sheet-head">
+            <h4>{item.evidenceSheet.title}</h4>
+            <span className={`media-kind-badge tone-${MEDIA_KIND_TONES[sheetMedia?.kind] || 'code'}`}>
+              {sheetMedia?.kind}
+            </span>
+          </div>
+          {item.evidenceSheet.summary ? <p className="case-evidence-summary">{item.evidenceSheet.summary}</p> : null}
+          <EvidenceFigure media={sheetMedia} src={sheetSrc} variant="sheet" />
+        </section>
+      ) : null}
+      {item.limitation ? (
+        <aside className="case-limitation" aria-label={item.limitation.title || '已知局限'}>
+          <div className="case-limitation-head">
+            <strong>{item.limitation.title || '已知局限（尚未修复）'}</strong>
+            <EvidenceBadge type={item.limitation.evidenceType} />
+          </div>
+          <p>{item.limitation.text}</p>
+          <EvidenceFigure media={limitMedia} src={limitSrc} variant="limitation" />
+        </aside>
+      ) : null}
+    </>
+  );
+}
+
+function CaseDetail({ item, index, total, images, onSelectIndex }) {
   return (
     <article className="case-stage" aria-labelledby={`case-title-${item.id}`}>
       <header className="case-stage-head">
@@ -169,40 +207,34 @@ function CaseDetail({ item, index, total, images, onSelectIndex, onZoom }) {
         <h3 id={`case-title-${item.id}`}>{item.title}</h3>
         {item.question ? (
           <div className="case-question">
-            <span className="case-question-label">用户提问</span>
+            <span className="case-question-label">{item.questionLabel || '用户提问'}</span>
             <p>{item.question}</p>
           </div>
+        ) : null}
+        {item.expected || item.actual ? (
+          <dl className="case-expectation">
+            {item.expected ? (
+              <div className="case-expectation-row">
+                <dt className="case-expectation-label">预期表现</dt>
+                <dd>{item.expected}</dd>
+              </div>
+            ) : null}
+            {item.actual ? (
+              <div className="case-expectation-row">
+                <dt className="case-expectation-label is-actual">实际表现</dt>
+                <dd>{item.actual}</dd>
+              </div>
+            ) : null}
+          </dl>
         ) : null}
       </header>
 
       <div className="compare-grid">
-        <ComparisonCard role="before" title="修复前" data={item.before} images={images} onZoom={onZoom} />
-        <ComparisonCard role="after" title="修复后" data={item.after} images={images} onZoom={onZoom} />
+        <ComparisonCard role="before" title="修复前" data={item.before} images={images} />
+        <ComparisonCard role="after" title="修复后" data={item.after} images={images} />
       </div>
 
-      {item.evidenceSheet ? (
-        <section className="case-evidence-sheet" aria-label={item.evidenceSheet.title}>
-          <div className="case-evidence-sheet-head">
-            <h4>{item.evidenceSheet.title}</h4>
-            <span className={`media-kind-badge tone-${MEDIA_KIND_TONES[sheetMedia?.kind] || 'code'}`}>
-              {sheetMedia?.kind}
-            </span>
-          </div>
-          {item.evidenceSheet.summary ? <p className="case-evidence-summary">{item.evidenceSheet.summary}</p> : null}
-          <EvidenceFigure media={sheetMedia} src={sheetSrc} onZoom={onZoom} variant="sheet" />
-        </section>
-      ) : null}
-
-      {item.limitation ? (
-        <aside className="case-limitation" aria-label="已知局限">
-          <div className="case-limitation-head">
-            <strong>已知局限（尚未修复）</strong>
-            <EvidenceBadge type={item.limitation.evidenceType} />
-          </div>
-          <p>{item.limitation.text}</p>
-          <EvidenceFigure media={limitMedia} src={limitSrc} onZoom={onZoom} variant="limitation" />
-        </aside>
-      ) : null}
+      <CaseDetailExtras item={item} images={images} />
 
       <dl className="case-engineering">
         <div className="case-eng-row">
@@ -236,25 +268,22 @@ function CaseDetail({ item, index, total, images, onSelectIndex, onZoom }) {
   );
 }
 
-function CaseShowcase({ activeCaseId, onSelectCase, images, onZoom }) {
+function CaseShowcase({ activeCaseId, onSelectCase, images, bodyRef }) {
   const index = Math.max(0, CASES.findIndex(c => c.id === activeCaseId));
   const current = CASES[index] || CASES[0];
   const railRef = React.useRef(null);
+  const detailPaneRef = React.useRef(null);
 
   React.useEffect(() => {
     const activeEl = railRef.current?.querySelector('.case-rail-item.is-active');
     activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [activeCaseId]);
+    if (detailPaneRef.current) detailPaneRef.current.scrollTop = 0;
+    if (bodyRef?.current) bodyRef.current.scrollTop = 0;
+  }, [activeCaseId, bodyRef]);
 
   return (
-    <section className="showcase-section" aria-labelledby="showcase-cases-heading">
-      <header className="showcase-intro">
-        <p className="showcase-eyebrow">真实缺陷复盘 · 7 组前后对比</p>
-        <h2 id="showcase-cases-heading">对话测试案例</h2>
-        <p className="showcase-lead">
-          记录开发过程中实际暴露的对话问题、修复前后回答对比与可追溯图示证据；每项均单独标注截图、重放、评测或日志来源。
-        </p>
-      </header>
+    <section className="showcase-section is-cases" aria-labelledby="showcase-cases-heading">
+      <h2 id="showcase-cases-heading" className="sr-only">对话测试案例（{CASES.length} 组）</h2>
       <div className="case-workspace">
         <nav ref={railRef} className="case-rail" aria-label="案例索引">
           {CASES.map(entry => {
@@ -274,93 +303,54 @@ function CaseShowcase({ activeCaseId, onSelectCase, images, onZoom }) {
                 <span className="case-rail-title">{entry.title}</span>
                 {entry.hasLiveCapture ? <span className="case-rail-flag">含真实截图</span> : null}
                 {entry.after.partialFix ? <span className="case-rail-flag is-warn">部分修复</span> : null}
+                {entry.railFlag ? <span className="case-rail-flag is-muted">{entry.railFlag}</span> : null}
               </button>
             );
           })}
         </nav>
-        <CaseDetail
-          item={current}
-          index={index}
-          total={CASES.length}
-          images={images}
-          onSelectIndex={nextIdx => onSelectCase(CASES[nextIdx].id)}
-          onZoom={onZoom}
-        />
+        <div ref={detailPaneRef} className="case-detail-pane">
+          <CaseDetail
+            item={current}
+            index={index}
+            total={CASES.length}
+            images={images}
+            onSelectIndex={nextIdx => onSelectCase(CASES[nextIdx].id)}
+          />
+        </div>
       </div>
     </section>
   );
 }
 
-function ShowcaseTopbar({ view, onSwitch, onClose, onTabKeyDown }) {
+function ShowcaseTopbar({ view, onSwitch, onClose, onTabKeyDown, closeLabel = '返回' }) {
   return (
     <header className="showcase-topbar">
       <div className="showcase-topbar-inner">
         <div className="showcase-topbar-brand">
           <img className="mark showcase-mark" src={ECHO_LOGO_URL} alt="" aria-hidden="true" width={30} height={30} decoding="async" />
           <div className="showcase-switcher" role="tablist" aria-label="展示视图切换" onKeyDown={onTabKeyDown}>
-            <button
-              type="button"
-              role="tab"
-              id="tab-features"
-              aria-selected={view === 'features'}
-              className={`showcase-tab${view === 'features' ? ' is-active' : ''}`}
-              onClick={() => onSwitch('features')}
-            >
-              <span>功能介绍</span>
-              <span className="showcase-tab-count mono">8</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-cases"
-              aria-selected={view === 'cases'}
-              className={`showcase-tab${view === 'cases' ? ' is-active' : ''}`}
-              onClick={() => onSwitch('cases')}
-            >
-              <span>对话测试案例</span>
-              <span className="showcase-tab-count mono">7</span>
-            </button>
+            {SHOWCASE_VIEWS.map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={tab.tabId}
+                aria-selected={view === tab.id}
+                className={`showcase-tab${view === tab.id ? ' is-active' : ''}`}
+                onClick={() => onSwitch(tab.id)}
+              >
+                <span>{tab.label}</span>
+                <span className="showcase-tab-count mono">{tab.count()}</span>
+              </button>
+            ))}
           </div>
         </div>
-        <button type="button" className="secondary showcase-close" onClick={onClose}>
+        <button type="button" className="showcase-close" onClick={onClose}>
           <Icon name="close" />
-          <span>返回对话</span>
+          <span>{closeLabel}</span>
         </button>
       </div>
     </header>
-  );
-}
-
-function ShowcaseLightbox({ zoomed, onClose }) {
-  const closeBtnRef = React.useRef(null);
-  React.useEffect(() => {
-    if (zoomed) closeBtnRef.current?.focus?.();
-  }, [zoomed]);
-  if (!zoomed) return null;
-  const tone = MEDIA_KIND_TONES[zoomed.kind] || 'code';
-  return (
-    <div
-      className="showcase-lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="showcase-lightbox-title"
-      onClick={onClose}
-    >
-      <div className="showcase-lightbox-card" onClick={e => e.stopPropagation()}>
-        <div className="showcase-lightbox-bar">
-          <div className="showcase-lightbox-meta">
-            {zoomed.kind ? <span className={`media-kind-badge tone-${tone}`}>{zoomed.kind}</span> : null}
-            <span id="showcase-lightbox-title" className="showcase-lightbox-title">{zoomed.caption}</span>
-          </div>
-          <button ref={closeBtnRef} type="button" className="secondary showcase-lightbox-close" onClick={onClose}>
-            <Icon name="close" />
-            <span>关闭大图</span>
-          </button>
-        </div>
-        {zoomed.source ? <code className="media-source mono">{zoomed.source}</code> : null}
-        <img src={zoomed.src} alt={zoomed.alt || zoomed.caption} />
-      </div>
-    </div>
   );
 }
 
@@ -378,16 +368,16 @@ function ShowcaseHeaderTriggers({ headerEl, onOpen }) {
         <Icon name="cases" className="showcase-trigger-icon" />
         <span>对话测试案例</span>
       </button>
+      <button type="button" data-showcase-view="history" className="showcase-trigger" onClick={e => onOpen('history', e)}>
+        <Icon name="history" className="showcase-trigger-icon" />
+        <span>修复历史</span>
+      </button>
     </div>,
     headerEl,
   );
 }
 
-function useShowcaseDialogSync(dialogRef, surfaceRef, contentRef, view, zoomed) {
-  React.useEffect(() => {
-    if (contentRef.current) contentRef.current.inert = Boolean(zoomed);
-  }, [contentRef, zoomed]);
-
+function useShowcaseDialogSync(dialogRef, bodyRef, view) {
   React.useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
@@ -396,95 +386,142 @@ function useShowcaseDialogSync(dialogRef, surfaceRef, contentRef, view, zoomed) 
         if (typeof dlg.showModal === 'function') dlg.showModal();
         else dlg.setAttribute('open', '');
       }
-      if (surfaceRef.current) surfaceRef.current.scrollTop = 0;
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
     } else if (dlg.open) {
       if (typeof dlg.close === 'function') dlg.close();
       else dlg.removeAttribute('open');
     }
-  }, [dialogRef, surfaceRef, view]);
+  }, [dialogRef, bodyRef, view]);
 }
 
-export function ShowcaseWorkspace({ headerEl, overlayEl }) {
-  const [view, setView] = React.useState(null);
+function handleShowcaseTabKeyDown(event, view, switchView) {
+  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+  if (!keys.includes(event.key)) return;
+  event.preventDefault();
+  const currentIdx = Math.max(0, SHOWCASE_VIEWS.findIndex(v => v.id === view));
+  let nextIdx = currentIdx;
+  if (event.key === 'ArrowRight') nextIdx = (currentIdx + 1) % SHOWCASE_VIEWS.length;
+  else if (event.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + SHOWCASE_VIEWS.length) % SHOWCASE_VIEWS.length;
+  else if (event.key === 'Home') nextIdx = 0;
+  else if (event.key === 'End') nextIdx = SHOWCASE_VIEWS.length - 1;
+  const nextTab = SHOWCASE_VIEWS[nextIdx];
+  switchView(nextTab.id);
+  nextFrame(() => document.querySelector(`#${nextTab.tabId}`)?.focus?.());
+}
+
+function ShowcaseDialogSurface({
+  view, activeCaseId, images, bodyRef, closeLabel, onSwitch, onClose, onTabKeyDown, onJumpCase, onSelectCase,
+}) {
+  return (
+    <div className="showcase-surface">
+      <ShowcaseTopbar
+        view={view}
+        onSwitch={onSwitch}
+        onClose={onClose}
+        onTabKeyDown={onTabKeyDown}
+        closeLabel={closeLabel}
+      />
+      <div ref={bodyRef} className={`showcase-body is-${view}`}>
+        {view === 'features' ? (
+          <FeatureGrid onJumpCase={onJumpCase} />
+        ) : view === 'history' ? (
+          <HistoryTimeline />
+        ) : (
+          <CaseShowcase
+            activeCaseId={activeCaseId}
+            onSelectCase={onSelectCase}
+            images={images}
+            bodyRef={bodyRef}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function findOpenPopover(dlg) {
+  try { return dlg?.querySelector(':popover-open') || null; }
+  catch { return null; }
+}
+
+export function ShowcaseWorkspace({
+  headerEl,
+  overlayEl,
+  view: controlledView,
+  onSwitchView,
+  onCloseView,
+  closeLabel = '返回对话',
+}) {
+  const isControlled = controlledView !== undefined;
+  const [internalView, setInternalView] = React.useState(null);
+  const view = isControlled ? controlledView : internalView;
   const [activeCaseId, setActiveCaseId] = React.useState('C1');
-  const [zoomed, setZoomed] = React.useState(null);
   const dialogRef = React.useRef(null);
-  const surfaceRef = React.useRef(null);
-  const contentRef = React.useRef(null);
+  const bodyRef = React.useRef(null);
   const triggerRef = React.useRef(null);
-  const zoomTriggerRef = React.useRef(null);
+  const outsidePopoverDismissRef = React.useRef(false);
   const images = useShowcaseImages(Boolean(view));
-  useShowcaseDialogSync(dialogRef, surfaceRef, contentRef, view, zoomed);
-
-  const openZoom = React.useCallback((media, triggerEl) => {
-    zoomTriggerRef.current = triggerEl ?? null;
-    setZoomed(media);
-  }, []);
-
-  const closeZoom = React.useCallback(() => {
-    setZoomed(null);
-    nextFrame(() => zoomTriggerRef.current?.focus?.());
-  }, []);
+  useShowcaseDialogSync(dialogRef, bodyRef, view);
 
   const openView = React.useCallback((nextView, event) => {
     triggerRef.current = event?.currentTarget ?? null;
-    setZoomed(null);
-    setView(nextView);
-  }, []);
+    if (isControlled) onSwitchView?.(nextView);
+    else setInternalView(nextView);
+  }, [isControlled, onSwitchView]);
 
   const switchView = React.useCallback(nextView => {
-    setView(nextView);
-    if (surfaceRef.current) surfaceRef.current.scrollTop = 0;
-  }, []);
+    if (isControlled) onSwitchView?.(nextView);
+    else setInternalView(nextView);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }, [isControlled, onSwitchView]);
 
   const closeView = React.useCallback(() => {
-    setZoomed(null);
-    setView(null);
     const dlg = dialogRef.current;
     if (dlg?.open && typeof dlg.close === 'function') dlg.close();
-    triggerRef.current?.focus?.();
-  }, []);
+    if (isControlled) onCloseView?.();
+    else { setInternalView(null); triggerRef.current?.focus?.(); }
+  }, [isControlled, onCloseView]);
 
-  const onTabKeyDown = event => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    const nextView = view === 'features' ? 'cases' : 'features';
-    switchView(nextView);
-    nextFrame(() => document.querySelector(nextView === 'features' ? '#tab-features' : '#tab-cases')?.focus?.());
+  const onDialogPointerDownCapture = event => {
+    const openPop = findOpenPopover(dialogRef.current);
+    outsidePopoverDismissRef.current = Boolean(openPop && !openPop.contains(event.target));
   };
 
-  const onDialogCancel = event => {
+  const onDialogClickCapture = event => {
+    if (!outsidePopoverDismissRef.current) return;
+    outsidePopoverDismissRef.current = false;
+    event.stopPropagation();
     event.preventDefault();
-    if (zoomed) closeZoom();
-    else closeView();
   };
 
   const dialog = overlayEl ? createPortal(
     <dialog
       ref={dialogRef}
       className="showcase-dialog"
-      aria-label={view === 'cases' ? '对话测试案例' : '功能介绍'}
-      onCancel={onDialogCancel}
+      aria-label={SHOWCASE_VIEWS.find(v => v.id === view)?.label || '功能介绍'}
+      onPointerDownCapture={onDialogPointerDownCapture}
+      onClickCapture={onDialogClickCapture}
+      onKeyDownCapture={() => { outsidePopoverDismissRef.current = false; }}
+      onCancel={e => { e.preventDefault(); if (!findOpenPopover(dialogRef.current)) closeView(); }}
       onClick={e => { if (e.target === dialogRef.current) closeView(); }}
     >
       {view ? (
-        <div ref={surfaceRef} className="showcase-surface">
-          <div ref={contentRef} className="showcase-surface-content">
-            <ShowcaseTopbar view={view} onSwitch={switchView} onClose={closeView} onTabKeyDown={onTabKeyDown} />
-            <div className="showcase-body">
-              {view === 'features' ? (
-                <FeatureGrid onJumpCase={id => { setActiveCaseId(id); switchView('cases'); }} />
-              ) : (
-                <CaseShowcase activeCaseId={activeCaseId} onSelectCase={setActiveCaseId} images={images} onZoom={openZoom} />
-              )}
-            </div>
-          </div>
-          <ShowcaseLightbox zoomed={zoomed} onClose={closeZoom} />
-        </div>
+        <ShowcaseDialogSurface
+          view={view}
+          activeCaseId={activeCaseId}
+          images={images}
+          bodyRef={bodyRef}
+          closeLabel={closeLabel}
+          onSwitch={switchView}
+          onClose={closeView}
+          onTabKeyDown={event => handleShowcaseTabKeyDown(event, view, switchView)}
+          onJumpCase={id => { setActiveCaseId(id); switchView('cases'); }}
+          onSelectCase={setActiveCaseId}
+        />
       ) : null}
     </dialog>,
     overlayEl,
   ) : null;
 
-  return <><ShowcaseHeaderTriggers headerEl={headerEl} onOpen={openView} />{dialog}</>;
+  return <>{!isControlled ? <ShowcaseHeaderTriggers headerEl={headerEl} onOpen={openView} /> : null}{dialog}</>;
 }

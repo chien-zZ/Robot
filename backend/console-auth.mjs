@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { hashPassword, passwordRule, validNewPassword, verifyPassword } from './account-password.mjs';
+import { validateDisplayName } from './account-profile.mjs';
 import { normalizeAccountEmail } from './console-accounts.mjs';
 import { problem } from './http-errors.mjs';
 import { registrationProof } from './registration-proof.mjs';
@@ -8,6 +9,7 @@ const minute = 60000;
 const sessionSeconds = 28800;
 const unusedHash = `scrypt$v1$${'0'.repeat(32)}$${'0'.repeat(64)}`;
 const token = req => req.headers.cookie?.match(/(?:^|;\s*)robot_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+const credentialVersion = Symbol('credentialVersion');
 const identity = ({ id, email, role }) => ({ id, email, role });
 
 function cookie(req, res, value, seconds) {
@@ -24,7 +26,7 @@ function sessionStore(accounts, now) {
       sessions.delete(token(req));
       if (sessions.size >= 10000) throw problem(503, '登录会话已满，请稍后重试');
       const key = randomBytes(32).toString('hex');
-      sessions.set(key, { id: account.id, expires: time + sessionSeconds * 1000 });
+      sessions.set(key, { id: account.id, version: account.credential_version ?? 0, expires: time + sessionSeconds * 1000 });
       cookie(req, res, key, sessionSeconds);
       return identity(account);
     },
@@ -33,8 +35,12 @@ function sessionStore(accounts, now) {
       const entry = sessions.get(key);
       const account = entry?.expires > now() && await accounts.account(entry.id);
       if (!account || sessions.get(key) !== entry || entry.expires <= now()) throw problem(401, '请登录账号');
+      if (entry.version !== (account.credential_version ?? 0)) {
+        sessions.delete(key);
+        throw problem(401, '请登录账号');
+      }
       if (admin && account.role !== 'admin') throw problem(403, '需要管理员权限');
-      return identity(account);
+      return Object.defineProperty(identity(account), credentialVersion, { value: entry.version });
     },
     logout(req, res) {
       sessions.delete(token(req));
@@ -70,6 +76,7 @@ export function accountAuth(accounts, sendCode, { now = Date.now } = {}) {
   const sendLimit = rateLimit(now, 10 * minute, [60, 12, 5]);
   const verifyLimit = rateLimit(now, 10 * minute, [200, 30, 15]);
   const loginLimit = rateLimit(now, minute, [40, 10, 5]);
+  const changeLimit = rateLimit(now, minute, [40, 10, 5]);
   let passwordWork = 0;
 
   async function passwordJob(run) {
@@ -82,6 +89,27 @@ export function accountAuth(accounts, sendCode, { now = Date.now } = {}) {
   return {
     require: session.require,
     logout: session.logout,
+    profile: accounts.profile,
+    setDisplayName: accounts.setDisplayName,
+    avatar: accounts.avatar,
+    setAvatar: accounts.setAvatar,
+    async changePassword(req, res, account, data) {
+      changeLimit(req, account.id);
+      if (!validNewPassword(data.newPassword)) throw problem(422, passwordRule, { field: 'newPassword' });
+      await passwordJob(async () => {
+        const record = await accounts.password(account.id);
+        if (!record) throw problem(401, '请登录账号');
+        if (record.credential_version !== account[credentialVersion]) throw problem(409, '密码已更改，请重新登录。');
+        if (!await verifyPassword(data.currentPassword, record.password_hash)) {
+          throw problem(422, '当前密码错误。', { field: 'currentPassword' });
+        }
+        const hash = await hashPassword(data.newPassword);
+        if (!await accounts.updatePassword(account.id, record.credential_version, hash)) {
+          throw problem(409, '密码已更改，请重新登录。');
+        }
+      });
+      session.logout(req, res);
+    },
     async login(req, res, data) {
       const email = normalizeAccountEmail(data.email);
       loginLimit(req, email);
@@ -138,9 +166,10 @@ export function accountAuth(accounts, sendCode, { now = Date.now } = {}) {
         throw problem(422, '验证码无效或已过期');
       }
       if (!validNewPassword(data.password)) throw problem(422, passwordRule);
+      const displayName = validateDisplayName(data.displayName);
       return passwordJob(async () => {
         challenge.remaining = 0;
-        const account = await accounts.register(email, await hashPassword(data.password));
+        const account = await accounts.register(email, await hashPassword(data.password), displayName);
         if (!account) throw problem(409, '此邮箱已注册');
         return identity(account);
       });

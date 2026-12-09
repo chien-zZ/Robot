@@ -23,7 +23,15 @@ case "$(basename "$0")" in
       [[ "$*" == "install -y $expected" ]]
       rm missing.ensurepip
     fi ;;
-  sleep|node|npm) exit 0 ;;
+  sleep|node) exit 0 ;;
+  npm)
+    if [[ "$*" == *'run db:upgrade'* ]]; then
+      [[ ! -e volume.missing && ! -e database.down && ! -e cutover.fail ]] || exit 24
+      touch database.started
+      if [[ "$*" == *'--deploy' ]]; then "$REAL_PYTHON" scripts/setup_console.py; fi
+      [[ ! -e migration.fail ]] || exit 23
+      touch migration.applied
+    fi ;;
   install) cp .qq-console/qq-console.service installed.service ;;
   systemctl)
     case "$1" in
@@ -35,13 +43,9 @@ case "$(basename "$0")" in
   docker)
     case "$*" in
       'image inspect '*--format*) sed -n 's/^expected=//p' scripts/prepare_console.sh ;;
-      *'config --format json') echo '{"volumes":{"database":{"name":"fixture-db"}}}' ;;
-      'volume inspect fixture-db') test ! -e volume.missing ;;
       *'--status running --services') cat running.services ;;
       *'config --services')
         "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
-      *'up -d --pull never --no-build --no-recreate') touch qq.started ;;
-      *'psql -XwAt'*) test ! -e database.down ;;
       *'up -d --no-deps '*) test -e migration.applied; touch qq.started ;;
     esac ;;
   curl)
@@ -56,16 +60,7 @@ case "$(basename "$0")" in
     else
       exec "$REAL_PYTHON" "$@"
     fi ;;
-  python)
-    if [[ "$*" == *'--deploy-database' ]]; then
-      [[ ! -e cutover.fail ]] || exit 24
-      "$REAL_PYTHON" scripts/setup_console.py
-      touch database.cutover
-    elif [[ "$*" == *'upgrade head' ]]; then
-      test -e database.cutover
-      [[ ! -e migration.fail ]] || exit 23
-      touch migration.applied
-    fi ;;
+  python) exit 0 ;;
 esac
 SH
 chmod +x bin/driver
@@ -100,7 +95,7 @@ rm -f service.active qq.started
 bash start.sh
 bash start.sh
 test -e service.active
-deploy_only='npm|node|apt-get|python |install |python3 (-m venv|scripts/.*--deploy-database)|systemctl (stop|restart|enable|daemon-reload)|docker (run|image|load|pull)'
+deploy_only='npm --prefix .* (ci|run build)|node|apt-get|python |install |python3 -m venv|systemctl (stop|restart|enable|daemon-reload)|docker (image|load|pull)'
 if grep -Eq "^($deploy_only)" commands.log; then
   echo 'Daily startup invoked a deployment command' >&2
   exit 1
@@ -122,7 +117,18 @@ touch database.down
 if bash start.sh; then exit 1; fi
 test ! -e service.active
 rm database.down
-rm migration.applied qq.started database.cutover
+rm -f migration.applied qq.started database.started
+: > commands.log
+touch migration.fail
+if bash start.sh; then echo 'Expected daily migration failure' >&2; exit 1; fi
+test -e database.started
+if grep -Eq 'systemctl start|up -d --no-deps' commands.log; then exit 1; fi
+test ! -e service.active && test ! -e qq.started
+rm migration.fail
+printf 'qq-01\n' >> running.services
+bash start.sh
+test -e service.active && test -e qq.started
+rm migration.applied qq.started
 touch cutover.fail
 if bash start.sh --deploy; then echo 'Expected cutover failure' >&2; exit 1; fi
 test ! -e migration.applied

@@ -18,14 +18,14 @@ lock_console() {
   fi
 }
 
-wait_for_database() {
-  local database_name attempt
-  database_name=$(python3 scripts/setup_console.py --database-name)
-  for attempt in {1..45}; do
-    if "${dc[@]}" exec -T database psql -XwAt -U postgres -d "$database_name" -c 'SELECT 1' >/dev/null 2>&1; then break; fi
-    if (( attempt == 45 )); then die '数据库尚未就绪，请执行 docker compose -f .qq-console/compose.json logs database'; fi
-    sleep 2
-  done
+start_other_services() {
+  local configured service
+  local -a services=()
+  configured=$("${dc[@]}" config --services)
+  while IFS= read -r service; do
+    if [[ "$service" != database ]]; then services+=("$service"); fi
+  done <<< "$configured"
+  if (( ${#services[@]} )); then "${dc[@]}" up -d --no-deps "$@" "${services[@]}"; fi
 }
 
 check_console() {

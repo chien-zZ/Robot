@@ -1,5 +1,6 @@
 """Run with the console venv against a disposable Docker PostgreSQL 16 project."""
 import json
+import shutil
 import socket
 import subprocess
 import sys
@@ -40,13 +41,8 @@ def scenario(state, project, port):
         setup.save(settings, config)
         setup.write_compose(config)
 
-    def rejected(message, action=cutover.deploy_database):
-        try:
-            action()
-        except SystemExit as error:
-            assert message in str(error), error
-        else:
-            raise AssertionError(f"Expected rejection: {message}")
+    def refuse(message):
+        rejected(message, cutover.deploy_database)
 
     def archives():
         return sorted((state / "backups").glob("*.dump"))
@@ -68,10 +64,11 @@ def scenario(state, project, port):
         old_config["volumes"]["database"] = {}
         setup.save(compose, old_config)
         container = cutover.verify_container(required=True)
-        rejected("其他 PostgreSQL 集群", lambda: cutover.reconcile_database(admin, canonical, "wrong", lambda: None, False))
+        rejected("其他 PostgreSQL 集群",
+                 lambda: cutover.reconcile_database(admin, canonical, "wrong", lambda _oid: None, False))
         print("PASS wrong-cluster rejection")
         with psycopg.connect(dbname=legacy, **options) as active:
-            rejected("仍有连接")
+            refuse("仍有连接")
             assert active.execute("SELECT payload FROM preserved").fetchone() == ("seeded",)
             assert not archives()
         print("PASS active clients remain connected and no backup or rename proceeds")
@@ -93,14 +90,132 @@ def scenario(state, project, port):
         assert len(archives()) == 1 and settings.read_bytes() == private
         print("PASS manually renamed and repeated deployment without a second backup")
         admin.execute(f"CREATE DATABASE {legacy}")
-        rejected("名称状态不符合预期")
+        refuse("名称状态不符合预期")
         assert admin.execute("SELECT datname FROM pg_database WHERE oid = %s", (oid,)).fetchone() == (canonical,)
         admin.execute(f"DROP DATABASE {legacy}")
         admin.execute(f"ALTER DATABASE {canonical} RENAME TO parked_fixture")
-        rejected("名称状态不符合预期")
+        refuse("名称状态不符合预期")
         assert admin.execute("SELECT datname FROM pg_database WHERE oid = %s", (oid,)).fetchone() == ("parked_fixture",)
         print("PASS both database names and neither database name are rejected")
-    missing_volume(cutover, project, rejected)
+        admin.execute(f"ALTER DATABASE parked_fixture RENAME TO {legacy}")
+        upgrade_scenario(state, canonical, options, oid)
+    missing_volume(cutover, project, refuse)
+
+
+def rejected(message, action):
+    try:
+        action()
+    except SystemExit as error:
+        assert message in str(error), error
+    else:
+        raise AssertionError(f"Expected rejection: {message}")
+
+
+def upgrade_scenario(state, canonical, options, oid):
+    from alembic.config import Config
+    from setup_console_upgrade import startup_lock, upgrade_console
+    import setup_console_database as database
+
+    scripts = ROOT / "backend/console-db"
+    config = Config(str(scripts / "alembic.ini"))
+    versions = state / "test-versions"
+    versions.mkdir()
+    config.set_main_option("path_separator", "os")
+    config.set_main_option("version_locations", str(versions))
+    unowned = state / "backups" / "manual.dump"
+    unowned.write_bytes(b"operator backup")
+    legacy_archives = [path for path in unowned.parent.glob("qq_console-*.dump")]
+
+    def upgrade():
+        upgrade_console(config=config)
+
+    def stage(revision):
+        shutil.copyfile(scripts / "versions" / f"{revision}.py", versions / f"{revision}.py")
+
+    def archives():
+        return {f.stem: (f.stat().st_mtime_ns, f.read_bytes()) for f in managed.glob("*.dump") if f.is_file()}
+
+    def revision():
+        with psycopg.connect(dbname=canonical, **options) as target:
+            row = target.execute("SELECT version_num FROM alembic_version").fetchone()
+            assert target.execute("SELECT oid FROM pg_database WHERE datname = current_database()").fetchone() == (oid,)
+            present = target.execute("SELECT to_regclass('upgrade_fixture') IS NOT NULL").fetchone()[0]
+            assert present == (row[0] == "fixture_next")
+            return row[0]
+
+    first, second, third = "0001_console", "0002_console_accounts", "0003_console_smtp"
+    stage(first)
+    for lock in ("start.lock", "database.upgrade.lock"):
+        with startup_lock(state, lock):
+            rejected("另一个启动", upgrade)
+    upgrade()
+    managed, = unowned.parent.glob("managed-*")
+    old = archives()
+    assert revision() == first and set(old) == {"base", first}
+    upgrade()
+    assert archives() == old
+    (managed / f"{first}.dump").unlink()
+    upgrade()
+    seeded = archives()
+    assert set(seeded) == {"base", first}
+    upgrade()
+    assert archives() == seeded
+    print("PASS shared workflow renames legacy database, migrates base and seeds a missing archive exactly once")
+
+    stage(second)
+    with psycopg.connect(dbname=canonical, **options) as writer:
+        writer.execute("INSERT INTO preserved VALUES ('changed before upgrade')")
+        rejected("仍有其他连接", upgrade)
+        assert archives() == seeded and revision() == first
+    upgrade()
+    assert revision() == second and set(archives()) == {"base", first, second}
+    with (managed / f"{first}.dump").open("rb") as archive:
+        sql = database.docker("exec", "-i", database.verify_container(required=True), "pg_restore", "--file=-",
+                              stdin=archive, stdout=subprocess.PIPE).stdout
+    assert b"changed before upgrade" in sql
+    print("PASS active writers block pending migration and a fresh source backup captures changed data")
+
+    stage(third)
+    upgrade()
+    before = archives()
+    assert revision() == third and set(before) == {first, second, third}
+    upgrade()
+    assert archives() == before
+    print("PASS real checkout migrations reach head and prune base after three newer revisions are protected")
+    fourth = "0004_account_workspace"
+    stage(fourth)
+    upgrade()
+    before = archives()
+    assert revision() == fourth and set(before) == {second, third, fourth}
+    test_failures(upgrade, rejected, revision, archives, versions, managed, before, fourth, third)
+    assert unowned.read_bytes() == b"operator backup" and all(path.is_file() for path in legacy_archives)
+    print("PASS operator and legacy archives remain outside managed retention")
+
+
+def test_failures(upgrade, rejected, revision, archives, versions, managed, before, source, parent):
+    fixture = versions / "fixture_extension.py"
+    target = "fixture_next"
+    prefix = (f"from alembic import op\nfrom pathlib import Path\nrevision = {target!r}\n"
+              f"down_revision = {source!r}\n\ndef upgrade():\n"
+              "    op.execute('CREATE TABLE upgrade_fixture (id integer)')\n")
+    fixture.write_text(prefix + "    op.execute('SELECT 1/0')\n", encoding="utf-8")
+    rejected("数据库迁移或备份失败", upgrade)
+    assert revision() == source and set(archives()) == set(before)
+    print("PASS migration failure rolls back DDL and leaves every protected revision allocated")
+    blocked_path = managed / f"{target}.dump"
+    fixture.write_text(prefix + f"    Path({str(blocked_path)!r}).mkdir()\n", encoding="utf-8")
+    rejected("备份路径类型不安全", upgrade)
+    assert revision() == target and set(archives()) == set(before)
+    blocked_path.rmdir()
+    upgrade()
+    after = archives()
+    assert set(after) == {parent, source, target}
+    unowned = managed / "0001_console.dump"
+    unowned.write_bytes(b"unmanaged file occupying a former slot")
+    after = archives()
+    upgrade()
+    assert archives() == after
+    print("PASS target backup failure skips pruning and retry protects the live target before pruning")
 
 
 def missing_volume(cutover, project, rejected):

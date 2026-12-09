@@ -52,6 +52,7 @@ test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin
         return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       }
       if (url === '/api/bots') return json([]);
+      if (url === '/api/me/profile') return json({ displayName: 'admin@example.test', avatarUrl: null });
       if (url === '/api/logout') {
         logoutCalls++;
         return json({ ok: true });
@@ -79,9 +80,13 @@ test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin
   await tick();
   assert.equal(window.location.pathname, '/admin');
   assert.equal(document.querySelector('#shell').hidden, false);
-  assert.equal(document.querySelector('#account-email').textContent, 'admin@example.test');
+  assert.equal(document.querySelector('.chat-account-name').textContent, 'admin@example.test');
 
-  document.querySelector('#logout').click();
+  document.querySelector('.chat-account-trigger').click();
+  await tick();
+  const logoutItem = [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录'));
+  assert.ok(logoutItem, 'admin header account menu should include 退出登录');
+  logoutItem.click();
   await tick();
   assert.equal(logoutCalls, 1);
   assert.equal(window.location.pathname, '/');
@@ -117,6 +122,8 @@ test('注册发送验证码、自动登录跳转对话，以及自动登录失�
   assert.equal(widget.getAttribute('language'), 'zh-cn');
   assert.match(widget.textContent, /我不是机器人/);
   assert.equal(window.$altcha.algorithms.has('PBKDF2/SHA-256'), true);
+  assert.equal(window.$altcha.defaults.get('hideLogo'), true);
+  assert.equal(window.$altcha.defaults.get('hideFooter'), true);
   let resetCalls = 0;
   const origReset = widget.reset.bind(widget);
   Object.defineProperty(widget, 'reset', { value: (...args) => { resetCalls++; return origReset(...args); }, configurable: true });
@@ -137,6 +144,7 @@ test('注册发送验证码、自动登录跳转对话，以及自动登录失�
   assert.equal(document.querySelector('#send-code').disabled, true);
   assert.equal(document.querySelector('#auth-email').value, 'new@example.test');
 
+  document.querySelector('#auth-display-name').value = '  林晓  ';
   document.querySelector('#auth-code').value = '123456';
   document.querySelector('#auth-password').value = 'short';
   document.querySelector('#auth-password-confirm').value = 'short';
@@ -159,7 +167,7 @@ test('注册发送验证码、自动登录跳转对话，以及自动登录失�
   assert.deepEqual(navigated, ['http://127.0.0.1:9090/']);
   const regReq = requests.find(([u]) => u === '/api/register');
   assert.ok(regReq);
-  assert.deepEqual(regReq[1], { email: 'new@example.test', code: '123456', password: 'Valid-Pass-2026!' });
+  assert.deepEqual(regReq[1], { email: 'new@example.test', displayName: '林晓', code: '123456', password: 'Valid-Pass-2026!' });
 });
 
 test('/admin 对普通账号拒绝访问且不请求管理接口，对服务端故障提供重试', async t => {
@@ -224,6 +232,8 @@ test('对话端：未登录展示登录注册并停止轮询，已登录管理�
         chatPolls++;
         return json({ reminders: [] });
       }
+      if (url === '/api/chat/threads') return json({ threads: [] });
+      if (url === '/api/me/profile') return json({ displayName: null, avatarUrl: null });
       return json({}, 404);
     },
   });
@@ -238,9 +248,13 @@ test('对话端：未登录展示登录注册并停止轮询，已登录管理�
   await tick();
   assert.equal(document.querySelector('#login').hidden, true);
   assert.equal(document.querySelector('main.chat').hidden, false);
-  assert.equal(document.querySelector('.chat-account-email').textContent, 'member@example.test');
+  assert.equal(document.querySelector('.chat-account-name').textContent, 'member@example.test');
 
-  document.querySelector('.chat-logout-btn').click();
+  document.querySelector('.chat-account-trigger').click();
+  await tick();
+  const logoutItem = [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录'));
+  assert.ok(logoutItem, 'account menu should include 退出登录');
+  logoutItem.click();
   await tick();
   assert.equal(logoutCalls, 1);
   assert.equal(document.querySelector('#login').hidden, false);
@@ -253,6 +267,8 @@ test('对话端：未登录展示登录注册并停止轮询，已登录管理�
     fetchImpl: async url => {
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ adminUrl: 'http://127.0.0.1:8080/admin' });
+      if (url === '/api/chat/threads') return json({ threads: [] });
+      if (url === '/api/me/profile') return json({ displayName: null, avatarUrl: null });
       return json({}, 404);
     },
   });
@@ -406,6 +422,7 @@ test('管理端与对话端注册页展示通俗中文提示、双密码确认�
     assert.equal(confirmInput.placeholder, '请再次输入密码', entry.name);
 
     document.querySelector('#auth-email').value = 'policy@example.test';
+    document.querySelector('#auth-display-name').value = '政策测试员';
     document.querySelector('#auth-code').value = '246810';
 
     // Empty password and empty confirmation feedback
@@ -458,11 +475,11 @@ test('管理端与对话端注册页展示通俗中文提示、双密码确认�
     assert.equal(confirmInput.getAttribute('aria-invalid'), 'false');
     assert.equal(registered.length, 0, entry.name);
 
-    // Exact match submits strictly { email, code, password }
+    // Exact match submits strictly { email, displayName, code, password }
     document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
     await tick();
-    assert.deepEqual(registered, [{ email: 'policy@example.test', code: '246810', password: entry.validPass }]);
-    assert.deepEqual(Object.keys(registered[0]).sort(), ['code', 'email', 'password']);
+    assert.deepEqual(registered, [{ email: 'policy@example.test', displayName: '政策测试员', code: '246810', password: entry.validPass }]);
+    assert.deepEqual(Object.keys(registered[0]).sort(), ['code', 'displayName', 'email', 'password']);
   }
 });
 

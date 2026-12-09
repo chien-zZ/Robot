@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { problem } from './http-errors.mjs';
 import { webChat } from './web-chat.mjs';
+import { accountAvatar, accountProfile } from './account-profile.mjs';
 import { host } from './console-listener.mjs';
 import { withAccessLog } from './http-access-log.mjs';
 import { traceDetail, traceEventBody, traceList } from './trace-query.mjs';
@@ -168,6 +169,9 @@ function accountRoutes(auth) {
     route('/api/register/code', 'POST', ({ req, data }) => auth.requestCode(req, data), { access: 'public' }),
     route('/api/register', 'POST', ({ req, data }) => auth.register(req, data), { access: 'public' }),
     route('/api/me', 'GET', ({ account }) => account, { access: 'account' }),
+    route('/api/me/profile', undefined, request => accountProfile(auth, request), { access: 'account' }),
+    route('/api/me/avatar', undefined, request => accountAvatar(auth, request), { access: 'account', rawBody: true }),
+    route('/api/me/password', 'POST', ({ req, res, account, data }) => auth.changePassword(req, res, account, data), { access: 'account' }),
   ];
 }
 
@@ -193,8 +197,15 @@ function chatRoutes(store, channel) {
       if (req.method !== 'POST' && !(req.method === 'GET' && channel)) throw problem(405, '请从网页提交问题');
       return chat(req, res, account.id, data);
     }), { access: 'account' }),
-    route('/api/chat/history', 'GET', channel?.transcript && (({ account }) => ({ history: channel.transcript(account.id) })),
-      { access: 'account' }),
+    route('/api/chat/history', 'GET', channel?.transcript && (({ account, query }) => {
+      const thread = channel.threads?.resolve(account.id, query.get('threadId') ?? undefined);
+      return { history: channel.transcript(account.id, thread) };
+    }), { access: 'account' }),
+    route('/api/chat/threads', undefined, channel?.threads && (({ req, account }) => {
+      if (req.method === 'GET') return { threads: channel.threads.list(account.id) };
+      if (req.method === 'POST') return { thread: channel.threads.create(account.id) };
+      throw problem(405, '操作方式无效');
+    }), { access: 'account' }),
   ];
 }
 

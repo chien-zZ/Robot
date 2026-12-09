@@ -77,19 +77,11 @@ npm --prefix frontend ci --include=dev
 npm --prefix frontend run build
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/console-db/requirements.txt
-stage=切换管理台数据库
-.venv/bin/python scripts/setup_console.py --deploy-database
 stage=迁移管理台数据库
-.venv/bin/python -m alembic -c backend/console-db/alembic.ini upgrade head
-.venv/bin/python -m alembic -c backend/console-db/alembic.ini current
+npm --prefix backend run db:upgrade -- --deploy
 
 stage=启动QQ实例
-configured=$("${dc[@]}" config --services)
-qq_services=()
-while IFS= read -r service; do
-  if [[ "$service" != database ]]; then qq_services+=("$service"); fi
-done <<< "$configured"
-if (( ${#qq_services[@]} )); then "${dc[@]}" up -d --no-deps "${qq_services[@]}"; fi
+start_other_services
 stage=安装并启动管理服务
 python3 - "$(command -v node)" "$(id -un)" "$(command -v docker)" "$(command -v python3)" <<'PY'
 from pathlib import Path

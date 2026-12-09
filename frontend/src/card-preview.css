@@ -1,0 +1,50 @@
+.card-preview-page {
+  min-height: 100dvh;
+  background: radial-gradient(ellipse 80% 50% at 50% 0%, var(--surface-tint) 0%, var(--bg-base) 100%);
+  color: var(--text-primary);
+}
+
+.preview-shell {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-height: 100dvh;
+}
+
+.preview-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 26rem);
+  justify-content: center;
+  align-items: center;
+  gap: clamp(1.75rem, 4vw, 3.25rem);
+  width: min(100%, 62rem);
+  margin-inline: auto;
+  padding: var(--space-md) var(--workspace-gutter) clamp(var(--space-xl), 8dvh, 4.5rem);
+}
+
+.preview-stage-col {
+  display: grid;
+  place-items: center;
+}
+
+.preview-login-col {
+  width: min(100%, 26rem);
+}
+
+.preview-login-col .login-card {
+  width: 100%;
+}
+
+.preview-login-col .auth-body {
+  pointer-events: none;
+  user-select: none;
+}
+
+@media (max-width: 54rem) {
+  .preview-main {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: start;
+    gap: var(--space-lg);
+    padding-block-start: var(--space-sm);
+  }
+}

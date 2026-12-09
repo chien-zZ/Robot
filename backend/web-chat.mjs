@@ -2,6 +2,8 @@ import { record, traced, traceScope } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
 import { safetyNotice } from './web-stream.mjs';
 import { problem } from './http-errors.mjs';
+import { conversationId } from './conversation.mjs';
+import { isUuid, webConversation } from './web-threads.mjs';
 
 function streamTurn(res, signal, messageId, streaming, previous) {
   const emit = (type, data) => {
@@ -37,7 +39,7 @@ async function serveAnswer(res, signal, turn, emit, prepare) {
     emit('done', result);
   } catch (error) {
     if (signal.aborted) return;
-    const failure = [422, 503].includes(error.status) ? error : problem(502, '模型暂时无法回答，请重试。');
+    const failure = [409, 422, 503].includes(error.status) ? error : problem(502, '模型暂时无法回答，请重试。');
     if (!res.headersSent) throw failure;
     emit('error', { message: failure.message });
   }
@@ -50,13 +52,16 @@ export function webChat(store, channel) {
   let active = 0;
   let total = 0;
   let minute;
-  return async (req, res, id, { question, mode, revises } = {}) => {
+  return async (req, res, id, { question, mode, revises, threadId, requestId } = {}) => {
     if (req.method === 'GET') {
       return { reminders: channel.reminders(id) };
     }
     if (typeof question !== 'string' || !question.trim() || question.length > 500 || (mode !== undefined && !['knowledge', 'model'].includes(mode))) {
       throw problem(422, '请输入 1–500 字的消息，并使用支持的问答模式。');
     }
+    if (requestId !== undefined && !isUuid(requestId)) throw problem(422, '请求编号无效。');
+    const thread = channel?.threads?.resolve(id, threadId);
+    const window = JSON.stringify(conversationId(webConversation(id, thread)));
     const now = Date.now();
     if (minute !== Math.floor(now / 60000)) {
       minute = Math.floor(now / 60000);
@@ -69,18 +74,18 @@ export function webChat(store, channel) {
     const address = req.socket.remoteAddress;
     const count = attempts.get(address) ?? 0;
     if (total >= 30 || count >= 10 || active >= 4) throw problem(429, '请求较多，请稍后重试。');
-    let session = sessions.get(id);
+    let session = sessions.get(window);
     if (session?.pending) throw problem(409, '上一条消息正在生成，请等待回答。');
     if (!session || session.expires <= now) {
       if (sessions.size >= 300) throw problem(429, '网页会话已满，请稍后重试。');
       session = { history: [], expires: now + 1800000 };
-      sessions.set(id, session);
+      sessions.set(window, session);
     }
     const streaming = req.headers.accept === 'application/x-ndjson';
-    if (revises !== undefined && (!streaming || !session.latest || revises !== session.latest.id)) throw problem(409, '只能修改此账号最近的问题。');
+    if (revises !== undefined && (!streaming || !session.latest || revises !== session.latest.id)) throw problem(409, '只能修改此会话最近的问题。');
     const controller = new AbortController();
     const { signal } = controller;
-    const messageId = randomUUID();
+    const messageId = requestId?.toLowerCase() ?? randomUUID();
     const previous = revises && session.latest;
     const { emit, turn } = streamTurn(res, signal, messageId, streaming, previous);
     const release = () => {
@@ -96,7 +101,7 @@ export function webChat(store, channel) {
     attempts.set(address, count + 1);
     total++;
     active++;
-    return traced('web', 'web', traceScope(id), () => serve().finally(() => {
+    return traced('web', 'web', traceScope(window), () => serve().finally(() => {
       res.off('close', close);
       release();
     }));
@@ -106,22 +111,23 @@ export function webChat(store, channel) {
         const settings = await store.model();
         signal.throwIfAborted();
         if (settings.mode === 'fixed') throw problem(503, '网页问答需要管理员先启用大模型。');
+        if (channel?.reserve && !channel.reserve(id, thread, messageId)) throw problem(409, '此消息已提交。');
         session.latest = turn ? turn.memory : undefined;
         return () => answer({ ...settings, mode: mode ?? settings.mode }, question.trim());
       });
     }
 
     async function answer(settings, content) {
-      if (channel) return { answer: await channel.answer(id, messageId, content, settings, turn) };
-      if (previous) session.history = session.history.filter(entry => entry.id !== previous.id);
+      if (channel) return { answer: await channel.answer(id, messageId, content, settings, turn, thread) };
+      const retained = session.history.filter(entry => entry.id !== previous?.id);
       const { mode } = settings;
-      const history = session.history.filter(turn => turn.mode === mode).flatMap(turn => turn.messages);
+      const history = retained.filter(turn => turn.mode === mode).flatMap(turn => turn.messages);
       const answer = await store.answer({ ...settings, mode }, content, history, undefined, {
         includeKnowledge: true, outputFormat: 'markdown', turn, signal,
       });
       signal.throwIfAborted();
-      session.history.push({ id: messageId, mode, messages: [{ role: 'user', content }, { role: 'assistant', content: answer }] });
-      session.history = session.history.slice(-6);
+      retained.push({ id: messageId, mode, messages: [{ role: 'user', content }, { role: 'assistant', content: answer }] });
+      session.history = retained.slice(-6);
       return { answer };
     }
   };

@@ -10,25 +10,39 @@ const { outputFiles: [bundle] } = buildSync({
   entryPoints: [fileURLToPath(new URL('../src/chat.js', import.meta.url))], bundle: true, format: 'esm', write: false,
 });
 
-const tick = () => new Promise(resolve => setTimeout(resolve, 15));
+const tick = () => new Promise(resolve => setTimeout(resolve, 20));
 function createChatDom() {
-  const dom = new JSDOM(readFileSync(new URL('../chat.html', import.meta.url), 'utf8'), { runScripts: 'outside-only' });
+  const dom = new JSDOM(readFileSync(new URL('../chat.html', import.meta.url), 'utf8'), {
+    url: 'http://127.0.0.1:9090/',
+    runScripts: 'outside-only',
+  });
   dom.window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   dom.window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
   dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   return dom;
 }
-function authFetch(handler) {
+function authFetch(handler, { threads = [{ id: 'legacy', title: null, updatedAt: null }] } = {}) {
   return async (url, init) => {
     if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ id: 'u1', email: 'member@example.test', role: 'user' }) };
+    if (url === '/api/me/profile') return { ok: true, status: 200, json: async () => ({ displayName: null, avatarUrl: null }) };
     if (url === '/api/auth/config') return { ok: false, status: 404, json: async () => ({}) };
-    if (url === '/api/chat/history') return { ok: true, status: 200, json: async () => ({ history: [] }) };
+    if (url === '/api/chat/threads' && (!init || !init.method || init.method === 'GET')) {
+      return { ok: true, status: 200, json: async () => ({ threads }) };
+    }
+    if (url.startsWith('/api/chat/history')) return { ok: true, status: 200, json: async () => ({ history: [] }) };
     return handler(url, init);
   };
 }
 function setInput(window, el, value) {
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(el, value);
   el.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+async function clickLogout(document) {
+  document.querySelector('.chat-account-trigger').click();
+  await tick();
+  const item = [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录'));
+  assert.ok(item, 'account dropdown should include 退出登录');
+  item.click();
 }
 
 test('网页对话显示等待和来源，出错保留原问题并可重试', async () => {
@@ -37,7 +51,7 @@ test('网页对话显示等待和来源，出错保留原问题并可重试', as
   try {
     let respond;
     window.fetch = authFetch((_url, { body }) => {
-      assert.deepEqual(JSON.parse(body), { question: '审批期限' });
+      assert.deepEqual(JSON.parse(body), { question: '审批期限', threadId: 'legacy' });
       return new Promise(resolve => { respond = resolve; });
     });
     window.eval('"use strict";\n' + bundle.text);
@@ -47,6 +61,7 @@ test('网页对话显示等待和来源，出错保留原问题并可重试', as
     const send = () => form.dispatchEvent(new window.Event('submit', { cancelable: true }));
     setInput(window, question, '审批期限');
     send();
+    await tick();
     assert.match(window.document.querySelector('article [role=status]').textContent, /正在等待/);
     respond({ ok: false, json: async () => ({ message: '知识库暂时不可用，请稍后重试。' }) });
     await setImmediate();
@@ -55,6 +70,7 @@ test('网页对话显示等待和来源，出错保留原问题并可重试', as
     assert.match(window.document.querySelector('article [role=status]').textContent, /暂时不可用/);
     setInput(window, question, '审批期限');
     send();
+    await tick();
     respond({ ok: true, json: async () => ({ answer: '审批需七个工作日。[1]\n[1] 手册.md' }) });
     await setImmediate();
     assert.equal(question.value, '');
@@ -77,7 +93,7 @@ test('网页只渲染助手 Markdown，保留来源和代码，并限制链接�
     const { document } = window;
     setInput(window, document.querySelector('#question'), '**原样** <b>显示</b>');
     document.querySelector('form').dispatchEvent(new window.Event('submit', { cancelable: true }));
-    await setImmediate();
+    await tick();
 
     assert.equal(document.querySelector('article > p').textContent, '**原样** <b>显示</b>');
     const reply = document.querySelector('.chat-answer');
@@ -171,9 +187,11 @@ test('流中断与修订：消息动作和提醒不依赖最后一个节点', as
     click('编辑问题'); assert.equal(q.value, '原问题'); setInput(window, q, '新问题');
     composerIcons(['取消编辑', '重新生成']);
     const late = stream;
-    submit(); late.enqueue(new TextEncoder().encode('{"type":"delta","text":"迟到"}\n'));
+    submit();
+    await tick();
+    late.enqueue(new TextEncoder().encode('{"type":"delta","text":"迟到"}\n'));
     await push({ type: 'delta', text: '部分' }); stream.close(); await setImmediate();
-    assert.deepEqual(requests[1], { question: '新问题', revises: 'one' });
+    assert.deepEqual(requests[1], { question: '新问题', threadId: 'legacy', revises: 'one' });
     assert.doesNotMatch(document.querySelector('#messages').textContent, /迟到|原问题/);
     assert.match(document.querySelector('#messages').textContent, /部分.*连接中断/s);
   } finally { window.close(); }
@@ -206,7 +224,7 @@ test('流式 error 事件不白屏，原位提示错误且可继续提问', asyn
   } finally { window.close(); }
 });
 
-test('仅在 /api/me 成功后加载历史对话，展示加载态并按顺序恢复 Markdown 与复制动作', async () => {
+test('仅在 /api/me 成功后加载对话列表与历史，展示加载态并按顺序恢复 Markdown 与复制动作', async () => {
   const dom = createChatDom();
   const { window } = dom, { document } = window;
   const calls = [], copied = [];
@@ -216,17 +234,19 @@ test('仅在 /api/me 成功后加载历史对话，展示加载态并按顺序�
   window.fetch = async url => {
     calls.push(url);
     if (url === '/api/me') return new Promise(r => { resolveMe = r; });
+    if (url === '/api/me/profile') return { ok: true, status: 200, json: async () => ({ displayName: null, avatarUrl: null }) };
     if (url === '/api/auth/config') return { ok: false, status: 404, json: async () => ({}) };
-    if (url === '/api/chat/history') return new Promise(r => { resolveHistory = r; });
+    if (url === '/api/chat/threads') return { ok: true, status: 200, json: async () => ({ threads: [{ id: 'legacy', title: null, updatedAt: null }] }) };
+    if (url.startsWith('/api/chat/history')) return new Promise(r => { resolveHistory = r; });
     return { ok: false, status: 404, json: async () => ({}) };
   };
   try {
     window.eval('"use strict";\n' + bundle.text);
     await tick();
-    assert.deepEqual(calls.filter(u => u === '/api/chat/history'), [], 'must not fetch history before /api/me succeeds');
+    assert.deepEqual(calls.filter(u => u.startsWith('/api/chat/')), [], 'must not fetch chat data before /api/me succeeds');
     resolveMe({ ok: true, status: 200, json: async () => ({ id: 'u1', email: 'member@example.test', role: 'user' }) });
     await tick();
-    assert.deepEqual(calls.filter(u => u.startsWith('/api/chat/history')), ['/api/chat/history']);
+    assert.deepEqual(calls.filter(u => u.startsWith('/api/chat/history')), ['/api/chat/history?threadId=legacy']);
     assert.ok(document.querySelector('#history-state.is-loading'));
     assert.match(document.querySelector('#history-state').textContent, /正在加载历史对话/);
     assert.equal(document.querySelector('#empty'), null);
@@ -261,7 +281,7 @@ test('空历史展示欢迎引导，错误态支持重试并区分 403 无权与
   const domEmpty = createChatDom();
   try {
     domEmpty.window.setInterval = () => 0;
-    domEmpty.window.fetch = authFetch(async () => ({ ok: true, status: 200, json: async () => ({ answer: '收到' }) }));
+    domEmpty.window.fetch = authFetch(async () => ({ ok: true, status: 200, json: async () => ({ answer: '收到' }) }), { threads: [] });
     domEmpty.window.eval('"use strict";\n' + bundle.text);
     await tick();
     assert.ok(domEmpty.window.document.querySelector('#empty'));
@@ -274,8 +294,10 @@ test('空历史展示欢迎引导，错误态支持重试并区分 403 无权与
   window.setInterval = () => 0;
   window.fetch = async url => {
     if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ id: 'u1', email: 'member@example.test', role: 'user' }) };
+    if (url === '/api/me/profile') return { ok: true, status: 200, json: async () => ({ displayName: null, avatarUrl: null }) };
     if (url === '/api/auth/config') return { ok: false, status: 404, json: async () => ({}) };
-    if (url === '/api/chat/history') {
+    if (url === '/api/chat/threads') return { ok: true, status: 200, json: async () => ({ threads: [{ id: 'legacy', title: null, updatedAt: null }] }) };
+    if (url.startsWith('/api/chat/history')) {
       attempts += 1;
       if (attempts === 1) return { ok: false, status: 503, json: async () => ({ message: '历史记录暂时不可用' }) };
       return { ok: true, status: 200, json: async () => ({ history: [{ question: '重试后的问题', reply: '重试后的回答' }] }) };
@@ -299,8 +321,10 @@ test('空历史展示欢迎引导，错误态支持重试并区分 403 无权与
   domForbidden.window.setInterval = () => 0;
   domForbidden.window.fetch = async url => {
     if (url === '/api/me') return { ok: true, status: 200, json: async () => ({ id: 'u1', email: 'member@example.test', role: 'user' }) };
+    if (url === '/api/me/profile') return { ok: true, status: 200, json: async () => ({ displayName: null, avatarUrl: null }) };
     if (url === '/api/auth/config') return { ok: false, status: 404, json: async () => ({}) };
-    if (url === '/api/chat/history') return { ok: false, status: 403, json: async () => ({ message: '无权读取当前会话历史' }) };
+    if (url === '/api/chat/threads') return { ok: true, status: 200, json: async () => ({ threads: [{ id: 'legacy', title: null, updatedAt: null }] }) };
+    if (url.startsWith('/api/chat/history')) return { ok: false, status: 403, json: async () => ({ message: '无权读取当前会话历史' }) };
     return { ok: false, status: 404, json: async () => ({}) };
   };
   try {
@@ -322,6 +346,7 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
   window.setInterval = () => 0;
   window.fetch = async (url, init) => {
     if (url === '/api/me') return { ok: true, status: 200, json: async () => currentUser };
+    if (url === '/api/me/profile') return { ok: true, status: 200, json: async () => ({ displayName: null, avatarUrl: null }) };
     if (url === '/api/auth/config') return { ok: false, status: 404, json: async () => ({}) };
     if (url === '/api/logout') { currentUser = null; return { ok: true, status: 200, json: async () => ({ ok: true }) }; }
     if (url === '/api/login') {
@@ -329,7 +354,8 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
       currentUser = { id: email.startsWith('bob') ? 'u-b' : 'u-c', email, role: 'user' };
       return { ok: true, status: 200, json: async () => currentUser };
     }
-    if (url === '/api/chat/history') {
+    if (url === '/api/chat/threads') return { ok: true, status: 200, json: async () => ({ threads: [{ id: 'legacy', title: null, updatedAt: null }] }) };
+    if (url.startsWith('/api/chat/history')) {
       historyCalls += 1;
       if (historyCalls === 1) return new Promise(r => { resolveSlowAlice = r; });
       if (historyCalls === 2) return { ok: true, status: 200, json: async () => ({ history: [{ question: 'Bob 的问题', reply: 'Bob 的回答' }] }) };
@@ -343,20 +369,17 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
     await tick();
     assert.ok(document.querySelector('#history-state.is-loading'));
 
-    // Alice logs out while her history request is still in-flight
-    document.querySelector('.chat-logout-btn').click();
+    await clickLogout(document);
     await tick();
     assert.equal(document.querySelector('#login').hidden, false);
     assert.equal(document.querySelector('#messages').children.length, 0);
 
-    // Bob logs in on the same page
     document.querySelector('#auth-email').value = 'bob@example.test';
     document.querySelector('#auth-password').value = 'bob-password-15-chars';
     document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
     await tick();
     assert.match(document.querySelector('#messages').textContent, /Bob 的问题.*Bob 的回答/s);
 
-    // Alice's stale in-flight history resolves late — must be completely ignored
     resolveSlowAlice({
       ok: true, status: 200, json: async () => ({ history: [{ question: 'Alice 的机密', reply: 'Alice 的回复' }] }),
     });
@@ -364,8 +387,7 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
     assert.doesNotMatch(document.querySelector('#messages').textContent, /Alice/);
     assert.match(document.querySelector('#messages').textContent, /Bob 的问题/);
 
-    // Bob logs out and Charlie hits 401 on history -> returns to login cleanly without Bob's transcript
-    document.querySelector('.chat-logout-btn').click();
+    await clickLogout(document);
     await tick();
     assert.equal(document.querySelector('#messages').querySelectorAll('article').length, 0);
     document.querySelector('#auth-email').value = 'charlie@example.test';
@@ -376,7 +398,6 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
     assert.match(document.querySelector('#login-error').textContent, /已过期/);
     assert.equal(document.querySelector('#messages').querySelectorAll('article').length, 0);
 
-    // Charlie logs in again with empty history -> sees welcome, zero Bob/Alice leakage
     document.querySelector('#auth-email').value = 'charlie@example.test';
     document.querySelector('#auth-password').value = 'charlie-password-15';
     document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
@@ -386,7 +407,10 @@ test('退出登录、401 失效与切换账号不会串入上一会话历史（�
   } finally { window.close(); }
 });
 
-test('开发代理白名单包含 /api/chat/history', () => {
+test('开发代理白名单包含全部对话与账号接口并保留卡片预览路由', () => {
   const devSource = readFileSync(new URL('../dev.mjs', import.meta.url), 'utf8');
-  assert.match(devSource, /['"]\/api\/chat\/history['"]/);
+  for (const path of ['/api/chat/history', '/api/chat/threads', '/api/me/profile', '/api/me/avatar', '/api/me/password']) {
+    assert.match(devSource, new RegExp(`['"]${path.replace(/\//g, '\\/')}['"]`), `dev.mjs should allow ${path}`);
+  }
+  assert.match(devSource, /card-preview/);
 });

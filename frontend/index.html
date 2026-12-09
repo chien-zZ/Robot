@@ -9,17 +9,9 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
+<div id="site-header-root"></div>
 <section id="login" aria-labelledby="login-title" hidden></section>
 <div id="shell" hidden>
-  <header class="mobile-topbar">
-    <button class="quiet nav-toggle" id="nav-toggle" type="button" aria-label="打开导航菜单" aria-controls="masthead-drawer" aria-expanded="false">
-      <svg viewBox="0 0 20 20" aria-hidden="true" width="20" height="20"><path fill="currentColor" d="M3 5.25A.75.75 0 0 1 3.75 4.5h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 5.25Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75A.75.75 0 0 1 3 10Zm0 4.75a.75.75 0 0 1 .75-.75h12.5a.75.75 0 0 1 0 1.5H3.75a.75.75 0 0 1-.75-.75Z"/></svg>
-    </button>
-    <div class="brand">
-      <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
-      <span>回声</span>
-    </div>
-  </header>
   <div class="nav-backdrop" id="nav-backdrop" hidden></div>
   <aside class="masthead" id="masthead-drawer">
     <div class="masthead-inner">
@@ -42,10 +34,6 @@
         <a href="#smtp">发信设置</a>
         <a href="#traces">请求追踪</a>
       </nav>
-      <div class="masthead-footer">
-        <p id="account-email" class="masthead-account" hidden></p>
-        <button class="quiet logout-btn" id="logout" type="button">退出登录</button>
-      </div>
     </div>
   </aside>
   <main class="console">
@@ -60,6 +48,9 @@
     <div id="view"></div>
   </main>
 </div>
+<div id="showcase-root"></div>
+<div id="account-modal-root"></div>
+<div id="admin-chrome-bridge" hidden></div>
 <noscript>请启用 JavaScript 使用机器人管理台。</noscript>
 </body>
 </html>

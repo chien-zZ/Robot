@@ -4,8 +4,10 @@ import { preferenceStore } from './preferences.mjs';
 
 const retainedTurns = 256;
 
-export function conversationId({ platform, account, kind, chat }) {
-  return [platform, account, kind, chat];
+export function conversationId({ platform, account, kind, chat, threadId }) {
+  const id = [platform, account, kind, chat];
+  if (platform === 'web' && threadId) id.push(threadId);
+  return id;
 }
 
 export function speakerPrefix(event, window) {
@@ -29,9 +31,10 @@ export function conversationMemory(db) {
   const transcript = db.prepare('SELECT question, reply FROM conversation_turns WHERE window=? ORDER BY turn DESC LIMIT ?');
   const recent = db.prepare(`SELECT turn, question, reply FROM conversation_turns t WHERE window=?
     AND NOT EXISTS (SELECT 1 FROM preference_turns p WHERE p.turn=t.turn AND (p.member<>? OR p.topic NOT IN (SELECT value FROM json_each(?))))
-    ORDER BY turn DESC LIMIT ?`);
+    AND turn IS NOT ? ORDER BY turn DESC LIMIT ?`);
   const own = db.prepare(`SELECT substr(question,length(?)+1) AS text FROM conversation_turns
-    WHERE window=? AND substr(question,1,length(?))=? ORDER BY turn DESC LIMIT 2`);
+    WHERE window=? AND substr(question,1,length(?))=? AND turn IS NOT ? ORDER BY turn DESC LIMIT 2`);
+  const remove = db.prepare('DELETE FROM conversation_turns WHERE window=? AND turn=?');
   const insert = db.prepare('INSERT INTO conversation_turns(window, question, reply) VALUES (?, ?, ?)');
   const prune = db.prepare(`
     DELETE FROM conversation_turns WHERE window=? AND turn <= (
@@ -49,9 +52,9 @@ export function conversationMemory(db) {
     });
   }
 
-  function history(window, question = '', member = '', prefs = []) {
+  function history(window, question = '', member = '', prefs = [], replaced = null) {
     const topics = JSON.stringify(prefs.map(p => p.topic));
-    const history = buildContext(recent.all(window, member, topics, retainedTurns).reverse(), question);
+    const history = buildContext(recent.all(window, member, topics, replaced, retainedTurns).reverse(), question);
     if (prefs.length) history.unshift({ role: 'user', content: '当前发言人在本窗口明确保存的长期偏好：' + JSON.stringify(prefs) });
     return history;
   }
@@ -68,11 +71,13 @@ export function conversationMemory(db) {
     }
   }
 
-  function remember(window, question, reply, member = '', prefs = []) {
+  function remember(window, question, reply, member = '', prefs = [], { replaced, saved } = {}) {
     return transaction(() => {
+      if (replaced != null) remove.run(window, replaced);
       const turn = insert.run(window, question, reply).lastInsertRowid;
       profiles.tag(turn, member, prefs);
       prune.run(window, window, retainedTurns);
+      saved?.();
       return turn;
     });
   }
@@ -85,10 +90,9 @@ export function conversationMemory(db) {
   }
 
   return { inOrder, history, remember, clear, profiles,
-    revise: (window, turn) => db.prepare('DELETE FROM conversation_turns WHERE window=? AND turn=?').run(window, turn),
     drain: () => Promise.allSettled(pending.values()),
     transcript: window => transcript.all(window, retainedTurns).reverse(),
-    ownRecent: (window, prefix) => own.all(prefix, window, prefix, prefix).map(row => row.text),
+    ownRecent: (window, prefix, replaced = null) => own.all(prefix, window, prefix, prefix, replaced).map(row => row.text),
     applyPreference: (...args) => transaction(() => profiles.apply(...args)),
   };
 }

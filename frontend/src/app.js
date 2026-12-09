@@ -1,5 +1,7 @@
 import { api, button, element as el } from './ui.js';
 import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
+import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
+import { mountAdminChrome } from './admin-chrome.jsx';
 import { robots } from './robots.js';
 import { directory } from './directory.js';
 import { knowledge } from './knowledge.js';
@@ -14,55 +16,158 @@ const pages = {
   model: '模型设置', users: '用户管理', smtp: '发信设置', traces: '请求追踪',
 };
 const noBots = new Set(['traces', 'knowledge', 'users', 'smtp']);
-let selectedId, generation = 0, timer, currentAccount = null;
+let selectedId, generation = 0, sessionEpoch = 0, timer, currentAccount = null;
 const filter = { kind: 'friends', term: '' };
+const navToggleRef = { current: null };
+
+const chromeState = {
+  sessionKey: 0,
+  account: null,
+  profile: { ...EMPTY_PROFILE },
+  profileState: 'idle',
+  profileError: '',
+  activeModal: null,
+  loggingOut: false,
+  navOpen: false,
+  showNavToggle: false,
+};
+
+let adminChrome;
+
+function syncChrome(patch = {}) {
+  Object.assign(chromeState, patch);
+  adminChrome?.render({ ...chromeState });
+}
+
 function setNavOpen(open, { restoreFocus = false } = {}) {
   const shell = $('#shell');
-  const toggle = $('#nav-toggle');
   const backdrop = $('#nav-backdrop');
-  if (!shell || !toggle || !backdrop) return;
-  shell.classList.toggle('nav-open', open);
-  toggle.setAttribute('aria-expanded', String(open));
-  backdrop.hidden = !open;
+  if (shell) shell.classList.toggle('nav-open', open);
+  if (backdrop) backdrop.hidden = !open;
+  syncChrome({ navOpen: open });
   if (open) $('#masthead-drawer nav a[aria-current]')?.focus();
-  else if (restoreFocus) toggle.focus();
+  else if (restoreFocus) (navToggleRef.current || $('#nav-toggle'))?.focus();
 }
+
 function resetGate() {
   generation++;
   clearTimeout(timer);
   setNavOpen(false);
 }
-function login(message = '', notice = '', { keepHash = true } = {}) {
+
+const accountCtrl = createAccountController({
+  getEpoch: () => sessionEpoch,
+  getAccount: () => currentAccount,
+  getProfileState: () => chromeState.profileState,
+  isLoggingOut: () => chromeState.loggingOut,
+  onPatch: patch => {
+    const next = { ...patch };
+    delete next.status;
+    delete next.error;
+    if (Object.hasOwn(next, 'drawerOpen')) {
+      const open = Boolean(next.drawerOpen);
+      delete next.drawerOpen;
+      if (!open && chromeState.navOpen) setNavOpen(false);
+    }
+    syncChrome(next);
+  },
+  onExpired: error => login(error),
+  onLoggedOut: () => login('', '已退出登录。', { keepHash: false }),
+  onPasswordChanged: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
+  onLogoutError: error => fail(error),
+});
+
+adminChrome = mountAdminChrome({
+  bridgeEl: $('#admin-chrome-bridge'),
+  headerEl: $('#site-header-root'),
+  overlayEl: $('#showcase-root'),
+  modalEl: $('#account-modal-root'),
+  navToggleRef,
+  onToggleNav: () => setNavOpen(!chromeState.navOpen),
+  onAccountAction: key => accountCtrl.handleAction(key),
+  onRetryProfile: () => accountCtrl.loadProfile(sessionEpoch),
+  onSaveProfile: displayName => accountCtrl.saveProfile(displayName),
+  onUploadAvatar: file => accountCtrl.saveAvatar(file),
+  onChangePassword: (curr, next) => accountCtrl.savePassword(curr, next),
+  onCloseModal: () => syncChrome({ activeModal: null }),
+});
+
+function clearAccountSession() {
+  sessionEpoch += 1;
+  accountCtrl.abort();
   currentAccount = null;
-  resetGate();
-  if (isAdminPath()) window.history?.replaceState(null, '', keepHash ? '/' + location.hash : '/');
-  authGate.showLogin({ error: message, notice });
+  syncChrome({
+    sessionKey: sessionEpoch,
+    account: null,
+    profile: { ...EMPTY_PROFILE },
+    profileState: 'idle',
+    profileError: '',
+    activeModal: null,
+    loggingOut: false,
+    showNavToggle: false,
+    navOpen: false,
+  });
 }
+
+function login(message = '', notice = '', { keepHash = true, email = '', focus = 'email' } = {}) {
+  resetGate();
+  clearAccountSession();
+  if (isAdminPath()) window.history?.replaceState(null, '', keepHash ? '/' + location.hash : '/');
+  authGate.showLogin({ error: message, notice, email, focus });
+}
+
 async function routeForAccount(account, config = authGate.getConfig()) {
+  const prevId = currentAccount?.id;
+  const sameAccount = Boolean(prevId && prevId === account?.id && currentAccount?.email === account?.email);
+  if (!sameAccount) {
+    sessionEpoch += 1;
+    accountCtrl.abort();
+  }
   currentAccount = account;
   if (account.role === 'admin') {
     if (!isAdminPath()) window.history?.pushState(null, '', '/admin' + location.hash);
-    const emailEl = $('#account-email');
-    if (emailEl) Object.assign(emailEl, { textContent: account.email, title: account.email, hidden: false });
+    syncChrome({
+      sessionKey: sessionEpoch,
+      account,
+      ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
+      activeModal: null,
+      loggingOut: false,
+      showNavToggle: true,
+    });
+    if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
     return load();
   }
   resetGate();
+  if (!isAdminPath() && config.chatUrl) {
+    clearAccountSession();
+    return navigateExternal(config.chatUrl);
+  }
+  syncChrome({
+    sessionKey: sessionEpoch,
+    account,
+    ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
+    activeModal: null,
+    loggingOut: false,
+    showNavToggle: false,
+  });
+  if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
   if (isAdminPath()) {
     return authGate.showNotice({
       eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
       subtitle: '管理台仅限管理员账号访问。你可以前往网页对话，或退出后使用管理员账号登录。',
     });
   }
-  if (config.chatUrl) return navigateExternal(config.chatUrl);
   authGate.showNotice({
     eyebrow: '已登录', heading: '当前账号已登录', account,
     subtitle: '普通账号可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
   });
 }
+
 async function handleLogout() {
   await logoutSession();
   login('', '已退出登录。', { keepHash: false });
 }
+
 const authGate = createSessionGate({
   loginEl: $('#login'),
   appEl: $('#shell'),
@@ -71,6 +176,7 @@ const authGate = createSessionGate({
   onUnauthenticated: notice => login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : '')),
   onLogout: handleLogout,
 });
+
 async function fail(error, token = generation) {
   if (token !== generation) return;
   if (error.status === 401) {
@@ -92,6 +198,7 @@ async function fail(error, token = generation) {
   $('#notice').textContent = error.message;
   $('#notice').append(' ', button('重试', load));
 }
+
 async function load({ keepRobotList = false } = {}) {
   const [route, query] = location.hash.slice(1).split('?');
   const page = Object.hasOwn(pages, route) ? route : 'robots';
@@ -113,10 +220,9 @@ async function load({ keepRobotList = false } = {}) {
   try {
     const bots = noBots.has(page) ? [] : await api('bots');
     if (!fresh()) return;
-    $('#login').hidden = true;
-    $('#shell').hidden = false;
+    authGate.showApp();
     $('#title').textContent = pages[page];
-    for (const link of document.querySelectorAll('nav a')) {
+    for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
@@ -168,8 +274,7 @@ async function load({ keepRobotList = false } = {}) {
     if (fresh()) {
       if (keepRobotList || view.textContent === '正在加载…') view.replaceChildren();
       if ($('#shell').hidden && error.status !== 401 && error.status !== 403) {
-        $('#login').hidden = true;
-        $('#shell').hidden = false;
+        authGate.showApp();
       }
       fail(error, token);
     }
@@ -177,15 +282,8 @@ async function load({ keepRobotList = false } = {}) {
     if (keepRobotList && fresh()) view.removeAttribute('aria-busy');
   }
 }
-$('#logout').onclick = async () => {
-  const btn = $('#logout');
-  btn.disabled = true;
-  try { await handleLogout(); }
-  catch (error) { fail(error); }
-  finally { btn.disabled = false; }
-};
+
 $('#refresh').onclick = load;
-$('#nav-toggle')?.addEventListener('click', () => setNavOpen(!$('#shell').classList.contains('nav-open')));
 $('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 $('#nav-backdrop')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
@@ -206,4 +304,5 @@ window.onhashchange = () => {
   setNavOpen(false);
   load();
 };
+syncChrome();
 authGate.check();

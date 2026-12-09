@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>和回声对话</title>
   <link rel="icon" type="image/svg+xml" href="/echo-logo.svg">
   <link rel="stylesheet" href="/app.css">
@@ -10,26 +10,28 @@
   <script type="module" src="/chat.js"></script>
 </head>
 <body class="chat-page">
+  <div id="site-header-root"></div>
   <section id="login" aria-labelledby="login-title" hidden></section>
-  <main class="chat" hidden>
-    <header class="chat-title">
-      <div class="brand">
-        <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
-        <div class="brand-copy">
-          <h1>和回声对话</h1>
-          <small>知识问答 · 政策检索 · 对话提醒</small>
+  <div id="chat-shell" class="chat-shell" hidden>
+    <aside id="chat-sidebar" class="chat-sidebar" aria-label="对话列表">
+      <div id="chat-sidebar-body-root" class="chat-sidebar-body"></div>
+    </aside>
+    <main class="chat" hidden>
+      <header class="chat-title">
+        <div class="chat-title-main">
+          <div class="chat-title-copy">
+            <h1 id="chat-thread-title">和回声对话</h1>
+          </div>
         </div>
-      </div>
-      <div class="chat-header-tools">
-        <div id="showcase-header-root"></div>
-        <div id="chat-account-root"></div>
-      </div>
-    </header>
-    <div id="messages" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
-    <div id="composer-root"></div>
-    <div id="chat-bridge" hidden></div>
-  </main>
+      </header>
+      <div id="messages" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
+      <div id="composer-root"></div>
+      <div id="chat-bridge" hidden></div>
+    </main>
+  </div>
+  <div id="chat-drawer-root"></div>
   <div id="showcase-root"></div>
+  <div id="account-modal-root"></div>
   <noscript>请启用 JavaScript 使用网页对话。</noscript>
 </body>
 </html>

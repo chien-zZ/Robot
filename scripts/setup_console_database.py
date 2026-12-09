@@ -76,14 +76,19 @@ def container_identity(container):
     raise SystemExit("数据库尚未就绪，请查看 docker compose -f .qq-console/compose.json logs database。")
 
 
-def backup(container):
-    directory = STATE / "backups"
+def validate_archive(container, archive):
+    with archive.open("rb") as stream:
+        docker("exec", "-i", container, "pg_restore", "--exit-on-error", "--file=/dev/null", stdin=stream)
+
+
+def backup(container, database=LEGACY_DATABASE, destination=None):
+    directory = destination.parent if destination else STATE / "backups"
     directory.mkdir(mode=0o700, exist_ok=True)
     # A completed file is published only after successful dump and full archive read.
-    with tempfile.NamedTemporaryFile(prefix=f"{LEGACY_DATABASE}-", suffix=".partial", dir=directory, delete=False) as stream:
+    with tempfile.NamedTemporaryFile(prefix=f"{database}-", suffix=".partial", dir=directory, delete=False) as stream:
         partial = directory / os.path.basename(stream.name)
         try:
-            docker("exec", container, "pg_dump", "-w", "-U", "postgres", "-d", LEGACY_DATABASE, "-Fc", stdout=stream)
+            docker("exec", container, "pg_dump", "-w", "-U", "postgres", "-d", database, "-Fc", stdout=stream)
             stream.flush()
             os.fsync(stream.fileno())
         except BaseException:
@@ -91,16 +96,22 @@ def backup(container):
             partial.unlink(missing_ok=True)
             raise
     try:
-        with partial.open("rb") as stream:
-            docker("exec", "-i", container, "pg_restore", "--exit-on-error", "--file=/dev/null", stdin=stream)
-        archive = partial.with_suffix(".dump")
+        validate_archive(container, partial)
+        archive = destination or partial.with_suffix(".dump")
         partial.replace(archive)
     finally:
         partial.unlink(missing_ok=True)
     print(f"已备份数据库：{archive}", flush=True)
 
 
-def reconcile_database(connection, canonical, identity, make_backup, fresh):
+def active_connections(connection, oid, database, exclude_pid=None):
+    return connection.execute(
+        "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datid = %s AND pid IS DISTINCT FROM %s) OR "
+        "EXISTS (SELECT FROM pg_prepared_xacts WHERE database = %s)", (oid, exclude_pid, database),
+    ).fetchone()[0]
+
+
+def reconcile_database(connection, canonical, identity, make_backup, fresh, quiesce=lambda: None):
     from psycopg import sql
 
     def names():
@@ -117,12 +128,10 @@ def reconcile_database(connection, canonical, identity, make_backup, fresh):
     if set(current) != {LEGACY_DATABASE} or fresh:
         raise SystemExit(f"数据库名称状态不符合预期（现有：{', '.join(sorted(current)) or '无'}）；请核对原卷与备份。")
     oid = current[LEGACY_DATABASE]
-    active = connection.execute("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datid = %s) OR "
-                                "EXISTS (SELECT FROM pg_prepared_xacts WHERE database = %s)",
-                                (oid, LEGACY_DATABASE)).fetchone()[0]
-    if active:
+    quiesce()
+    if active_connections(connection, oid, LEGACY_DATABASE):
         raise SystemExit("旧数据库仍有连接或预备事务；请处理后重试。")
-    make_backup()
+    make_backup(oid)
     with connection.transaction():
         connection.execute("SET LOCAL lock_timeout = '5s'")
         connection.execute("LOCK TABLE pg_catalog.pg_database IN SHARE ROW EXCLUSIVE MODE")
@@ -135,7 +144,7 @@ def reconcile_database(connection, canonical, identity, make_backup, fresh):
     return oid
 
 
-def deploy_database():
+def deploy_database(mode="deploy", run_upgrade=None):
     import psycopg
 
     STATE.mkdir(mode=0o700, exist_ok=True)
@@ -145,21 +154,26 @@ def deploy_database():
         fresh = database_volume(settings_path, marker)
         if not settings_path.is_file():
             prepare()
-        else:
+        elif mode != "daily":
             write_compose(json.loads(settings_path.read_text(encoding="utf-8")))
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         canonical = database_name()
-        verify_container()
+        verify_compose_volume()
+        container = verify_container()
+        local_image = ("--pull", "never") if mode == "daily" else ()
         if not fresh:
-            docker(*COMPOSE, "run", "--rm", "--no-deps", "-T", "--entrypoint", "sh", "database", "-ec",
-                   f'test "$(cat {PGDATA}/PG_VERSION)" = 16 || {{ echo "数据库卷缺少 PostgreSQL 16 数据；请恢复原卷。" >&2; exit 1; }}')
-        docker(*COMPOSE, "up", "-d", "--no-recreate", "database")
+            verify_pgdata(container, local_image)
+        docker(*COMPOSE, "up", "-d", "--no-recreate", "--no-deps", *local_image, "database")
         container = verify_container(required=True)
         identity = container_identity(container)
         options = dict(host="127.0.0.1", port=settings["databasePort"], user="postgres", password=settings["databasePassword"],
                        connect_timeout=5, autocommit=True)
         with psycopg.connect(dbname="postgres", **options) as maintenance:
-            oid = reconcile_database(maintenance, canonical, identity, lambda: backup(container), fresh)
+            if run_upgrade is not None:
+                run_upgrade(maintenance, options, canonical, identity, container, fresh)
+                marker.unlink(missing_ok=True)
+                return
+            oid = reconcile_database(maintenance, canonical, identity, lambda _oid: backup(container), fresh)
             with psycopg.connect(dbname=canonical, **options) as target:
                 if target.execute(IDENTITY).fetchone()[0] != identity or target.execute(
                     "SELECT oid FROM pg_database WHERE datname = current_database()"
@@ -173,3 +187,21 @@ def deploy_database():
         raise SystemExit(f"数据库检查或切换失败（SQLSTATE {error.sqlstate or '连接失败'}）；请核对数据库状态与端口后重试。") from None
     except subprocess.CalledProcessError as error:
         raise SystemExit(f"Docker 数据库步骤失败（退出码 {error.returncode}）；请检查上方错误后重试。") from None
+
+
+def verify_compose_volume():
+    config = json.loads(text(*COMPOSE, "config", "--format", "json"))
+    volume = config.get("volumes", {}).get("database", {})
+    mounts = config.get("services", {}).get("database", {}).get("volumes", [])
+    if volume.get("name") != DATABASE_VOLUME or not any(
+        mount.get("type") == "volume" and mount.get("source") == "database" and mount.get("target") == PGDATA for mount in mounts
+    ):
+        raise SystemExit("Compose 数据库配置和已校验的数据卷不匹配；未启动数据库容器。")
+
+
+def verify_pgdata(container, pull_options):
+    check = f'test "$(cat {PGDATA}/PG_VERSION)" = 16 || {{ echo "数据库卷缺少 PostgreSQL 16 数据；请恢复原卷。" >&2; exit 1; }}'
+    if container and text("inspect", "--format", "{{.State.Running}}", container) == "true":
+        docker("exec", container, "sh", "-ec", check)
+    else:
+        docker(*COMPOSE, "run", "--rm", "--no-deps", "-T", *pull_options, "--entrypoint", "sh", "database", "-ec", check)

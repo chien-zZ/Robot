@@ -1,4 +1,77 @@
 @import 'altcha/altcha.css';
+@import './holo-card.css';
+@import './holo-card-layers.css';
+@import './holo-card-back.css';
+
+.login-content.has-holo {
+  display: grid;
+  grid-template-columns: auto minmax(0, 26rem);
+  justify-content: center;
+  align-items: center;
+  gap: clamp(1.75rem, 4vw, 3.25rem);
+  width: min(100%, 62rem);
+  padding: var(--space-md) var(--workspace-gutter) clamp(var(--space-xl), 8dvh, 4.5rem);
+}
+
+.login-holo-col {
+  display: grid;
+  place-items: center;
+}
+
+.login-form-col {
+  width: min(100%, 26rem);
+}
+
+.login-form-col .login-card {
+  width: 100%;
+}
+
+@media (max-width: 54rem) {
+  .login-content.has-holo {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: start;
+    gap: 0;
+    width: min(100%, 28rem);
+    padding: var(--space-lg) var(--workspace-gutter) var(--space-xl);
+  }
+  .login-holo-col {
+    display: none;
+  }
+}
+
+@media (max-width: 36rem) {
+  #login {
+    align-items: start;
+  }
+  .login-content,
+  .login-content.has-holo {
+    align-self: start;
+    width: 100%;
+    padding: var(--space-md) var(--workspace-gutter) max(var(--space-xl), env(safe-area-inset-bottom));
+  }
+  .login-card {
+    padding: 1.375rem 1.125rem;
+    border-radius: var(--panel-radius);
+  }
+  .login-card h1 {
+    font-size: 1.375rem;
+  }
+  .login-subtitle {
+    margin-block-end: var(--space-md);
+    font-size: .85rem;
+  }
+  .auth-tabs {
+    margin-block-end: var(--space-md);
+  }
+  #credentials {
+    gap: var(--space-md);
+  }
+  #credentials .auth-send-btn {
+    padding-inline: .75rem;
+    font-size: .875rem;
+  }
+}
 
 .auth-tabs {
   display: grid;

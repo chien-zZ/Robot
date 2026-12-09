@@ -134,9 +134,9 @@ if __name__ == "__main__":
     operation.add_argument("--database-name", action="store_true")
     args = parser.parse_args()
     if args.deploy_database:
-        from setup_console_database import deploy_database
+        from setup_console_upgrade import upgrade_console
 
-        deploy_database()
+        upgrade_console()
     elif args.database_name:
         print(database_name())
     else:

@@ -37,6 +37,9 @@ function stubDialogs(document) {
 function mountAdmin(t, { url = 'http://127.0.0.1:8080/admin#users', fetchImpl }) {
   const dom = new JSDOM(adminHtml, { url, runScripts: 'outside-only' });
   const { window } = dom;
+  window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.fetch = fetchImpl;
   window.__echoNavigate = () => {};
   window.eval('"use strict";\n' + adminBundle);
@@ -225,7 +228,9 @@ test('迟到的导航、权限检查与 401/403 响应不会覆盖新页面或�
   smtpMode = '403';
   document.querySelector('#refresh').click();
   await tick();
-  document.querySelector('#logout').click();
+  document.querySelector('.chat-account-trigger').click();
+  await tick();
+  [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录')).click();
   await tick();
   assert.equal(document.querySelector('#login').hidden, false);
   slowMeAfter403.resolve(json({ id: 'a1', email: 'admin@example.test', role: 'user' }));

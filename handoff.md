@@ -2684,3 +2684,365 @@ AGENTS.md self-check
 - 证据：`wsl -d Ubuntu-22.04 -- bash /mnt/d/Robot/backend/tests/start_console.sh`，退出 0，部署夹具覆盖中断恢复，末尾输出见 tmp/console-cutover-linux-fixture.log。
 - 影响：生产需维护窗口。先备份，按 docs/deploy-console.md 第 6 节回退。代码补丁在独立副本上依次反向预检并应用成功，顺序为 tmp/delegate/20261207-205223-backend.patch、20261207-204817-backend.patch。
 - 遗留：改动待发布，未操作实际管理库。若项目专用卷中已有同名异库，仅凭卷、集群和新库名无法识别其业务来源。外部连接及备份任务需自行更新。
+
+## 2026-12-07 · 启动前按数据库迁移版本升级并保留备份
+- 时间：2026-12-07 22:15（北京时间）
+- 分支：main
+- 基线：3ab23db97003245ab15bc19d550b3302dacde251
+- 目标：Windows 和 Linux 共用升级入口，服务启动前补齐迁移，按版本回收管理库归档。
+- 关键决策：复用现有数据库身份校验、改名、pg_dump 与 Alembic 链。按实际迁移图保留当前及最近两个已备份历史版本。
+- 结果：当前归档有效时原样复用。升级前刷新源版本快照，目标归档校验成功后清理；迁移失败阻止启动。
+- 改动文件：start.sh、backend/package.json、backend/console-db/{env.py,upgrade.mjs}、backend/tests/{console_database_cutover.py,start_console.sh}。
+- 改动文件（续）：scripts/{console_runtime.sh,prepare_console.sh,setup_console.py,setup_console_database.py,setup_console_backups.py,setup_console_upgrade.py}、docs/{local-console,deploy-console}.md、handoff.md。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0，完整输出 tmp/delegate/20261207-221438-host-backend.log。
+- 证据：`$env:PYTHONPATH=(Resolve-Path .venv/Lib/site-packages).Path; $env:PYTHONUTF8='1'; python -B backend/tests/console_database_cutover.py` 退出 0，完整输出 tmp/delegate/20261207-2206-db-host-final.log。
+- 证据：`wsl -d Ubuntu-22.04 -- bash /mnt/d/Robot/backend/tests/start_console.sh` 退出 0，完整输出 tmp/delegate/20261207-2206-linux-start-final.log，包括预期失败及成功重试。
+- 影响：仅管理台 PostgreSQL 自动归档。代码补丁位于 tmp/delegate/，回退顺序为 20261207-221400、220618、215959 的 backend.patch（逆向应用）。实际数据库回退按部署手册恢复。
+- 遗留：本地测试任务误调用临时 Windows postgres.exe --version 并触发 0xc0000142 弹窗；已停该任务并使用隔离 Linux PostgreSQL 容器完成验证。生产数据库仍需随部署执行升级。
+
+## 2026-12-07 · 修复 Windows 管理库升级入口连接 Docker 失败
+- 时间：2026-12-07 22:35（北京时间）
+- 分支：main
+- 基线：3ab23db97003245ab15bc19d550b3302dacde251 及上轮数据库升级改动。
+- 目标：使普通 PowerShell 下的 npm 数据库升级入口能使用本机 Docker Desktop。
+- 关键决策：Windows 按项目 pyvenv.cfg 的 home 启动原基础 Python，仅对子进程指定虚拟环境。保留既有迁移及备份逻辑。
+- 结果：复现虚拟环境启动器访问命名管道失败后，以同一账户和 Docker 上下文验证修复；隔离环境迁移、重复执行、清理均成功。
+- 改动文件：backend/console-db/upgrade.mjs、backend/tests/console-upgrade-launcher.test.mjs、docs/local-console.md、handoff.md。
+- 证据：`pwsh -NoProfile -File tmp/console-upgrade-launcher-smoke.ps1 -CheckDocker` 退出 0，输出见 tmp/delegate/20261207-windows-npm-pipe.log。
+- 证据：设置 ROBOT_LAUNCHER_FIXTURE_REPO 为仓库根和 PYTHONUTF8=1 后执行 `npm --prefix tmp/npm-db-launcher-0b7ddbdd119c41cc8fe01e5553779f9b/backend run db:upgrade`，隔离 Docker 实库用例退出 0，见 tmp/delegate/20261207-windows-npm-upgrade-e2e-final.log。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0，完整输出 tmp/delegate/20261207-223337-host-backend.log。
+- 影响：仅修复 Windows 启动方式，以 `git apply -R tmp/delegate/20261207-221714-backend.patch` 回退本轮代码与文档。
+- 遗留：未对实际工作库或服务器执行升级。此次验证范围为本机 Docker Desktop 和隔离 PostgreSQL。
+
+## 2026-12-07 · 制作独立 3D 激光闪卡预览
+- 时间：2026-12-07 23:55（北京时间）
+- 分支：main
+- 基线：3ab23db97003245ab15bc19d550b3302dacde251（工作区含既有未提交修改，均予保留）
+- 目标：先独立预览闪卡概念，不接入登录页。
+- 关键决策：采用分层 DOM/SVG 与 CSS 透视，提供指针倾斜、光栅 A/B、全息正面、金属卡背及减少动态效果回退；登录组件仅用于预览版式。
+- 结果：桌面、窄屏、正反面和动效回退截图已生成并目视检查；正式登录页未修改。
+- 改动文件：frontend/card-preview.html、frontend/src/{card-preview.js,card-preview.css,holo-card.jsx,holo-card.css,holo-math.js}、frontend/{build.mjs,bundle-options.mjs,dev.mjs}、frontend/tests/card-preview.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0；测试 76 通过、0 失败。截图见 tmp/card-preview/{desktop-front-a.png,desktop-front-b.png,desktop-back-metal.png,narrow-front.png,narrow-back.png,desktop-reduced-motion.png}。
+- 影响：只增加独立预览和构建/开发入口；本地预览 `http://127.0.0.1:4187/card-preview.html`。
+- 遗留：待用户评估视觉方向；确认后再讨论登录页集成。
+- 补充核验：在仅包含同一基线和闪卡补丁的临时副本中执行 `cd frontend && npm run build && npm test`，退出 0，76 项通过。完整输出见 tmp/card-preview/isolated-build-test.log。
+- 补充核验：共享工作区同命令后续复跑退出 1，67 项通过、9 项失败，涉及对话及品牌回归测试。闪卡专项 `node --test frontend/tests/card-preview.test.mjs` 退出 0，3 项通过。日志见 tmp/card-preview/host-{build-test,preview-tests}.log。
+- 原型待整理：右侧实际展示预览控件与说明。闪卡 CSS 共 834 行，超过 600 行上限，改动量也超出单次正式交付预算。此版供评估，接入前需拆分并复验。
+- 回退：仅闪卡改动补丁见 tmp/delegate/card-preview-only.patch。`git apply -R --check tmp/delegate/card-preview-only.patch` 验证反向应用，保留并行改动。
+
+## 2026-12-08 聊天工作区与账号菜单
+
+- 时间：2026-12-08（北京时间）。
+- 分支：main，沿用已获确认的共享工作区。
+- 基线：3ab23db97003245ab15bc19d550b3302dacde251。
+- 目标：桌面左侧新建与历史、右侧聊天；窄屏抽屉；独立账号入口及头像、资料、密码和退出操作。
+- 关键决策：旧消息保留在可继续的「历史对话」中，新会话独立保存上下文，提醒按账号共享；账号资料与头像由服务端保存。
+- 结果：前端构建及 82 项测试通过，后端 pytest 6 项通过；浏览器检查桌面与窄屏的内容、空白与错误态，375 像素长标题时工具栏、发送按钮完整可见，抽屉关闭后焦点返回入口。
+- 改动文件：frontend/chat.html、dev.mjs、src/chat{.js,.css,-ui.jsx,-api.js,-transcript.js,-sidebar.jsx,-sidebar.css,-account-modals.jsx,-account.css}、tests/{auth,chat,chat-workspace}.test.mjs。
+- 改动文件：backend/{account-profile,console-accounts,console-api,console-auth,console-fleet,console,conversation,reply,web-chat,web-threads}.mjs、package{,-lock}.json、console-db/versions/0004_account_workspace.py、tests/{account-http.test.mjs,console_database_cutover.py}、docs/local-console.md、_bmad-output/plan-chat-account-workspace.md、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0；`cd backend && ..\.venv\Scripts\python.exe -m pytest`，退出 0。命令与完整输出见 tmp/delegate/{chat-workspace-frontend-reviewed,20261208-000113-host-backend}.log。
+- 证据：浏览器命令及输出在 tmp/chat-workspace-qa/host-final.log（退出 0）；同目录 final-*.png、desktop-account-menu.png 为截图；账号数据回读、密码重新登录见 backend/tests/account-http.test.mjs。
+- 影响：新增会话与账号自助接口及数据库版本；后端角色初次检查抓到并行改动。分别对 tmp/delegate/chat-workspace-{backend,frontend}-only.patch 执行 git apply -R --check，均返回 0，仅作回退验证。
+- 遗留：运行中的数据库未迁移，未部署，未调用真实模型。合并后的改动超出 P04 单次预算；python scripts/check_quality.py 退出 1，仅列出并行闪卡样式 holo-card.css 共 834 行。正式交付仍需处理变更规模与质量门槛。
+
+## 2026-12-08 · 恢复 Codex 用户级 BMad 技能入口
+- 时间：2026-12-08 14:00 +08:00。分支：main。基线：3ab23db。
+- 目标：恢复原有 `bmad-forge-idea`、`bmad-build` 用户级安装。
+- 关键决策：按原安装登记 `bmad-code-org/BMAD-METHOD@6f79ae327c59d65be3ee502c0fd0fd625caa7978` 精确恢复两个目录，不重装模块、不混入 v6、不改安装登记。
+- 结果：两个入口已恢复；Codex CLI 新会话提示包含两项技能；Forge 配置可读，Build 可渲染。
+- 改动文件：`~/.agents/skills/{bmad-forge-idea,bmad-build}/`（4、15 个文件）、`handoff.md`；`_bmad/render/` 下仅生成忽略的 Build 验证缓存。
+- 证据（在 `D:/Robot`，`$root=(Get-Location).Path`，`$forge`、`$build` 分别是上述两个绝对技能目录）：
+  - `uv run --no-cache "$root/_bmad/scripts/resolve_customization.py" --skill $forge --project-root $root --key workflow`，退出 0。
+  - `uv run --no-cache "$root/_bmad/scripts/resolve_config.py" --project-root $root --key core.output_folder --key core.active_initiative`，退出 0；返回 `"core.output_folder": "_bmad-output"`，未设置活动企划。
+  - `uv run --no-cache "$root/_bmad/scripts/render_skill.py" --project-root $root --skill $build --require-version 2`，退出 0，尾部输出：
+```text
+### Critical Rules (NO EXCEPTIONS)
+
+- **NEVER** load multiple step files simultaneously
+- **ALWAYS** read entire step file before execution
+- **NEVER** skip steps or optimize the sequence
+- **ALWAYS** follow the exact instructions in the step file
+- **ALWAYS** halt at checkpoints and wait for human input
+
+## FIRST STEP
+
+Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d93d447e71c0f66293/step-01-clarify-and-route.md` to begin the workflow.
+```
+  - `codex debug prompt-input`，退出 0；技能清单列出 `r1/bmad-forge-idea/SKILL.md` 与 `r1/bmad-build/SKILL.md`。
+- 影响：用户级技能对本机其他项目也可见；未修改业务代码或项目配置，未执行实际工作流。回退可移走本次新建的两个用户级目录，移除本条记录；渲染缓存为派生文件。
+- 遗留：入口丢失原因未知；未验证桌面旧会话即时刷新，也未执行完整开发流程。
+
+## 2026-12-08 · 本机闪卡预览验收与管理台数据库迁移
+- 时间 2026-12-08 16:29 +08:00。分支 `main`。基线 `3ab23db`。
+- 目标 重载管理台前后端，升级本地管理台库，验收双栏闪卡独立预览。
+- 关键决策 沿用回声徽标和只读登录组件，移除闪卡正反面文案及卡外控件。桌面并列、窄屏上下排列。正式登录页接入留待视觉确认。
+- 结果 本地库 `echo_console` 从 `0003_console_smtp` 升至 `0004_account_workspace`，SQL 回查版本与四个新增字段。前后两个版本均已生成 dump。
+- 结果 后端 8080 和管理台前端 5173 已启动，两端 `/healthz` 均返回 200。预览地址 `http://127.0.0.1:5173/card-preview.html`。
+- 结果 浏览器在 1440×900 下实测闪卡 334×467、登录卡 390×462。倾斜切换双形态，翻面显示金属卡背。390 像素窄屏按序堆叠，未出现横向溢出。逐张目视核对截图，卡面无文字，表单标签与按钮单行。
+- 改动文件 `frontend/src/{holo-card.jsx,holo-card.css,holo-card-layers.css,holo-card-back.css}`、`frontend/tests/card-preview.test.mjs`、`handoff.md`。日志与截图在 `tmp/card-preview/`。
+- 证据 `npm --prefix backend run db:upgrade` 退出 0。迁移前无其他连接，备份位于 `.qq-console/backups/managed-*/`。完整回查命令、输出及退出码 0 在 `tmp/card-preview/reload-db-check.log`。
+- 证据 `cd frontend && npm run build && npm test` 退出 0，含构建的完整输出在 `tmp/card-preview/reload-frontend-tests.log`，末尾如下。
+```text
+✔ 对话页顶部提供功能介绍与对话测试案例入口，可无损开关与切换 (754.4115ms)
+✔ 全部 7 个案例均提供可缩放图示证据，来源标注区分清晰且无敏感标识泄露 (1043.2963ms)
+ℹ tests 83
+ℹ suites 0
+ℹ pass 83
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 8793.99
+[exit code 0]
+```
+- 证据 `cd frontend && node --test tests/card-preview.test.mjs` 退出 0，4/4。`python scripts/check_quality.py` 退出 0，零问题。日志为 `tmp/card-preview/reload-{focused,quality}.log`。
+- 证据 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/card-preview/review-reloaded-final.mjs')"` 退出 0。截图 `tmp/card-preview/final-{front-A,front-B,back,narrow}.png`。窄屏断言以文档可用宽度比对滚动宽度，已计入滚动条。
+- 影响 仅本机管理台库与服务。闪卡精简补丁的 `git apply -R --check tmp/delegate/20261208-162225-frontend.patch` 退出 0。如需数据库恢复，先停写并备份现状，再用迁移前归档恢复至独立库核验后切换。
+- 遗留 后端启动日志提示 QQ 连接尚不可用，本轮验收覆盖网页登录预览与管理台接口。上轮知识库批量导入的测试失败在本轮全量运行中未复现。
+
+### 正式登录页接入无文字镭射卡
+
+- 时间 2026-12-08 17:01 +08:00（上海）；分支 `main`；基线 `3ab23db`。
+- 目标 管理台和网页聊天的正式登录页共同显示已确认的镭射卡，桌面左卡右表单，窄屏上下排列。
+- 关键决策 正式认证页和独立预览复用同一个闪卡组件；只有独立预览使用只读示例表单。切换注册保留当前卡面，进入应用或会话提示时释放动画与监听。
+- 结果 普通桌面登录页实测卡片约 334×467，表单 390×462；390 像素宽聊天入口呈单栏，无横向溢出。卡栏没有可见说明文字。真实浏览器检查了注册切换、空提交错误焦点、金属背面与减少动效模式，并加载了后端提供的静态构建。
+- 改动文件 `frontend/src/{app.js,auth.css,auth.js,card-preview.css,card-preview.js,holo-card.css,holo-card.js,holo-card.jsx}`、`frontend/tests/card-preview.test.mjs`、`handoff.md`。
+- 证据 `cd frontend && npm run build && npm test`。主机日志 `tmp/delegate/20261208-165939-host-frontend.log` 尾部如下。
+```text
+✔ 对话页顶部提供功能介绍与对话测试案例入口，可无损开关与切换 (1208.8545ms)
+✔ 全部 7 个案例均提供可缩放图示证据，来源标注区分清晰且无敏感标识泄露 (1404.5764ms)
+ℹ tests 84
+ℹ suites 0
+ℹ pass 84
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20082.057
+
+[exit code 0]
+```
+- 浏览器命令 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/card-preview/live-final/check-live-gate.mjs')"` 与 `ego-browser nodejs -e "await import('file:///D:/Robot/tmp/card-preview/live-final/check-live-static.mjs')"` 均退出 0。日志 `tmp/card-preview/live-final/browser-{gate,static}.log`。同目录 `live-login-home.png`、`live-chat-narrow.png`、`live-register.png`、`live-admin-back-error.png`。
+- 质量 `python scripts/check_quality.py` 退出 0，详见 `tmp/card-preview/live-final/quality.log`。
+- 影响 两个入口的未登录视图和已登录后的卡片卸载。前端回退补丁 `tmp/delegate/20261208-165056-frontend.patch` 已通过 `git apply -R --check tmp/delegate/20261208-165056-frontend.patch`，退出 0。
+- 遗留 浏览器实测未提交真实账号登录或注册，登录成功、退出和重新挂载由前端自动化覆盖。
+
+## 公开案例入口、固定顶栏与注册昵称
+- 时间：2026-12-08 18:30（北京时间）
+- 分支：main
+- 基线：3ab23db97003245ab15bc19d550b3302dacde251，保留原工作区改动。
+- 目标：面试访客免登录浏览功能和案例，手机优先显示表单，账号菜单移至右上。
+- 关键决策：复用现有案例及图片、头像资料、昵称字段；历史空昵称读取时使用邮箱。注册页使用 ALTCHA 官方选项隐藏外链。
+- 结果：聊天和管理台共用固定顶栏；已登录用户可在右上角进入个人资料、更换头像、改密、退出；手机保留两个文字入口。
+- 改动文件：backend/ 的注册、资料及接口测试，frontend/ 的入口页面、顶栏、账号控制、注册、展示与测试，docs/local-console.md、本计划及本记录。逐文件清单见三份补丁。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest`，6 项通过，退出 0。完整输出见 `tmp/delegate/20261208-180602-host-backend.log`。
+- 证据：`cd frontend && npm run build && npm test`，88 项通过，退出 0。完整输出见 `tmp/delegate/20261208-182828-host-frontend.log`。
+- 证据：`tmp/public-header-qa/` 桌面及手机的登录、注册、公开案例、账号菜单与出错页面截图。
+- 影响：注册调用方须提交 displayName。展示内容来自已有静态案例，真实聊天和管理权限继续由后端控制。
+- 回退：本次应用代码与文档分别对应 `tmp/delegate/20261208-180111-backend.patch`、`20261208-180645-frontend.patch`、`20261208-182858-backend.patch`，可逐项 `git apply -R`。
+- 遗留：本次在本地工作区交付，浏览器的登录态使用测试账号数据。
+
+## 公开展示补充差旅、请求追踪与流式过滤案例
+- 时间 2026-12-08 22:28（北京时间）
+- 分支 main
+- 基线 3ab23db，保留原工作区改动。
+- 目标 让免登录访客看见差旅业务闭环及有证据可查的故障修复。
+- 关键决策 复用展示卡、案例切换与大图查看。差旅标注合成 API 沙盒，C8 展示自动化测试的合成输入与断言输出。
+- 结果 功能共 10 项、案例共 8 个。差旅置首，请求追踪可跳至 C6。C5 补充 11 月 28 日网页观察，C8 包含故障切换与独立的孤立标签回归。
+- 改动文件 frontend/src/showcase-assets.json、showcase-cases.css、showcase-data.js、showcase-ui.jsx，frontend/tests/public-header.test.mjs、showcase.test.mjs，以及本记录。
+- 证据 `cd frontend && npm run build && npm test`，完整输出见 `tmp/delegate/20261208-222724-host-frontend.log`，末尾如下。
+```
+ℹ tests 88
+ℹ suites 0
+ℹ pass 88
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15591.8539
+
+[exit code 0]
+```
+- 证据 桌面及 375 像素手机访客截图与跳转、放大、鉴权服务异常时可打开功能页的观察结果见 `tmp/showcase-expansion-qa/report.json` 及同目录截图。
+- 影响 本地公开展示内容和前端测试；应用改动可用 `git apply -R tmp/delegate/20261208-221452-frontend.patch` 回退。
+- 遗留 本轮验收覆盖本地展示页。后台业务案例的证据来自留存的网页记录、追踪与测试源码。
+
+## 展示弹窗滚动到底时保留顶栏
+- 时间 2026-12-08 23:19（北京时间）
+- 分支 main
+- 基线 3ab23db97003245ab15bc19d550b3302dacde251，保留既有工作区改动。
+- 目标 在功能介绍和对话测试案例底部仍可切换或关闭弹窗。
+- 关键决策 复用展示弹窗及吸顶顶栏，让内容容器按正文高度展开，为定位到的内容预留顶栏空间。
+- 结果 浏览器复现修复前父容器缩成一屏，正文溢出后顶栏滚走。调整后，桌面与手机两种宽度下滚动到末尾均可点击两个标签及返回按钮。
+- 改动文件 frontend/src/showcase.css、frontend/tests/showcase.test.mjs、handoff.md。
+- 证据 `cd frontend && npm run build && npm test`，完整输出见 `tmp/delegate/20261208-231854-host-frontend.log`。
+```
+✔ 展示弹窗滚动内容区禁止 flex 压缩，确保吸顶顶栏在滚到底部时保持可见 (0.8556ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15573.0272
+
+[exit code 0]
+```
+- 证据 `tmp/showcase-sticky-qa/` 含桌面与手机修复前后的截图、顶栏坐标、点击命中和最后一项可见性报告。
+- 影响 本地共享展示弹窗样式及回归测试。前端回退用 `git apply -R tmp/delegate/20261208-231348-frontend.patch`。
+- 遗留 浏览器验收涵盖 1280×860 桌面和 375×812 手机视口。
+
+## 展示弹窗双栏阅读与浏览器原图
+- 时间 2026-12-08 23:42（北京时间）
+- 分支 main
+- 基线 3ab23db97003245ab15bc19d550b3302dacde251，保留已有工作区改动。
+- 目标 进入展示页即可阅读，案例索引与详情可独立滚动，浏览器负责原图查看。
+- 关键决策 桌面复用案例主从双栏，窄屏横向选择案例。删除重复导语与自定义图片弹层，沿用原图和证据出处。
+- 结果 顶栏三个按钮实测同高且上下对齐。原图在新标签页打开，关闭后回到原案例和原位置。
+- 改动文件 frontend/src/showcase-ui.jsx、frontend/src/showcase.css、frontend/src/showcase-cases.css、frontend/tests/showcase.test.mjs、handoff.md。
+- 证据 `cd frontend && npm run build && npm test`，日志 `tmp/delegate/20261208-234114-host-frontend.log`。
+```
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动且移除灯箱样式 (4.7813ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 51178.7052
+
+[exit code 0]
+```
+- 证据 `tmp/showcase-reader-qa/report.json` 及同目录截图记录了桌面与窄屏滚动、原图新标签、返回位置及三个按钮的实测高度。
+- 影响 公开展示页和登录后共用的展示弹窗；前端回退依次对 `tmp/delegate/20261208-233457-frontend.patch` 和 `tmp/delegate/20261208-232305-frontend.patch` 执行 `git apply -R`。
+- 遗留 手机验收使用浏览器窄屏与触屏模拟。
+
+## 案例图片在当前标签页预览
+- 时间 2026-12-09 00:05（北京时间）
+- 分支 main
+- 基线 3ab23db97003245ab15bc19d550b3302dacde251，沿用现有展示页。
+- 目标 访客点击图片即可在当前页使用浏览器原生预览。
+- 关键决策 〔已否决〕点击原图默认新开标签。初衷是保存阅读进度，但每次看图都会新增标签，额外的操作提示还占用版面。改为图片直接链接到原图，并在浏览器后退时恢复案例及位置。
+- 结果 桌面 C8 与窄屏 C5 均从同一标签进入原生 PNG 图片文档，返回原案例和原滚动位置。
+- 改动文件 frontend/src/showcase-ui.jsx、frontend/src/site-header.jsx、frontend/src/showcase-cases.css、frontend/tests/showcase.test.mjs、handoff.md。
+- 证据 `cd frontend && npm run build && npm test`，完整输出见 `tmp/delegate/20261209-000351-host-frontend.log`。
+```
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动且移除灯箱与提示行样式 (1.4742ms)
+ℹ tests 90
+ℹ suites 0
+ℹ pass 90
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 31082.9657
+
+[exit code 0]
+```
+- 证据 `tmp/showcase-inline-image-qa/report.json` 及同目录桌面与窄屏的点击前、图片及后退截图。
+- 影响 本地案例图片查看交互。应用代码可用 `git apply -R tmp/delegate/20261208-234819-frontend.patch` 回退。
+- 遗留 手机使用窄屏模拟验收。
+
+## 案例图片原地预览
+- 时间 2026-12-09 00:34（北京时间）
+- 分支 main
+- 基线 3ab23db97003245ab15bc19d550b3302dacde251，保留已有工作区改动。
+- 目标 点击证据图片可在原案例中放大和收起。
+- 关键决策 〔已否决〕整页导航到图片文档。该方式需要浏览器后退，会打断阅读。使用原生 HTML popover 在当前案例展示原图。
+- 结果 点击缩略图预览，轻点大图或空白处、按 Esc 均可收起。移除此前只用于看图返回的历史状态。
+- 改动文件 frontend/src/showcase-cases.css、frontend/src/showcase-ui.jsx、frontend/src/site-header.jsx、frontend/tests/showcase.test.mjs、handoff.md。
+- 证据 `cd frontend && npm run build && npm test`，日志 `tmp/delegate/20261209-003328-host-frontend.log`。
+```
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动并使用原生 popover 预览样式 (2.6224ms)
+ℹ tests 89
+ℹ suites 0
+ℹ pass 89
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20692.2491
+
+[exit code 0]
+```
+- 证据 桌面 C8 和窄屏 C5 的浏览器报告及打开、收起截图在 `tmp/showcase-inplace-qa/`。
+- 影响 本地展示弹窗。可用 `git apply -R tmp/delegate/20261209-002756-frontend.patch` 回退本次前端改动。
+- 遗留 手机验收使用浏览器窄屏模拟。
+
+## 案例图片预览缩放
+- 时间 2026-12-09 00:51（北京时间）
+- 分支 main
+- 基线 3ab23db97003245ab15bc19d550b3302dacde251，保留已有工作区改动。
+- 目标 在原地预览中缩放和移动图片以阅读细节。
+- 关键决策 复用现有图片和原生预览浮层，按适屏尺寸计算 1 到 4 倍缩放，限制平移范围并提供还原入口。
+- 结果 桌面滚轮缩放与拖动、窄屏双指缩放与单指拖动均可用，收起后保持案例与位置。
+- 改动文件 frontend/src/showcase-ui.jsx、showcase-cases.css、showcase.css、showcase-zoom.js、showcase-zoom.css、showcase-zoom-popover.jsx，frontend/tests/showcase.test.mjs，handoff.md。
+- 证据 `cd frontend && npm run build && npm test`，日志 `tmp/delegate/20261209-005006-host-frontend.log`。
+```
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动并使用原生 popover 缩放样式 (3.9363ms)
+ℹ tests 90
+ℹ suites 0
+ℹ pass 90
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 50368.1673
+
+[exit code 0]
+```
+- 证据 `tmp/showcase-zoom-qa/report.json` 及同目录的滚轮缩放、多点触控和平移截图。
+- 影响 本地展示弹窗。应用代码回退使用 `git apply -R tmp/delegate/20261209-003637-frontend.patch`。
+- 遗留 手机手势采用浏览器多点触控模拟验收。
+
+## 2026-12-09 · 公开对话案例与修复历史
+- 时间：2026-12-09（北京时间）。分支：main。基线：3ab23db97003245ab15bc19d550b3302dacde251，沿用用户确认的未提交工作区。
+- 目标：展示同题修复前后回答，另用时间线简述聊天体验的变化与用法。
+- 关键决策：复用共享展示入口。从既有记录筛出 3 组同题，区分原话、预期、局限和合成评测；按交接记录整理 9 个日期，来源保留在数据里。
+- 结果：访客可打开三个视图；登录后窄屏可在展示页内切至修复历史。原工程案例退出公开索引，原证据留存。
+- 改动文件：frontend/src/showcase-{assets.json,data.js,ui.jsx,cases.css,history.jsx,history.css}、frontend/src/showcase.css、frontend/src/site-header.{jsx,css}、frontend/tests/{showcase,public-header}.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0；完整日志 tmp/delegate/20261209-012502-host-frontend.log，末尾如下。
+```
+✔ 图片缩放与手势辅助支持滚轮、双指捏合、放大平移夹紧、复位并抑制手势结束误关 (1.6269ms)
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动并使用原生 popover 缩放样式 (2.3434ms)
+ℹ tests 91
+ℹ suites 0
+ℹ pass 91
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 18677.842
+
+[exit code 0]
+```
+- 证据：tmp/showcase-history-qa/report.json 及同目录桌面、窄屏和深色截图。主机复看 02、04、12。`python scripts/check_quality.py` 返回 227 个源文件、0 个问题，退出 0。
+- 影响：仅本地公开展示与前端测试。若要撤回产品改动，依次对 tmp/delegate/ 下的 20261209-012236-frontend.patch、20261209-011519-frontend.patch、20261209-010400-frontend.patch 执行 git apply -R。
+- 遗留：年份追问仍可能拒答，页内已注明。赛事旧回答的日期与渠道未核验，历史摘录图保留原图注。各次前端改动较多，完整补丁见上述路径。
+
+## 2026-12-09 · 统一顶栏三个展示入口
+- 时间：2026-12-09（北京时间）。分支：main。基线：3ab23db97003245ab15bc19d550b3302dacde251，沿用已确认的工作区。
+- 目标：三个同级展示入口的按钮外观与交互反馈一致。
+- 关键决策：复用公共导航按钮和展示页标签各自的共用样式，移除历史入口专用配色、间距和分隔线。
+- 结果：桌面与窄屏访客顶栏三个入口同排。键盘焦点与当前选中状态分别可见。
+- 改动文件：frontend/src/{showcase-ui.jsx,showcase.css,site-header.css,site-header.jsx}、frontend/tests/showcase.test.mjs、handoff.md。
+- 证据：`cd frontend && npm run build && npm test`，退出 0，见 tmp/delegate/20261209-013025-host-frontend.log。
+```
+✔ 图片缩放与手势辅助支持滚轮、双指捏合、放大平移夹紧、复位并抑制手势结束误关 (1.4793ms)
+✔ 展示弹窗保持顶栏独立固定、标签与返回按钮等高、桌面案例左右双区独立滚动并使用原生 popover 缩放样式 (1.8354ms)
+ℹ tests 91
+ℹ suites 0
+ℹ pass 91
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15668.2896
+
+[exit code 0]
+```
+- 证据：浏览器报告 tmp/showcase-header-unified/report.json，复看同目录 01、03、08 截图。
+- 影响：展示页导航样式，可用 `git apply -R tmp/delegate/20261209-012717-frontend.patch` 撤回本轮前端改动。
+- 遗留：无。

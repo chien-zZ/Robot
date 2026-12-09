@@ -39,7 +39,7 @@ try {
 }
 const pool = createConsolePool(settings);
 await pool.query('SELECT revision, smtp_secret FROM console_model');
-await pool.query('SELECT 1 FROM console_accounts LIMIT 0');
+await pool.query('SELECT credential_version, display_name, avatar, avatar_version FROM console_accounts LIMIT 0');
 const tracePath = resolve(directory, 'agent-trace.sqlite3');
 installTracing(() => openTraceStore(tracePath, settings.agentTrace));
 const priorEnv = resolve(root, '.qq-runtime/compose.env');

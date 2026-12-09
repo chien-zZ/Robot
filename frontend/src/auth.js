@@ -1,5 +1,6 @@
 import { api, button } from './ui.js';
-import { ECHO_LOGO_URL } from './brand.js';
+import { normalizeDisplayName, validateDisplayNameError } from './chat-api.js';
+import { mountHoloCard } from './holo-card.js';
 import { bindPasswordToggle, passwordFieldHtml } from './password-field.js';
 import { mountRegistrationAltcha } from './registration-altcha.js';
 
@@ -7,17 +8,21 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/u;
 const CODE_RE = /^\d{6}$/u;
 export const PASSWORD_RULE = '密码须为 8–20 位，包含英文字母、数字和英文标点，不能含空格。';
 const PASSWORD_CONFIRM_MISMATCH = '两次输入的密码不一致';
-const CARD_HTML = `
-  <header class="login-header">
-    <div class="brand"><img class="mark" src="${ECHO_LOGO_URL}" alt="" aria-hidden="true" width="32" height="32" decoding="async"><span>回声</span></div>
-  </header>
-  <div class="login-content"><div class="login-card">
+const LOGIN_CARD_HTML = `
+  <div class="login-card">
     <p class="eyebrow"></p>
     <h1 id="login-title"></h1>
     <p class="auth-account-pill" hidden></p>
     <p class="login-subtitle" hidden></p>
     <div class="auth-body"></div>
-  </div></div>`;
+  </div>`;
+const CARD_HTML = `
+  <div class="login-content">${LOGIN_CARD_HTML}</div>`;
+const AUTH_SPLIT_HTML = `
+  <div class="login-content has-holo">
+    <div class="login-holo-col"></div>
+    <div class="login-form-col">${LOGIN_CARD_HTML}</div>
+  </div>`;
 const FORM_HTML = `
   <div class="auth-tabs" role="tablist" aria-label="账号操作">
     <button type="button" class="auth-tab" role="tab" data-mode="login" aria-controls="credentials">登录</button>
@@ -31,6 +36,12 @@ const FORM_HTML = `
       <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="name@example.com"
         aria-describedby="auth-email-error">
       <p id="auth-email-error" class="field-error" role="alert"></p>
+    </div>
+    <div class="login-field" data-reg hidden>
+      <label for="auth-display-name">昵称</label>
+      <input id="auth-display-name" name="displayName" type="text" autocomplete="nickname"
+        placeholder="请输入昵称（1–60 个字符）" aria-describedby="auth-display-name-error">
+      <p id="auth-display-name-error" class="field-error" role="alert"></p>
     </div>
     <div class="login-field" data-reg hidden>
       <span class="login-field-label" id="auth-altcha-label">人机验证</span>
@@ -165,8 +176,7 @@ function bindSendCode(body, els, ctx, altcha) {
   });
 }
 
-function setCard(container, { eyebrow = 'Echo', heading, account, subtitle = '' }) {
-  container.innerHTML = CARD_HTML;
+function fillCard(container, { eyebrow = 'Echo', heading, account, subtitle = '' }) {
   container.querySelector('.eyebrow').textContent = eyebrow;
   container.querySelector('#login-title').textContent = heading;
   const pill = container.querySelector('.auth-account-pill');
@@ -176,6 +186,45 @@ function setCard(container, { eyebrow = 'Echo', heading, account, subtitle = '' 
   sub.hidden = !subtitle;
   sub.textContent = subtitle;
   return container.querySelector('.auth-body');
+}
+
+function setCard(container, opts) {
+  container.innerHTML = CARD_HTML;
+  return fillCard(container, opts);
+}
+
+export function mountLoginCardPreview(container) {
+  container.innerHTML = LOGIN_CARD_HTML;
+  const body = fillCard(container, {
+    heading: '登录回声',
+    subtitle: '使用邮箱与密码登录网页对话或管理台。',
+  });
+  body.innerHTML = FORM_HTML;
+  for (const node of body.querySelectorAll('[data-reg]')) node.hidden = true;
+  for (const tab of body.querySelectorAll('.auth-tab')) {
+    tab.setAttribute('aria-selected', String(tab.dataset.mode === 'login'));
+  }
+  bindPasswordToggle(body.querySelector('#auth-password'), body.querySelector('#auth-password-toggle'), {
+    showLabel: '显示密码',
+    hideLabel: '隐藏密码',
+  });
+  body.inert = true;
+  body.setAttribute('inert', '');
+  for (const input of body.querySelectorAll('input')) {
+    input.readOnly = true;
+    input.tabIndex = -1;
+  }
+  for (const btn of body.querySelectorAll('button')) {
+    btn.tabIndex = -1;
+    btn.setAttribute('aria-disabled', 'true');
+  }
+  const block = event => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  body.addEventListener('click', block, true);
+  body.querySelector('#credentials').addEventListener('submit', block, true);
+  return container.querySelector('.login-card');
 }
 
 function pendingBtn(label, pending, cls, run, onError) {
@@ -206,6 +255,8 @@ export function mountAccountBar(host, account, onLogout, onError) {
 
 async function submitForm(body, isReg, els, toggles, ctx) {
   const email = els.email.value.trim();
+  const displayName = normalizeDisplayName(els.displayName.value);
+  const displayNameMsg = isReg ? validateDisplayNameError(els.displayName.value, { emptyMessage: '请输入昵称（1–60 个字符）' }) : '';
   const code = els.code.value.trim();
   const password = els.password.value;
   const confirmPassword = els.confirmPassword.value;
@@ -217,6 +268,7 @@ async function submitForm(body, isReg, els, toggles, ctx) {
     : (!confirmPassword ? '请再次输入密码' : (confirmPassword !== password ? PASSWORD_CONFIRM_MISMATCH : ''));
   const checks = [
     [!EMAIL_RE.test(email), els.email, '请输入有效的电子邮箱地址'],
+    ...(isReg ? [[Boolean(displayNameMsg), els.displayName, displayNameMsg]] : []),
     ...(isReg ? [[!CODE_RE.test(code), els.code, '请输入 6 位数字验证码']] : []),
     [Boolean(passwordMsg), els.password, passwordMsg],
     ...(isReg ? [[Boolean(confirmMsg), els.confirmPassword, confirmMsg]] : []),
@@ -232,12 +284,23 @@ async function submitForm(body, isReg, els, toggles, ctx) {
   els.submit.textContent = isReg ? '正在注册…' : '正在登录…';
   if (isReg) {
     try {
-      await api('register', { email, code, password });
+      await api('register', { email, displayName, code, password });
     } catch (err) {
-      if (err.status === 409) fieldErr(body, els.email, err.message);
-      else if (err.message.includes('验证码')) fieldErr(body, els.code, err.message);
-      else if (err.message.includes('密码')) fieldErr(body, els.password, err.message);
-      else els.formError.textContent = err.message;
+      if (err.status === 409) {
+        fieldErr(body, els.email, err.message);
+        els.email.focus();
+      } else if (err.field === 'displayName' || err.message.includes('名称') || err.message.includes('昵称')) {
+        fieldErr(body, els.displayName, err.message);
+        els.displayName.focus();
+      } else if (err.message.includes('验证码')) {
+        fieldErr(body, els.code, err.message);
+        els.code.focus();
+      } else if (err.message.includes('密码')) {
+        fieldErr(body, els.password, err.message);
+        els.password.focus();
+      } else {
+        els.formError.textContent = err.message;
+      }
       els.submit.disabled = false;
       els.submit.textContent = '注册并登录';
       return;
@@ -264,16 +327,17 @@ async function submitForm(body, isReg, els, toggles, ctx) {
   }
 }
 
-function renderForm(ctx, { mode = 'login', email = '', notice = '', error = '', focus = 'email' } = {}) {
+function renderForm(ctx, { mode = 'login', email = '', displayName = '', notice = '', error = '', focus = 'email' } = {}) {
   const isReg = mode === 'register';
-  const body = setCard(ctx.loginEl, {
+  const formHost = ctx.ensureHoloFormShell();
+  const body = fillCard(formHost, {
     heading: isReg ? '注册账号' : '登录回声',
-    subtitle: isReg ? '使用邮箱与六位验证码创建账号，完成后自动登录。' : '使用邮箱与密码登录网页对话或管理台。',
+    subtitle: isReg ? '填写邮箱、昵称与六位验证码创建账号，完成后自动登录。' : '使用邮箱与密码登录网页对话或管理台。',
   });
   body.innerHTML = FORM_HTML;
   const q = sel => body.querySelector(sel);
   const els = {
-    email: q('#auth-email'), code: q('#auth-code'), password: q('#auth-password'),
+    email: q('#auth-email'), displayName: q('#auth-display-name'), code: q('#auth-code'), password: q('#auth-password'),
     passwordToggle: q('#auth-password-toggle'), confirmPassword: q('#auth-password-confirm'),
     confirmPasswordToggle: q('#auth-password-confirm-toggle'),
     send: q('#send-code'), submit: q('#auth-submit'), status: q('#auth-status'),
@@ -288,7 +352,7 @@ function renderForm(ctx, { mode = 'login', email = '', notice = '', error = '', 
       hideLabel: '隐藏再次输入的密码',
     }),
   ];
-  for (const input of [els.email, els.code, els.confirmPassword]) {
+  for (const input of [els.email, els.displayName, els.code, els.confirmPassword]) {
     input.addEventListener('input', () => fieldErr(body, input, ''));
   }
   els.password.addEventListener('input', () => {
@@ -306,6 +370,7 @@ function renderForm(ctx, { mode = 'login', email = '', notice = '', error = '', 
   els.password.setAttribute('aria-describedby', isReg ? 'auth-password-hint auth-password-error' : 'auth-password-error');
   els.submit.textContent = isReg ? '注册并登录' : '登录';
   els.email.value = email;
+  els.displayName.value = displayName || ctx.draftDisplayName || '';
   els.status.textContent = notice;
   els.formError.textContent = error;
 
@@ -313,12 +378,15 @@ function renderForm(ctx, { mode = 'login', email = '', notice = '', error = '', 
     const selected = tab.dataset.mode === mode;
     tab.setAttribute('aria-selected', String(selected));
     tab.addEventListener('click', () => {
-      if (!selected) renderForm(ctx, { mode: tab.dataset.mode, email: els.email.value.trim() });
+      if (selected) return;
+      if (isReg) ctx.draftDisplayName = els.displayName.value;
+      renderForm(ctx, { mode: tab.dataset.mode, email: els.email.value.trim(), displayName: ctx.draftDisplayName });
     });
     tab.addEventListener('keydown', event => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
       event.preventDefault();
-      renderForm(ctx, { mode: isReg ? 'login' : 'register', email: els.email.value.trim() });
+      if (isReg) ctx.draftDisplayName = els.displayName.value;
+      renderForm(ctx, { mode: isReg ? 'login' : 'register', email: els.email.value.trim(), displayName: ctx.draftDisplayName });
       ctx.loginEl.querySelector('.auth-tab[aria-selected="true"]')?.focus();
     });
   }
@@ -338,16 +406,44 @@ function renderForm(ctx, { mode = 'login', email = '', notice = '', error = '', 
     els.status.textContent = '';
     submitForm(body, isReg, els, toggles, ctx);
   });
-  (focus === 'password' ? els.password : els.email).focus();
+  if (!ctx.loginEl?.ownerDocument?.querySelector('dialog.showcase-dialog[open]')) {
+    (focus === 'password' ? els.password : els.email).focus();
+  }
 }
 
 export function createSessionGate({ loginEl, appEl, onSession, onUnauthenticated, onAuthenticated, onLogout }) {
   let config = {};
   let handle;
   let checkSeq = 0;
+  let holoMount = null;
+  let holoHost = null;
+  const unmountHolo = () => {
+    holoMount?.unmount();
+    holoMount = null;
+    holoHost = null;
+  };
+  const Observer = loginEl?.ownerDocument?.defaultView?.MutationObserver ?? globalThis.MutationObserver;
+  if (Observer && loginEl) {
+    new Observer(() => {
+      if (loginEl.hidden) unmountHolo();
+    }).observe(loginEl, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  const ensureHoloFormShell = () => {
+    const existingCol = loginEl.querySelector('.login-form-col');
+    if (holoMount && holoHost?.isConnected && existingCol?.querySelector('.login-card')) {
+      return existingCol;
+    }
+    unmountHolo();
+    loginEl.innerHTML = AUTH_SPLIT_HTML;
+    holoHost = loginEl.querySelector('.login-holo-col');
+    holoMount = mountHoloCard(holoHost);
+    return loginEl.querySelector('.login-form-col');
+  };
   const ctx = {
     loginEl,
     resendUntil: 0,
+    ensureHoloFormShell,
+    unmountHolo,
     stopTimer() {
       clearInterval(handle);
       handle = undefined;
@@ -366,6 +462,7 @@ export function createSessionGate({ loginEl, appEl, onSession, onUnauthenticated
   };
   const showCard = ({ eyebrow, heading, account, subtitle, status = '', error = '', actions = [] }) => {
     ctx.stopTimer();
+    unmountHolo();
     if (appEl) appEl.hidden = true;
     loginEl.hidden = false;
     const body = setCard(loginEl, { eyebrow, heading, account, subtitle });
@@ -378,7 +475,9 @@ export function createSessionGate({ loginEl, appEl, onSession, onUnauthenticated
       const bar = Object.assign(document.createElement('div'), { className: 'actions auth-actions' });
       bar.append(...actions.map(build => build(msg => { errEl.textContent = msg; })));
       body.append(bar);
-      bar.querySelector('a, button')?.focus();
+      if (!loginEl?.ownerDocument?.querySelector('dialog.showcase-dialog[open]')) {
+        bar.querySelector('a, button')?.focus();
+      }
     }
   };
   async function check({ notice = '' } = {}) {
@@ -402,6 +501,8 @@ export function createSessionGate({ loginEl, appEl, onSession, onUnauthenticated
     showApp() {
       checkSeq++;
       ctx.stopTimer();
+      ctx.draftDisplayName = '';
+      unmountHolo();
       loginEl.hidden = true;
       if (appEl) appEl.hidden = false;
     },

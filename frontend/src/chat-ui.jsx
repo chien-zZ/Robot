@@ -1,40 +1,17 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Input, theme } from 'antd';
-import { StyleProvider } from '@ant-design/cssinjs';
-import antdZhRaw from 'antd/locale/zh_CN.js';
-import { Prompts, Sender, Welcome, XProvider } from '@ant-design/x';
-import xZhRaw from '@ant-design/x/es/locale/zh_CN.js';
+import { Button, Input } from 'antd';
+import { Prompts, Sender, Welcome } from '@ant-design/x';
 import { ECHO_LOGO_URL } from './brand.js';
-import { ShowcaseWorkspace } from './showcase-ui.jsx';
+import { EchoThemeProvider } from './theme-provider.jsx';
+import { SiteChrome } from './site-header.jsx';
+import { ChatSidebar } from './chat-sidebar.jsx';
 
-const LOCALE = { ...(antdZhRaw?.default ?? antdZhRaw), ...(xZhRaw?.default ?? xZhRaw) };
-const TOKENS = [
-  ['colorPrimary', '--accent'], ['colorPrimaryHover', '--accent-hover'],
-  ['colorBgBase', '--bg-base'], ['colorBgLayout', '--bg-base'],
-  ['colorBgContainer', '--bg-elevated'], ['colorBgElevated', '--bg-elevated'],
-  ['colorFillSecondary', '--bg-subtle'], ['colorFillTertiary', '--hover-bg'],
-  ['colorText', '--text-primary'], ['colorTextSecondary', '--text-secondary'], ['colorTextTertiary', '--text-tertiary'],
-  ['colorBorder', '--control-border'], ['colorBorderSecondary', '--separator'],
-  ['colorError', '--danger'], ['colorSuccess', '--accent'], ['colorLink', '--accent'],
-  ['colorLinkHover', '--accent-hover'], ['boxShadowSecondary', '--shadow-card'],
-];
 const PROMPTS = [
   { key: 'hotel', label: '出差住宿报销标准是什么？', prompt: '出差住宿报销标准是什么？' },
   { key: 'remind', label: '明天上午九点提醒我提交周报', prompt: '帮我设一个明天上午九点的提醒，提交周报' },
   { key: 'ticket', label: '电子客票报销需要哪些材料？', prompt: '电子客票报销需要哪些材料？' },
 ];
-
-function readCssTokens() {
-  if (typeof document === 'undefined' || !document.documentElement) return {};
-  const css = getComputedStyle(document.documentElement);
-  const out = {};
-  for (const [token, varName] of TOKENS) {
-    const val = css.getPropertyValue(varName).trim();
-    if (val) out[token] = val;
-  }
-  return out;
-}
 
 const Glyph = ({ path }) => (
   <span className="action-glyph" aria-hidden="true">
@@ -50,7 +27,7 @@ const ChatTextArea = React.forwardRef((props, ref) => (
 
 const ALERT_GLYPH = 'M8 5.25v3.5M8 11.25h.01M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Z';
 
-function HistoryStateView({ state, onRetry }) {
+function HistoryStateView({ state, onRetry, onRetryThreads }) {
   if (state.hasTurns) return null;
   if (state.historyState === 'loading') {
     return (
@@ -67,18 +44,22 @@ function HistoryStateView({ state, onRetry }) {
       </div>
     );
   }
-  if (state.historyState !== 'error' && state.historyState !== 'forbidden') return null;
+  if (!['error', 'forbidden', 'not_found'].includes(state.historyState)) return null;
   const forbidden = state.historyState === 'forbidden';
+  const notFound = state.historyState === 'not_found';
+  const title = forbidden ? '无法查看历史对话' : (notFound ? '未找到该对话' : '历史对话加载失败');
+  const retryHandler = notFound ? onRetryThreads : onRetry;
+  const retryText = notFound ? '刷新对话列表' : '重新加载';
   return (
-    <div id="history-state" className={`chat-history-state ${forbidden ? 'is-forbidden' : 'is-error'}`} role="alert">
+    <div id="history-state" className={`chat-history-state is-${state.historyState}`} role="alert">
       <div className="history-state-card">
         <span className="history-state-mark" aria-hidden="true"><Glyph path={ALERT_GLYPH} /></span>
-        <h2 className="history-state-title">{forbidden ? '无法查看历史对话' : '历史对话加载失败'}</h2>
+        <h2 className="history-state-title">{title}</h2>
         <p className="history-state-desc">{state.historyError}</p>
-        {!forbidden ? <p className="history-state-hint">你仍可在下方直接发送新消息。</p> : null}
-        {!forbidden && onRetry ? (
+        {!forbidden && !notFound ? <p className="history-state-hint">你仍可在下方直接发送新消息。</p> : null}
+        {!forbidden && retryHandler ? (
           <div className="history-state-actions">
-            <Button type="primary" className="history-retry-btn" onClick={onRetry}>重新加载</Button>
+            <Button type="primary" className="history-retry-btn" onClick={retryHandler}>{retryText}</Button>
           </div>
         ) : null}
       </div>
@@ -87,20 +68,17 @@ function HistoryStateView({ state, onRetry }) {
 }
 
 export function EchoChatWidgets({
-  messagesEl, composerEl, headerEl, overlayEl, glyphs, state, onSubmit, onCancel, onCancelEdit, onRetryHistory, onChangeInput,
+  siteHeaderEl, messagesEl, composerEl, overlayEl,
+  sidebarBodyEl, drawerEl, mainEl, accountModalEl,
+  glyphs, state, sessionKey,
+  onSubmit, onCancel, onCancelEdit, onRetryHistory, onChangeInput,
+  onSelectThread, onNewThread, onRetryThreads, onToggleDrawer,
+  onAccountAction, onRetryProfile, onSaveProfile, onUploadAvatar, onChangePassword, onCloseModal,
 }) {
-  const mq = typeof window !== 'undefined' ? window.matchMedia?.('(prefers-color-scheme: dark)') : null;
-  const [dark, setDark] = React.useState(Boolean(mq?.matches));
   const formRef = React.useRef(null);
+  const navToggleRef = React.useRef(null);
   const submitRef = React.useRef(onSubmit);
   submitRef.current = onSubmit;
-
-  React.useEffect(() => {
-    if (!mq) return undefined;
-    const onChange = e => setDark(e.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
 
   React.useEffect(() => {
     const form = formRef.current;
@@ -110,17 +88,49 @@ export function EchoChatWidgets({
     return () => form.removeEventListener('submit', handler);
   }, []);
 
-  const cfg = React.useMemo(() => ({
-    algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
-    token: { fontSize: 15, lineHeight: 1.6, borderRadius: 10, borderRadiusLG: 16, ...readCssTokens() },
-  }), [dark]);
   const canSend = Boolean(state.input.trim());
+  const signedIn = Boolean(state.account);
 
   return (
-    <StyleProvider mock="server">
-      <XProvider theme={cfg} locale={LOCALE}>
+    <EchoThemeProvider>
+      <SiteChrome
+        headerEl={siteHeaderEl}
+        overlayEl={overlayEl}
+        modalEl={accountModalEl}
+        closeLabel={signedIn ? '返回对话' : '返回登录'}
+        showNavToggle={signedIn}
+        navToggleClassName="chat-drawer-toggle"
+        navToggleLabel="打开对话列表"
+        navOpen={state.drawerOpen}
+        navToggleRef={navToggleRef}
+        onToggleNav={() => onToggleDrawer(!state.drawerOpen)}
+        sessionKey={sessionKey}
+        account={state.account}
+        profile={state.profile}
+        profileState={state.profileState}
+        profileError={state.profileError}
+        activeModal={state.activeModal}
+        loggingOut={state.loggingOut}
+        onAccountAction={onAccountAction}
+        onRetryProfile={onRetryProfile}
+        onSaveProfile={onSaveProfile}
+        onUploadAvatar={onUploadAvatar}
+        onChangePassword={onChangePassword}
+        onCloseModal={onCloseModal}
+      />
+      <ChatSidebar
+        sidebarBodyEl={sidebarBodyEl}
+        drawerEl={drawerEl}
+        mainEl={mainEl}
+        navToggleRef={navToggleRef}
+        state={state}
+        onSelectThread={onSelectThread}
+        onNewThread={onNewThread}
+        onRetryThreads={onRetryThreads}
+        onToggleDrawer={onToggleDrawer}
+      />
       {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
-        <HistoryStateView state={state} onRetry={onRetryHistory} />,
+        <HistoryStateView state={state} onRetry={onRetryHistory} onRetryThreads={onRetryThreads} />,
         messagesEl,
       ) : null}
       {state.showEmpty && messagesEl ? createPortal(
@@ -165,8 +175,6 @@ export function EchoChatWidgets({
         </form>,
         composerEl,
       ) : null}
-      <ShowcaseWorkspace headerEl={headerEl} overlayEl={overlayEl} />
-      </XProvider>
-    </StyleProvider>
+    </EchoThemeProvider>
   );
 }

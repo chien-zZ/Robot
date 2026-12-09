@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { model } from '../src/model.js';
 import { api } from '../src/ui.js';
@@ -479,25 +481,21 @@ test('删除候选提供可撤销横幅并按原位置与原输入恢复，保�
 
 test('已登录态遇到 401 退回登录页时展示会话过期提示', async t => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  const dom = new JSDOM(html, { url: 'http://localhost/#model' });
-  const originalFetch = globalThis.fetch;
-  globalThis.window = dom.window;
-  globalThis.document = dom.window.document;
-  globalThis.location = dom.window.location;
-  globalThis.customElements = dom.window.customElements;
-  globalThis.HTMLElement = dom.window.HTMLElement;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-    dom.window.close();
-    delete globalThis.window;
-    delete globalThis.document;
-    delete globalThis.location;
-    delete globalThis.customElements;
-    delete globalThis.HTMLElement;
-  });
+  const appBundle = buildSync({
+    entryPoints: [fileURLToPath(new URL('../src/app.js', import.meta.url))],
+    bundle: true, format: 'esm', write: false,
+  }).outputFiles[0].text;
+  const dom = new JSDOM(html, { url: 'http://localhost/#model', runScripts: 'outside-only' });
+  const { window } = dom;
+  const { document } = window;
+  window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  window.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} };
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  t.after(() => dom.window.close());
 
-  globalThis.fetch = async (url, options) => {
+  window.fetch = async (url, options) => {
     if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
+    if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
     if (url === '/api/auth/config') return json({}, 404);
     if (url === '/api/bots') return json([]);
     if (url === '/api/model' && !options?.method) {
@@ -505,7 +503,7 @@ test('已登录态遇到 401 退回登录页时展示会话过期提示', async 
     }
     return json({ message: '请登录管理员账号' }, 401);
   };
-  await import(`../src/app.js?t=${Date.now()}`);
+  window.eval('"use strict";\n' + appBundle);
   await tick();
   await tick();
   assert.equal(document.querySelector('#shell').hidden, false);

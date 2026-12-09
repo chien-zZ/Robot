@@ -1,0 +1,323 @@
+.holo-stage {
+  --holo-w: min(22.25rem, calc(100vw - 2 * var(--workspace-gutter)));
+  --holo-radius: 1.25rem;
+  --holo-inner-radius: 0.75rem;
+  --card-rx: 0deg;
+  --card-ry: 0deg;
+  --lenticular-mix: 0;
+  --lenticular-inv: 1;
+  --lenticular-flash: 0;
+  --holo-opacity: 0.36;
+  --holo-angle: 118deg;
+  --metal-angle: 32deg;
+  --pointer-x: 50%;
+  --pointer-y: 50%;
+  --bg-x: 0px;
+  --bg-y: 0px;
+  --proj-x: 0px;
+  --proj-y: 10px;
+  --subj-x: 0px;
+  --subj-y: 0px;
+  --fg-x: 0px;
+  --fg-y: 0px;
+  --shadow-x: 0px;
+  --shadow-y: 22px;
+  position: relative;
+  inline-size: var(--holo-w);
+  aspect-ratio: 5 / 7;
+  perspective: 1150px;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: pointer;
+  border-radius: var(--holo-radius);
+}
+
+.holo-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 8px;
+}
+
+.holo-card-shadow {
+  position: absolute;
+  inset: 6% 7% 2%;
+  border-radius: var(--holo-radius);
+  background: radial-gradient(ellipse at center, rgba(6, 20, 18, 0.44) 0%, rgba(6, 20, 18, 0.16) 54%, transparent 78%);
+  filter: blur(22px);
+  transform: translate3d(var(--shadow-x), var(--shadow-y), -40px) scale(0.95);
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.holo-stage.is-interacting .holo-card-shadow {
+  transition-duration: 70ms;
+  transition-timing-function: linear;
+}
+
+.holo-stage.is-auto .holo-card-shadow {
+  transition-duration: 0ms;
+}
+
+.holo-card-body {
+  position: relative;
+  inline-size: 100%;
+  block-size: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--card-rx)) rotateY(var(--card-ry));
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.holo-stage.is-interacting .holo-card-body {
+  transition-duration: 65ms;
+  transition-timing-function: linear;
+}
+
+.holo-stage.is-auto .holo-card-body {
+  transition-duration: 0ms;
+}
+
+.holo-face {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--holo-radius);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform-style: preserve-3d;
+}
+
+.holo-face-front {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: center;
+  padding: 1.5rem 1.375rem;
+  transform: translateZ(1px);
+  color: #eef6f4;
+}
+
+.holo-chassis {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--holo-radius);
+  background:
+    radial-gradient(circle at var(--pointer-x) var(--pointer-y), rgba(45, 198, 168, 0.22), transparent 56%),
+    linear-gradient(155deg, #10201f 0%, #091213 48%, #101622 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.holo-frame-bezel {
+  position: absolute;
+  inset: 0.625rem;
+  border-radius: var(--holo-inner-radius);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: linear-gradient(
+    var(--holo-angle),
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0) 35%,
+    rgba(92, 224, 200, 0.08) 100%
+  );
+  pointer-events: none;
+}
+
+.holo-surface-fx {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--holo-radius);
+  overflow: hidden;
+  pointer-events: none;
+  transform: translateZ(2px);
+}
+
+.holo-lenticular-ribs {
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 0px,
+    rgba(255, 255, 255, 0.05) 1px,
+    rgba(0, 0, 0, 0.06) 1px,
+    rgba(0, 0, 0, 0.06) 3px
+  );
+  opacity: 0.52;
+  mix-blend-mode: overlay;
+}
+
+.holo-lenticular-flash {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    102deg,
+    transparent 18%,
+    rgba(255, 255, 255, 0.34) 47%,
+    rgba(104, 240, 214, 0.32) 53%,
+    transparent 82%
+  );
+  opacity: calc(var(--lenticular-flash) * 0.42);
+  mix-blend-mode: screen;
+}
+
+.holo-rainbow-foil {
+  position: absolute;
+  inset: -26%;
+  background:
+    linear-gradient(
+      var(--holo-angle),
+      transparent 10%,
+      rgba(255, 72, 150, 0.92) 25%,
+      rgba(255, 212, 74, 0.92) 37%,
+      rgba(66, 248, 198, 0.94) 49%,
+      rgba(68, 174, 255, 0.94) 61%,
+      rgba(182, 114, 255, 0.92) 73%,
+      transparent 88%
+    ),
+    repeating-linear-gradient(
+      calc(var(--holo-angle) + 12deg),
+      rgba(255, 92, 168, 0.42) 0px,
+      rgba(255, 224, 96, 0.42) 10px,
+      rgba(72, 246, 200, 0.44) 20px,
+      rgba(86, 178, 255, 0.44) 30px,
+      rgba(186, 122, 255, 0.42) 40px,
+      rgba(255, 92, 168, 0.42) 50px
+    ),
+    repeating-linear-gradient(
+      calc(var(--holo-angle) - 72deg),
+      rgba(255, 255, 255, 0.18) 0px,
+      rgba(255, 255, 255, 0.18) 1.5px,
+      transparent 1.5px,
+      transparent 6px
+    );
+  background-size: 210% 210%, 160% 160%, 100% 100%;
+  background-position: var(--pointer-x) var(--pointer-y), var(--pointer-x) var(--pointer-y), center;
+  mix-blend-mode: color-dodge;
+  opacity: calc(0.26 + var(--holo-opacity) * 0.68);
+  mask-image: radial-gradient(
+    ellipse 86% 74% at var(--pointer-x) var(--pointer-y),
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.7) 52%,
+    rgba(0, 0, 0, 0.24) 100%
+  );
+}
+
+.holo-sparkle-grain {
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 22% 28%, rgba(255, 255, 255, 0.75) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 74% 34%, rgba(162, 255, 232, 0.72) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 64% 72%, rgba(255, 224, 150, 0.7) 0 1px, transparent 1.6px),
+    radial-gradient(circle at 31% 66%, rgba(182, 198, 255, 0.72) 0 1px, transparent 1.6px);
+  background-size: 56px 56px, 74px 74px, 64px 64px, 82px 82px;
+  background-position: var(--pointer-x) var(--pointer-y);
+  mix-blend-mode: screen;
+  opacity: calc(var(--holo-opacity) * 0.45);
+}
+
+.holo-specular-sheen {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle 58% at var(--pointer-x) var(--pointer-y),
+    rgba(255, 255, 255, 0.42) 0%,
+    rgba(255, 255, 255, 0.12) 32%,
+    transparent 68%
+  );
+  mix-blend-mode: overlay;
+  opacity: calc(0.45 + var(--holo-opacity) * 0.55);
+}
+
+.holo-ornament {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .625rem;
+  transform: translateZ(14px);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.holo-axis-line {
+  flex: 1 1 auto;
+  max-inline-size: 4.5rem;
+  block-size: 1px;
+  background: linear-gradient(90deg, transparent, rgba(164, 238, 224, 0.42), transparent);
+}
+
+.holo-axis-diamond {
+  inline-size: 6px;
+  block-size: 6px;
+  transform: rotate(45deg);
+  border: 1px solid rgba(176, 244, 230, 0.72);
+  background: rgba(114, 240, 216, calc(0.24 + var(--lenticular-inv) * 0.48));
+  box-shadow: 0 0 10px rgba(255, 212, 128, calc(var(--lenticular-mix) * 0.68));
+  transition: background-color 180ms ease-out, box-shadow 180ms ease-out, border-color 180ms ease-out;
+}
+
+.holo-stage[data-lenticular="B"] .holo-axis-diamond {
+  border-color: rgba(255, 218, 134, 0.85);
+  background: rgba(255, 214, 128, 0.65);
+}
+
+.holo-ornament-bottom {
+  gap: .5rem;
+  padding-block: .25rem;
+}
+
+.holo-lens-pip {
+  display: block;
+  block-size: 4px;
+  border-radius: 999px;
+  transition: inline-size 200ms ease-out, opacity 200ms ease-out, background-color 200ms ease-out, box-shadow 200ms ease-out;
+}
+
+.holo-lens-pip-a {
+  inline-size: 1.75rem;
+  background: rgba(114, 240, 216, 0.9);
+  box-shadow: 0 0 12px rgba(72, 224, 196, 0.52);
+  opacity: calc(0.32 + var(--lenticular-inv) * 0.68);
+}
+
+.holo-lens-pip-b {
+  inline-size: .5rem;
+  background: rgba(255, 214, 128, 0.92);
+  box-shadow: 0 0 12px rgba(255, 198, 108, 0.56);
+  opacity: calc(0.28 + var(--lenticular-mix) * 0.72);
+}
+
+.holo-stage[data-lenticular="B"] .holo-lens-pip-a {
+  inline-size: .5rem;
+}
+
+.holo-stage[data-lenticular="B"] .holo-lens-pip-b {
+  inline-size: 1.75rem;
+}
+
+.holo-stage[data-reduced-motion="true"] .holo-card-body,
+.holo-stage[data-reduced-motion="true"] .holo-layer,
+.holo-stage[data-reduced-motion="true"] .holo-card-shadow,
+.holo-stage[data-reduced-motion="true"] .holo-scene,
+.holo-stage[data-reduced-motion="true"] .holo-axis-diamond,
+.holo-stage[data-reduced-motion="true"] .holo-lens-pip,
+.preview-shell[data-reduced-motion="true"] .holo-card-body,
+.preview-shell[data-reduced-motion="true"] .holo-layer,
+.preview-shell[data-reduced-motion="true"] .holo-card-shadow,
+.preview-shell[data-reduced-motion="true"] .holo-scene,
+.preview-shell[data-reduced-motion="true"] .holo-axis-diamond,
+.preview-shell[data-reduced-motion="true"] .holo-lens-pip {
+  transition-duration: 0.01ms;
+}
+
+@media (max-width: 54rem) {
+  .holo-stage {
+    --holo-w: min(20.5rem, calc(100vw - 2 * var(--workspace-gutter)));
+  }
+}
+
+@media (forced-colors: active) {
+  .holo-chassis,
+  .holo-face-back {
+    border: 2px solid CanvasText;
+  }
+}

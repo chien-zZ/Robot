@@ -15,9 +15,9 @@ export function accountFixture(sendCode = async () => {}, options) {
   const accounts = {
     credentials: async email => users.get(email),
     account: async id => [...users.values()].find(user => user.id === id),
-    async register(email, hash) {
+    async register(email, hash, displayName) {
       if (users.has(email)) return undefined;
-      const user = { id: crypto.randomUUID(), email, role: 'user', password_hash: hash };
+      const user = { id: crypto.randomUUID(), email, role: 'user', password_hash: hash, display_name: displayName };
       users.set(email, user);
       return user;
     },

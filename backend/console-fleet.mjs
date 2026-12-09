@@ -5,23 +5,26 @@ import { replyRuntime } from './reply.mjs';
 import { reviewReply } from './reply-review.mjs';
 import { problem } from './http-errors.mjs';
 import { startWechat } from './wechat.mjs';
-
-const webAccount = 'web-chat';
-const webConversation = id => ({ platform: 'web', account: webAccount, kind: 'friend', chat: id });
+import { webAccount, webConversation } from './web-threads.mjs';
 
 function webChannel(replies, store) {
   const handle = replies.handler(event => ({ web: { friends: [event.chat] }, reply: event.settings }),
     (text, cfg, ...args) => store.answer(cfg.reply, text, ...args), reviewReply, webAccount);
   return {
-    async answer(id, messageId, text, settings, turn) {
+    threads: replies.threads,
+    reserve: (id, thread, messageId) => replies.reserve(webConversation(id, thread), messageId),
+    async answer(id, messageId, text, settings, turn, thread) {
       let answer;
-      await handle({ ...webConversation(id), sender: id, id: messageId, text, settings, turn },
+      const saved = () => replies.threads.note(id, thread);
+      const release = () => replies.release(webConversation(id, thread), messageId);
+      const event = { ...webConversation(id, thread), sender: id, id: messageId, text, settings, turn, saved, release, webReserved: true };
+      await handle(event,
         reply => { if (turn?.signal?.aborted) return false; answer = reply; }, turn ? () => !turn.signal.aborted : undefined);
       if (typeof answer !== 'string') throw problem(502, '网页未收到回复，请重试。');
       return answer;
     },
     reminders: id => replies.reminders.delivered(webAccount, 'web', webAccount, id),
-    transcript: id => replies.transcript(webConversation(id)),
+    transcript: (id, thread) => replies.transcript(webConversation(id, thread)),
   };
 }
 

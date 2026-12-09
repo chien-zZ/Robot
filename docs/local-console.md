@@ -10,11 +10,11 @@ Linux 服务器上的安装、SSH 访问和开机自启见[回声服务器部署
 
 ## 本机启动（Windows PowerShell）
 
-以下命令都在项目根目录执行。准备 Node.js 24.15+（24.x）、Python 3、Docker Compose V2，并先启动 Docker。使用 QQ 时，本机需要导入 NapCat v4.18.42 镜像。每条命令成功后再执行下一条。
+以下命令都在项目根目录执行。准备 Node.js 24.15+（24.x）、Python 3.10+、Docker Compose V2，并先启动 Docker。使用 QQ 时，本机需要导入 NapCat v4.18.42 镜像。每条命令成功后再执行下一条。
 
 ### 首次启动
 
-1. 安装依赖、构建网页，生成本地配置并启动 PostgreSQL。
+1. 安装依赖、构建网页，准备数据库迁移工具。
 
 ```powershell
 npm --prefix backend ci
@@ -22,13 +22,12 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r backend/console-db/requirements.txt
-.\.venv\Scripts\python scripts/setup_console.py --deploy-database
 ```
 
-2. 看到 `数据库已就绪` 后，确认目标为本地专用数据库 `echo_console`（宿主机默认端口 `25433`），执行已授权的初始化迁移。
+2. 执行已授权的数据库初始化。命令会先准备本地专用 PostgreSQL、核对数据库身份，再备份并迁移到当前代码版本。默认数据库为 `echo_console`，宿主机默认端口为 `25433`。
 
 ```powershell
-.\.venv\Scripts\python -m alembic -c backend/console-db/alembic.ini upgrade head
+npm --prefix backend run db:upgrade
 ```
 
 3. 迁移成功后启动管理台。首次同时启用知识库和网页对话时，使用[知识库和网页对话](#知识库和网页对话)中的启动步骤。
@@ -39,15 +38,15 @@ node backend/console.mjs
 
 ### 后续启动
 
-首次初始化完成后，先启动已配置的容器，确认 PostgreSQL 就绪。
+在项目根目录先执行数据库命令。代码包含待执行的迁移或仍使用旧库名时，先关闭管理台及其他数据库连接。数据库命令成功后，再启动已配置的其他容器、后端与前端。数据库命令失败时，修复问题后重试。
 
 ```powershell
+npm --prefix backend run db:upgrade
+if ($LASTEXITCODE -ne 0) { throw '管理台数据库准备失败' }
 docker compose -f .qq-console/compose.json up -d --no-recreate
-$db = python scripts/setup_console.py --database-name
-docker compose -f .qq-console/compose.json exec -T database psql -XwAt -U postgres -d $db -c "SELECT 1"
 ```
 
-查询返回 `1` 后，在项目根目录分别打开 PowerShell 窗口，每个窗口执行一条命令。
+分别打开 PowerShell 窗口，每个窗口执行一条命令。
 
 ```powershell
 # 后端终端
@@ -66,9 +65,13 @@ npm --prefix frontend run dev -- --app chat
 
 浏览器访问管理台 `http://127.0.0.1:5173/` 或网页聊天 `http://127.0.0.1:9090/`。两套前端都代理到 `127.0.0.1:8080`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
 
-更换代码版本时，根据版本变更重新安装依赖。已有本地安装切换数据库名称时，先停止管理台和其他数据库写入方，再执行首次启动中的 `--deploy-database` 与 Alembic 步骤。备份、错误处理和回退见[数据库名称切换](deploy-console.md#数据库名称切换)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
+更换代码版本时，根据版本变更重新安装依赖。数据库命令在 Windows 和 Linux 上相同。备份保留、库名切换和回退见[更新与备份](deploy-console.md#6-更新与备份)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
+
+若需单独检查迁移工具能否启动，可运行 `npm --prefix backend run db:upgrade -- --help`。该命令加载项目 `.venv` 中的数据库依赖并显示帮助，不连接 Docker 或数据库。
 
 ### 打开与停止管理台
+
+管理台和网页聊天使用同一套页头。未登录时，两个入口都可浏览「功能介绍」和精选的「对话测试案例」。登录后，可通过页头右上角的账号菜单编辑个人资料、更换头像、修改密码或退出登录。
 
 使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8080](http://127.0.0.1:8080/)，可通过 `.qq-console/settings.json` 中的 `port` 配置。浏览器会话有效期八小时，退出或进程重启后需重新登录。
 
@@ -104,7 +107,7 @@ node scripts/setup_console_admin.mjs
 | --- | --- |
 | `GET /api/register/challenge` | 无需登录。返回不可缓存的 ALTCHA v2 挑战 `{ parameters, signature }`，算法为 `PBKDF2/SHA-256`。 |
 | `POST /api/register/code` | 同源 JSON `{ "email": "user@example.test", "altcha": "…" }`。发送邮件成功后返回 `{ "ok": true }`。 |
-| `POST /api/register` | 同源 JSON `{ "email": "user@example.test", "code": "123456", "password": "…" }`。仍由六位邮件验证码校验邮箱。 |
+| `POST /api/register` | 同源 JSON `{ "email": "user@example.test", "code": "123456", "password": "…", "displayName": "林晓" }`。`displayName` 为必填昵称，与编辑个人资料使用同一校验规则。邮箱通过六位邮件验证码校验。 |
 
 前端用 ALTCHA widget 3.x 的 `challenge` 属性指向 `/api/register/challenge`，读取 `verified` 事件的 `detail.payload`，原样提交为 `altcha`。每次发送或重发都需要新凭证。提交后清空保存的凭证并重置组件，保留表单内容。
 
@@ -226,7 +229,7 @@ Invoke-RestMethod -Method Post -WebSession $robotSession -Headers $headers -InFi
   -Uri 'http://127.0.0.1:8080/v1/documents?filename=manual.md&visibility=workspace'
 ```
 
-在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，用户登录 [网页对话](http://127.0.0.1:9090/) 后可选择模式。启用 SMTP 后，用户完成人机验证并获取六位邮件验证码即可注册。验证码 10 分钟内有效，最多尝试五次，两次发送至少间隔一分钟。聊天上下文和提醒按账号 ID 隔离。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
+在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，用户登录 [网页对话](http://127.0.0.1:9090/) 后可选择模式。启用 SMTP 后，用户完成人机验证并获取六位邮件验证码即可注册。验证码 10 分钟内有效，最多尝试五次，两次发送至少间隔一分钟。网页对话和提醒归当前登录账号所有。历史、消息去重和模型上下文按会话隔离，提醒在同一账号下共享。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
 
 对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源、账号和问答接口。
 
@@ -235,7 +238,13 @@ Invoke-RestMethod -Method Post -WebSession $robotSession -Headers $headers -InFi
 | 接口 | 权限 | 响应 |
 | --- | --- | --- |
 | `GET /api/admin/users` | 管理员 | `{ users: [{ id, email, role }] }`，按邮箱排序，仅管理台后端开放。 |
-| `GET /api/chat/history` | 已登录账号 | `{ history: [{ question, reply }] }`，从现有消息库读取当前账号留存的网页对话，按最早到最新排列。启用网页对话的后端和本地开发共用 API 提供此接口。 |
+| `GET /api/chat/threads` | 已登录账号 | `{ threads: [{ id, title, updatedAt }] }`，按最近活动排序。升级前的网页历史保留在同一账号的 `legacy` 会话。 |
+| `POST /api/chat/threads` | 已登录账号 | 提交 `{}`，返回 `{ thread: { id, title, updatedAt } }`。从当前留存的第一轮问答提取会话标题。 |
+| `GET /api/chat/history?threadId=…` | 已登录账号 | `{ history: [{ question, reply }] }`，最多 256 轮，按最早到最新排列。省略会话编号时读取原有网页会话。 |
+| `POST /api/chat` | 已登录账号 | 可指定 `threadId`、用于去重的 `requestId` UUID 和用于流式修订的 `revises`。省略会话编号时继续原有网页会话。 |
+| `GET /api/me/profile`、`POST /api/me/profile` | 已登录账号 | 返回 `{ displayName, avatarUrl }`。未设置昵称时，`displayName` 返回账号邮箱。未设置头像时，`avatarUrl` 为 `null`。`POST` 提交 `{ displayName }` 保存昵称，去除首尾空白后须为 1–60 个字符，且不得包含控制字符或换行分隔符。 |
+| `GET /api/me/avatar`、`PUT /api/me/avatar` | 已登录账号 | 上传至多 2 MiB 的静态 PNG、JPEG 或 WebP 原始字节，任一边不超过 4096 像素。上传返回更新后的个人资料，读取返回 WebP。 |
+| `POST /api/me/password` | 已登录账号 | 提交 `{ currentPassword, newPassword }`。成功后当前和其他登录会话均失效，请使用新密码登录。 |
 | `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。后端直出且聊天服务未启用时，`chatUrl` 为 `null`。 |
 
 导航接口返回回环地址。经 SSH 转发或 HTTPS 反向代理访问时，请使用映射后的地址打开对应页面。

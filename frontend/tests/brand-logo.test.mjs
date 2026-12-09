@@ -85,7 +85,7 @@ test('单一规范 SVG 资产与构建/开发服务配置一致，且源码无�
 });
 
 test('管理端与对话端 HTML 均声明 SVG favicon 且使用规范品牌标志，保留无关功能图标', () => {
-  for (const [name, html, expectedMarks] of [['index.html', adminHtml, 2], ['chat.html', chatHtml, 1]]) {
+  for (const [name, html, expectedMarks] of [['index.html', adminHtml, 1], ['chat.html', chatHtml, 0]]) {
     const dom = new JSDOM(html);
     const { document } = dom.window;
     const icon = document.querySelector('head link[rel="icon"]');
@@ -96,9 +96,7 @@ test('管理端与对话端 HTML 均声明 SVG favicon 且使用规范品牌标�
     const marks = [...document.querySelectorAll('.brand .mark')];
     assert.equal(marks.length, expectedMarks, `${name} brand mark count`);
     for (const mark of marks) assertDecorativeLogoImg(mark, `${name} brand mark`);
-    if (name === 'index.html') {
-      assert.ok(document.querySelector('#nav-toggle svg path'), 'mobile menu icon must stay intact');
-    }
+    assert.ok(document.querySelector('#site-header-root'), `${name} should provide persistent site header root`);
     dom.window.close();
   }
 });
@@ -110,10 +108,10 @@ test('共享登录/注册与状态页、对话欢迎态及展示弹窗顶部均�
     return json({}, 404);
   });
   await tick();
-  assertDecorativeLogoImg(adminDoc.querySelector('#login .login-header .brand .mark'), 'login brand mark');
+  assertDecorativeLogoImg(adminDoc.querySelector('#site-header-root .site-header .site-brand .mark'), 'login brand mark');
   adminDoc.querySelector('.auth-tab[data-mode="register"]').click();
   await tick();
-  assertDecorativeLogoImg(adminDoc.querySelector('#login .login-header .brand .mark'), 'register brand mark');
+  assertDecorativeLogoImg(adminDoc.querySelector('#site-header-root .site-header .site-brand .mark'), 'register brand mark');
 
   const chatDoc = mountDom(t, chatHtml, chatBundle, 'http://127.0.0.1:9090/', async url => {
     if (url === '/api/me') return json({ id: 'u1', email: 'member@example.test', role: 'user' });

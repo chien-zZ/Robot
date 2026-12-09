@@ -15,9 +15,8 @@ source scripts/console_runtime.sh
 lock_console
 [[ ! -e .qq-console/deploy.pending ]] || die '上次部署尚未完成，请修复后重新运行 bash start.sh --deploy。'
 [[ -n "$existing_dir" ]] || die '无法确认已安装的 qq-console.service，请检查 systemd；首次部署请运行 bash start.sh --deploy。'
-database_volume=$("${dc[@]}" config --format json | python3 -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["database"]["name"])')
-docker volume inspect "$database_volume" >/dev/null || die '无法访问已部署的数据库卷，请检查 Docker 权限和备份。'
-"${dc[@]}" up -d --pull never --no-build --no-recreate
-wait_for_database
+if [[ -x .qq-console/node/bin/node ]]; then export PATH="$PWD/.qq-console/node/bin:$PATH"; fi
+npm --prefix backend run db:upgrade -- --daily
+start_other_services --pull never --no-build --no-recreate
 manage start "$unit"
 check_console
