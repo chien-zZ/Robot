@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import { icon } from './select.js';
+import { defaultRequestMessage, isRetryableStatus } from './chat-durable.js';
 
 export const CHAT_GLYPHS = {
   send: 'M8 13V3.25M3.75 7.5 8 3.25l4.25 4.25',
@@ -27,6 +28,8 @@ for (const rule of ['heading_open', 'heading_close']) {
     return renderer.renderToken(tokens, index, options);
   };
 }
+
+let turnKeySeq = 0;
 
 export function renderMarkdown(content, text) {
   content.innerHTML = markdown.render(text);
@@ -88,77 +91,212 @@ export function appendHistoryTurn(messagesEl, question, reply, onStatus, beforeN
   if (beforeNode) beforeNode.before(user.turn, answer.turn);
 }
 
-export function createLiveTurn(messagesEl, text, { onStatus, onRequestEdit }) {
+export function createLiveTurn(messagesEl, text, {
+  onStatus,
+  onActionChange,
+  requestId = null,
+  statusText = '正在等待回答…',
+} = {}) {
   const user = appendArticle(messagesEl, '你', text);
   const reply = appendArticle(messagesEl, '回声', '', true);
+  if (requestId) {
+    user.turn.dataset.requestId = requestId;
+    reply.turn.dataset.requestId = requestId;
+  }
   const details = document.createElement('details');
   const summary = document.createElement('summary');
   const steps = document.createElement('ol');
   const note = document.createElement('small');
+  const footer = document.createElement('div');
+  footer.className = 'turn-footer-actions';
   note.setAttribute('role', 'status');
-  note.textContent = '正在等待回答…';
-  details.hidden = details.open = true;
+  note.textContent = statusText;
+  details.hidden = true;
+  details.open = true;
   details.append(summary, steps);
   reply.content.before(details);
-  reply.turn.append(note);
-  const state = { user, reply, details, summary, steps, note, body: '', controller: new AbortController() };
+  reply.turn.append(note, footer);
+  const state = {
+    key: `turn-${++turnKeySeq}`,
+    id: requestId,
+    question: text,
+    user, reply, details, summary, steps, note, footer,
+    body: '',
+    withdrawn: false,
+    status: 'running',
+    action: null,
+    onActionChange,
+  };
   addCopyButton(user.turn, '复制问题', () => text, onStatus);
   state.copy = addCopyButton(reply.turn, '复制回答', () => state.body, onStatus);
   state.copy.hidden = true;
-  state.edit = addActionButton(user.turn, 'edit', '编辑问题', () => onRequestEdit(state, text));
-  state.edit.disabled = true;
   return state;
 }
 
-export function applyTurnEvent(state, item) {
-  if (state.withdrawn && item.type !== 'error') return;
-  if (item.type === 'start') state.id = item.id;
+export function discardTurnDraft(state) {
+  state.body = '';
+  state.reply.content.textContent = '';
+  state.copy.hidden = true;
+  state.details.hidden = true;
+  state.steps.textContent = '';
+  state.summary.textContent = '';
+}
+
+function updateTurnAction(state, nextAction) {
+  state.action = nextAction;
+  state.onActionChange?.(state, nextAction);
+}
+
+export function resetTurnForRunning(state, statusText = '正在等待回答…') {
+  discardTurnDraft(state);
+  state.withdrawn = false;
+  state.status = 'running';
+  state.note.className = '';
+  state.note.textContent = statusText;
+  updateTurnAction(state, null);
+}
+
+export function setTurnOutcome(state, {
+  status,
+  answer = null,
+  error = null,
+  retryable = isRetryableStatus(status),
+  onRetry,
+  onRefreshStatus,
+  unconfirmed = false,
+} = {}) {
+  state.status = status;
+  if (status === 'completed') {
+    state.withdrawn = false;
+    state.note.className = '';
+    if (typeof answer === 'string' && answer.trim()) {
+      state.body = answer;
+      renderMarkdown(state.reply.content, answer);
+      state.copy.hidden = false;
+      state.note.textContent = '';
+    } else {
+      state.body = '';
+      state.reply.content.textContent = '';
+      state.copy.hidden = true;
+      state.note.textContent = defaultRequestMessage('completed', null);
+    }
+    updateTurnAction(state, null);
+    return;
+  }
+  discardTurnDraft(state);
+  if (unconfirmed) {
+    state.note.className = 'turn-note-error';
+    state.note.textContent = error || '连接中断，暂无法确认回答状态。';
+    updateTurnAction(state, onRefreshStatus
+      ? { kind: 'refresh-status', label: '刷新状态', onClick: () => onRefreshStatus(state) }
+      : null);
+    return;
+  }
+  state.note.className = status === 'failed' ? 'turn-note-error' : 'turn-note-muted';
+  state.note.textContent = defaultRequestMessage(status, error);
+  updateTurnAction(state, retryable && onRetry
+    ? { kind: 'retry-request', label: '重新生成', onClick: () => onRetry(state) }
+    : null);
+}
+
+export function applyTurnEvent(state, item, callbacks = {}) {
+  if (item.type === 'start') {
+    if (item.id) {
+      state.id = item.id;
+      state.user.turn.dataset.requestId = item.id;
+      state.reply.turn.dataset.requestId = item.id;
+    }
+    return;
+  }
   if (item.type === 'step') {
+    if (state.withdrawn) return;
     const entry = document.createElement('li');
     entry.textContent = item.text;
     state.steps.append(entry);
     state.summary.textContent = `查看过程 · ${state.steps.children.length} 步`;
     state.details.hidden = false;
     state.note.textContent = '';
+    return;
   }
-  if (item.type === 'error') throw Error(item.message);
-  if (!['delta', 'correction', 'replace', 'done'].includes(item.type)) return;
-  const text = item.type === 'done' ? item.answer : item.text;
-  if (typeof text !== 'string') throw Error('未收到完整回答。');
+  if (item.type === 'replace') {
+    discardTurnDraft(state);
+    state.withdrawn = true;
+    state.note.className = 'turn-note-error';
+    state.note.textContent = typeof item.text === 'string' && item.text.trim()
+      ? item.text
+      : '回答未通过安全复核，已撤回。';
+    return;
+  }
+  if (item.type === 'error') {
+    const status = item.status || 'failed';
+    setTurnOutcome(state, { status, error: item.message, retryable: isRetryableStatus(status), onRetry: callbacks.onRetry });
+    return;
+  }
+  if (item.type === 'done') {
+    if (typeof item.answer !== 'string') {
+      setTurnOutcome(state, { status: 'failed', error: '未收到完整回答。', retryable: true, onRetry: callbacks.onRetry });
+      return;
+    }
+    setTurnOutcome(state, { status: 'completed', answer: item.answer });
+    return;
+  }
+  if (state.withdrawn || (item.type !== 'delta' && item.type !== 'correction') || typeof item.text !== 'string') return;
   const first = !state.body.trim();
-  state.body = item.type === 'delta' ? state.body + text : text;
+  state.body = item.type === 'delta' ? state.body + item.text : item.text;
   if (!state.body.trim()) return;
   if (first) state.details.open = false;
   state.note.textContent = '';
-  state.withdrawn = item.type === 'replace';
-  state.copy.hidden = state.withdrawn;
+  state.copy.hidden = true;
   renderMarkdown(state.reply.content, state.body);
 }
 
-export async function receiveTurnResponse(response, state, messagesEl, isStillActive) {
-  if (!response.ok) {
-    let message = '服务暂时不可用。';
-    try { message = (await response.json())?.message || message; } catch { /* ignore */ }
-    throw Error(message);
-  }
-  if (!response.headers?.get('content-type')?.includes('application/x-ndjson')) {
-    const result = await response.json();
-    if (isStillActive()) applyTurnEvent(state, { ...result, type: 'done' });
-    return;
-  }
-  let pending = '';
-  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-    pending += chunk;
-    let end;
-    while ((end = pending.indexOf('\n')) >= 0) {
-      if (!isStillActive()) return;
-      const item = JSON.parse(pending.slice(0, end));
-      pending = pending.slice(end + 1);
-      const following = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 48;
-      applyTurnEvent(state, item);
-      if (following) messagesEl.scrollTop = messagesEl.scrollHeight;
-      if (item.type === 'done') return;
+function renderRequestEntry(messagesEl, req, { onStatus, onRetry, onActionChange }) {
+  const isRunning = req.status === 'running';
+  const turn = createLiveTurn(messagesEl, req.question, {
+    onStatus,
+    onActionChange,
+    requestId: req.id,
+    statusText: isRunning ? '正在后台生成回答…' : '',
+  });
+  if (isRunning) return { turn, request: req };
+  setTurnOutcome(turn, {
+    status: req.status,
+    answer: req.answer,
+    error: req.error,
+    retryable: isRetryableStatus(req.status),
+    onRetry,
+  });
+  return null;
+}
+
+export function renderDurableHistory(messagesEl, { history = [], requests = [], order = null }, callbacks = {}) {
+  let runningTurn = null;
+  let totalCount = 0;
+  const seenHistory = new Set();
+  const seenRequests = new Set();
+  const requestById = new Map(requests.map(req => [req.id, req]));
+
+  const emitHistory = index => {
+    if (seenHistory.has(index) || !history[index]) return;
+    seenHistory.add(index);
+    appendHistoryTurn(messagesEl, history[index].question, history[index].reply, callbacks.onStatus);
+    totalCount += 1;
+  };
+  const emitRequest = req => {
+    if (!req || seenRequests.has(req.id)) return;
+    seenRequests.add(req.id);
+    const active = renderRequestEntry(messagesEl, req, callbacks);
+    if (active) runningTurn = active;
+    totalCount += 1;
+  };
+
+  if (Array.isArray(order) && order.length) {
+    for (const entry of order) {
+      if (entry.kind === 'history') emitHistory(entry.index);
+      else if (entry.kind === 'request') emitRequest(requestById.get(entry.id));
     }
   }
-  throw Error('连接中断，回答未完成。');
+  for (let i = 0; i < history.length; i += 1) emitHistory(i);
+  for (const req of requests) emitRequest(req);
+  return { runningTurn, totalCount };
 }

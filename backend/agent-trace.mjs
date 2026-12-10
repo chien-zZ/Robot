@@ -58,6 +58,9 @@ export function openTraceStore(path, { now = Date.now, ttl = 72 * hour, capacity
   const expire = (where, reason, ...args) => {
     db.exec('BEGIN IMMEDIATE');
     try {
+      if (reason === 'cleared') {
+        db.prepare(`UPDATE knowledge_trace SET revoked=1 WHERE id IN (${where})`).run(...args);
+      }
       db.prepare(`UPDATE event SET body_status=? WHERE body_status='stored' AND trace_id IN (${where})`).run(reason, ...args);
       db.prepare(`DELETE FROM body WHERE id IN (SELECT id FROM event WHERE trace_id IN (${where}))`).run(...args);
       db.exec('COMMIT');

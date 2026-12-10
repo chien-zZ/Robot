@@ -1,3 +1,4 @@
+import { problem } from './http-errors.mjs';
 import { upstreamStream } from './web-stream.mjs';
 import {
   clearTraceScope,
@@ -63,13 +64,19 @@ export function replyRuntime(database) {
   db.exec('CREATE TABLE IF NOT EXISTS handled (key TEXT PRIMARY KEY)');
   const claim = db.prepare('INSERT OR IGNORE INTO handled VALUES (?)');
   const release = db.prepare('DELETE FROM handled WHERE key=?');
+  const reserve = (event, id) => Boolean(claim.run(dedupKey(conversationId(event), id)).changes);
+  const unreserve = (event, id) => release.run(dedupKey(conversationId(event), id));
   const memory = conversationMemory(db);
   const reminders = new ReminderService(db);
+  const threads = webThreads(db, window => {
+    reminders.clearContext.run(window);
+    clearTraceScope(traceScope(window));
+  }, { reserve, release: unreserve });
   return {
     reminders,
-    threads: webThreads(db),
-    reserve: (event, id) => Boolean(claim.run(dedupKey(conversationId(event), id)).changes),
-    release: (event, id) => release.run(dedupKey(conversationId(event), id)),
+    threads,
+    reserve,
+    release: unreserve,
     async close() { await reminders.stop(); await memory.drain(); if (db.isOpen) db.close(); },
     handler: (config, answer, review, slot = '') => replyHandler({ claim, release, memory, reminders, slot }, config, answer, review),
     transcript: event => memory.transcript(JSON.stringify(conversationId(event))),
@@ -208,7 +215,11 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     if (web && reason === 'policy') web.block();
     if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
     if (previous && reason === 'service') reminders.restoreContext.run(window, slot, previous.context);
-    if (web) return deliver(send, '更正：' + (replyFallback[reason] ?? replyFallback.facts));
+    if (web) {
+      const notice = '更正：' + (replyFallback[reason] ?? replyFallback.facts);
+      if (web.completeSaved) throw problem(422, notice);
+      return deliver(send, notice);
+    }
     return deliverFallback(send, authorized, reason);
   }
 
@@ -275,6 +286,7 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     } catch (error) {
       if (error instanceof TraceCleanupUnavailable) {
         record('preference', 'cleanup_failed');
+        if (web?.completeSaved) throw problem(503, '本次偏好未遗忘，诊断正文清理失败，请稍后重试。');
         if (!authorized || await authorized()) return deliver(send, '本次偏好未遗忘，诊断正文清理失败，请稍后重试。');
         return;
       }

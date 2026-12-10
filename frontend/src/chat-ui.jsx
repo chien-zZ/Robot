@@ -67,12 +67,100 @@ function HistoryStateView({ state, onRetry, onRetryThreads }) {
   );
 }
 
+function ChatWelcomeView({ busy, onChangeInput }) {
+  return (
+    <div id="empty" className="chat-empty">
+      <Welcome variant="borderless"
+        icon={<img className="welcome-mark" src={ECHO_LOGO_URL} alt="" aria-hidden="true" width={56} height={56} decoding="async" />}
+        title="你好，我是回声"
+        description="发条消息开始对话。你可以直接询问制度细则、报销标准，或让我为你设置定时提醒。"
+        classNames={{ root: 'chat-welcome', title: 'welcome-title', description: 'welcome-desc' }} />
+      <Prompts wrap aria-label="示例提问" items={PROMPTS.map(p => ({ key: p.key, label: p.label, disabled: busy }))}
+        onItemClick={({ data }) => !busy && onChangeInput(PROMPTS.find(p => p.key === data.key)?.prompt || '', true)}
+        classNames={{ root: 'chat-suggestions', list: 'chat-suggestions-list', item: 'suggestion-chip' }} />
+    </div>
+  );
+}
+
+function TurnActionPortals({ actions, busy, historyLoading, glyphs }) {
+  if (!actions?.length) return null;
+  return actions.map(item => (item.container?.isConnected
+    ? createPortal(
+      <Button
+        key={item.key}
+        type="default"
+        size="small"
+        className="turn-retry-btn"
+        data-action={item.kind}
+        disabled={busy || historyLoading}
+        icon={<Glyph path={glyphs.regenerate} />}
+        onClick={item.onClick}
+      >
+        {item.label}
+      </Button>,
+      item.container,
+      item.key,
+    )
+    : null));
+}
+
+function ChatComposer({ formRef, state, glyphs, onSubmit, onCancel, onChangeInput }) {
+  const historyLoading = state.historyState === 'loading';
+  const canSend = Boolean(state.input.trim()) && !state.busy && !historyLoading;
+  return (
+    <form ref={formRef} id="composer">
+      <Sender
+        value={state.input}
+        onChange={val => onChangeInput(val, false)}
+        onSubmit={() => canSend && onSubmit()}
+        onCancel={() => state.canStop && !state.stopping && onCancel()}
+        loading={Boolean(state.canStop)}
+        readOnly={state.busy}
+        submitType="enter"
+        placeholder="输入你的问题…"
+        autoSize={false}
+        components={{ input: ChatTextArea }}
+        onKeyDown={e => (e.nativeEvent?.isComposing || e.isComposing || e.keyCode === 229 ? false : undefined)}
+        footer={() => <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>}
+        suffix={(_, { components: { SendButton, LoadingButton } }) => (state.canStop
+          ? (
+            <LoadingButton
+              className="composer-send composer-stop"
+              disabled={state.stopping}
+              aria-label={state.stopping ? '正在停止生成' : '停止生成'}
+              title={state.stopping ? '正在停止生成' : '停止生成'}
+              icon={<Glyph path={glyphs.stop} />}
+            />
+          )
+          : (
+            <div className="composer-actions-group">
+              <SendButton
+                className="composer-send composer-primary-btn"
+                aria-label={state.busy ? '正在提交' : '发送'}
+                title={state.busy ? '正在提交' : '发送'}
+                disabled={!canSend}
+                icon={<Glyph path={glyphs.send} />}
+              />
+            </div>
+          ))}
+        classNames={{
+          root: 'composer-shell', content: 'composer-content', input: 'composer-input',
+          suffix: 'composer-actions', footer: 'composer-footer',
+        }}
+      />
+      <p role="status" id="chat-status">{state.status}</p>
+      <p role="alert" id="chat-error">{state.error}</p>
+    </form>
+  );
+}
+
 export function EchoChatWidgets({
   siteHeaderEl, messagesEl, composerEl, overlayEl,
   sidebarBodyEl, drawerEl, mainEl, accountModalEl,
   glyphs, state, sessionKey,
-  onSubmit, onCancel, onCancelEdit, onRetryHistory, onChangeInput,
+  onSubmit, onCancel, onRetryHistory, onChangeInput,
   onSelectThread, onNewThread, onRetryThreads, onToggleDrawer,
+  onPinThread, onRequestDeleteThread, onConfirmDeleteThread, onCancelDeleteThread,
   onAccountAction, onRetryProfile, onSaveProfile, onUploadAvatar, onChangePassword, onCloseModal,
 }) {
   const formRef = React.useRef(null);
@@ -88,7 +176,6 @@ export function EchoChatWidgets({
     return () => form.removeEventListener('submit', handler);
   }, []);
 
-  const canSend = Boolean(state.input.trim());
   const signedIn = Boolean(state.account);
 
   return (
@@ -122,57 +209,41 @@ export function EchoChatWidgets({
         sidebarBodyEl={sidebarBodyEl}
         drawerEl={drawerEl}
         mainEl={mainEl}
+        modalEl={accountModalEl}
         navToggleRef={navToggleRef}
         state={state}
         onSelectThread={onSelectThread}
         onNewThread={onNewThread}
         onRetryThreads={onRetryThreads}
         onToggleDrawer={onToggleDrawer}
+        onPinThread={onPinThread}
+        onRequestDeleteThread={onRequestDeleteThread}
+        onConfirmDeleteThread={onConfirmDeleteThread}
+        onCancelDeleteThread={onCancelDeleteThread}
       />
       {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
         <HistoryStateView state={state} onRetry={onRetryHistory} onRetryThreads={onRetryThreads} />,
         messagesEl,
       ) : null}
       {state.showEmpty && messagesEl ? createPortal(
-        <div id="empty" className="chat-empty">
-          <Welcome variant="borderless"
-            icon={<img className="welcome-mark" src={ECHO_LOGO_URL} alt="" aria-hidden="true" width={56} height={56} decoding="async" />}
-            title="你好，我是回声"
-            description="发条消息开始对话。你可以直接询问制度细则、报销标准，或让我为你设置定时提醒。"
-            classNames={{ root: 'chat-welcome', title: 'welcome-title', description: 'welcome-desc' }} />
-          <Prompts wrap aria-label="示例提问" items={PROMPTS.map(p => ({ key: p.key, label: p.label, disabled: state.busy }))}
-            onItemClick={({ data }) => !state.busy && onChangeInput(PROMPTS.find(p => p.key === data.key)?.prompt || '', true)}
-            classNames={{ root: 'chat-suggestions', list: 'chat-suggestions-list', item: 'suggestion-chip' }} />
-        </div>,
+        <ChatWelcomeView busy={state.busy} onChangeInput={onChangeInput} />,
         messagesEl,
       ) : null}
+      <TurnActionPortals
+        actions={state.turnActions}
+        busy={state.busy}
+        historyLoading={state.historyState === 'loading'}
+        glyphs={glyphs}
+      />
       {composerEl ? createPortal(
-        <form ref={formRef} id="composer">
-          <Sender value={state.input} onChange={val => onChangeInput(val, false)} onSubmit={() => !state.busy && canSend && onSubmit()}
-            onCancel={onCancel} loading={state.busy} readOnly={state.busy} submitType="enter" placeholder="输入你的问题…"
-            autoSize={false} components={{ input: ChatTextArea }}
-            onKeyDown={e => (e.nativeEvent?.isComposing || e.isComposing || e.keyCode === 229 ? false : undefined)}
-            header={state.editing ? <Sender.Header open closable={false} title="编辑后重新发送，不会撤销此前已执行的操作。"
-              classNames={{ header: 'composer-edit-banner' }} /> : null}
-            footer={() => <span className="composer-hint">Enter 发送 · Shift + Enter 换行</span>}
-            suffix={(_, { components: { SendButton, LoadingButton } }) => (state.busy
-              ? <LoadingButton className="composer-send composer-stop" aria-label="停止生成" title="停止生成" icon={<Glyph path={glyphs.stop} />} />
-              : (
-                <div className="composer-actions-group">
-                  {state.editing ? <Button type="text" shape="circle" className="composer-send composer-secondary" aria-label="取消编辑"
-                    title="取消编辑" onClick={onCancelEdit} icon={<Glyph path={glyphs.cancel} />} /> : null}
-                  <SendButton className="composer-send composer-primary-btn" aria-label={state.editing ? '重新生成' : '发送'}
-                    title={state.editing ? '重新生成' : '发送'} disabled={!canSend}
-                    icon={<Glyph path={state.editing ? glyphs.regenerate : glyphs.send} />} />
-                </div>
-              ))}
-            classNames={{
-              root: 'composer-shell', content: 'composer-content', input: 'composer-input',
-              suffix: 'composer-actions', footer: 'composer-footer',
-            }} />
-          <p role="status" id="chat-status">{state.status}</p>
-          <p role="alert" id="chat-error">{state.error}</p>
-        </form>,
+        <ChatComposer
+          formRef={formRef}
+          state={state}
+          glyphs={glyphs}
+          onSubmit={onSubmit}
+          onCancel={onCancel}
+          onChangeInput={onChangeInput}
+        />,
         composerEl,
       ) : null}
     </EchoThemeProvider>

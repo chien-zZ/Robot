@@ -15,8 +15,9 @@ function webChannel(replies, store) {
     reserve: (id, thread, messageId) => replies.reserve(webConversation(id, thread), messageId),
     async answer(id, messageId, text, settings, turn, thread) {
       let answer;
-      const saved = () => replies.threads.note(id, thread);
-      const release = () => replies.release(webConversation(id, thread), messageId);
+      const saved = row => turn?.completeSaved ? turn.completeSaved(row) : replies.threads.note(id, thread);
+      // Durable requests release their claim in the same transaction as the terminal status.
+      const release = turn?.completeSaved ? undefined : () => replies.release(webConversation(id, thread), messageId);
       const event = { ...webConversation(id, thread), sender: id, id: messageId, text, settings, turn, saved, release, webReserved: true };
       await handle(event,
         reply => { if (turn?.signal?.aborted) return false; answer = reply; }, turn ? () => !turn.signal.aborted : undefined);

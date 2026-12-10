@@ -274,6 +274,39 @@ QQ 和微信使用大模型回复时，后台会向本轮已锁定的同一模�
 
 控制台仅监听本机，管理员密码的哈希保存在 PostgreSQL，加密密钥保存在私有 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
 
+
+#### 持久网页对话接口（显式启用）
+
+以下接口均使用当前登录账号；所有 `POST` 需携带与站点匹配的 `Origin`。未指定 `lifecycle: "durable"` 的发送请求，以及未带 `lifecycle=durable` 的列表和历史请求，仍使用上表的旧版协议。
+
+| 接口 | 请求与响应 |
+| --- | --- |
+| `POST /api/chat` | JSON：`{ lifecycle: "durable", requestId, question, threadId?, mode? }`。`requestId` 是客户端生成的 UUID；`question` 为 1–500 字的非空消息；`mode` 可选 `model` 或 `knowledge`。省略 `threadId` 会在消息受理时新建会话；打开空草稿或选择快捷提示不调用此接口。持久请求不接受 `revises`。 |
+| `GET /api/chat/requests/:id` | 返回当前快照 `{ request, thread, retryable }`，不会启动任务。 |
+| `GET /api/chat/requests/:id/resume` | 只重新订阅正在运行的任务，不重新生成。没有活动流时返回同样的 JSON 快照。 |
+| `POST /api/chat/requests/:id/retry` | 无需请求体。显式重试 `failed`、`cancelled` 或 `interrupted` 请求，复用原问题、会话与请求编号，不新增历史项。已运行时只订阅或返回快照，已完成时返回 `409`。 |
+| `POST /api/chat/requests/:id/stop` | 无需请求体。请求停止生成并等待终态落库，然后返回 JSON 快照。若已经结束，仅返回现有状态。 |
+| `GET /api/chat/threads?lifecycle=durable` | `{ threads: [thread, …] }`，置顶在前，每组内按最近活动排序。未使用过的草稿不在列表中；旧版接口已创建的会话仍可读取。 |
+| `GET /api/chat/history?lifecycle=durable&threadId=…` | `{ history, requests, order? }`。`history` 为旧协议留下、没有对应持久请求的问答（`{ question, reply }`）；`requests` 为持久提交（含进行中和未成功的提问），各数组按从早到晚排列。成功持久问答不会重复出现在两个数组里。 |
+| `POST /api/chat/threads/:id/pin` | JSON：`{ pinned: true }` 或 `{ pinned: false }`，返回 `{ thread }`。置顶不会改变会话活动时间。 |
+| `POST /api/chat/threads/:id/delete` | JSON：`{ confirmed: true }`。返回 `{ threadId }`，删除该会话的问答、请求内容、诊断正文与提醒后续确认上下文，账号提醒继续保留。正在生成时返回 `409`；停止或结束后可删除。 |
+
+`thread` 包含 `{ id, title, updatedAt, pinned, status, requestId }`。`status` 与 `requestId` 优先指向当前任务，否则指向最近更新的请求；旧会话尚无持久请求时两者为 `null`。新会话标题从首问提取主题，无法提取时使用「新话题」，不另调模型。
+
+`request` 包含 `{ id, threadId, question, mode, status, createdAt, updatedAt, answer, error }`。状态为 `running`、`completed`、`failed`、`cancelled` 或 `interrupted`。`answer` 读取已持久化的已审核回复；未生成或对应回答已按记忆规则清除时为 `null`。`error` 是可展示的失败或停止提示，无提示时为 `null`；`retryable` 表示状态允许手动重试。
+
+持久历史响应的可选字段 `order` 按展示顺序引用同一响应中的每一项。`{ kind: "history", index }` 引用 `history` 的从零起算下标，`{ kind: "request", id }` 引用 `requests` 的请求编号。缺少 `order` 时可依次展示 `history` 和 `requests`。旧版历史接口仍只返回 `{ history }`。
+
+新版以旧协议问答保存和持久请求首次受理的顺序交错排列。重试保持原位置。同一已审核回答通过持久请求引用展示一次。升级前有留存问答的持久请求使用该问答的保存顺序。缺少留存问答的旧请求无法确定在旧问答中的准确位置，统一放在这批可定位的记录之后，按请求创建时间和写入先后排列。
+
+发送、续订和重试接受 `Accept: application/x-ndjson`。连接到正在运行的任务时，服务端返回 `200` 和 `application/x-ndjson`，每行一个事件；否则即使指定该 `Accept` 也返回 JSON 快照。首帧为 `{ type: "start", id, threadId }`，表示提交已落库。首次订阅可接收 `delta`、`step`、`correction`、`replace`（均带 `text`）；这些帧不是已保存的回答。续订只接收首帧、安全撤回和终态，不回放或继续发送草稿。成功终帧 `{ type: "done", answer }` 应替换本地草稿；失败终帧 `{ type: "error", message, status }` 应丢弃未审核草稿。若传输异常关闭或无法确认终态，读取状态接口，不要自动重试生成。
+
+断开页面连接、退出登录或登录会话到期会取消相应的订阅，任务继续运行。使用有效会话可重新订阅。服务重启后，第一次读取前把遗留的运行任务标记为 `interrupted`，不自动重跑。重复发送相同编号和内容只返回已有任务，不会再次生成；同编号不同内容、复用已删除请求的编号或在同一会话内复用旧版聊天已占用的编号返回 `409`。如果提交重试期间任务已开始另一轮尝试并结束，原重试返回 `409`。缺失或不属于当前账号的合法编号统一返回 `404`；参数校验失败返回 `422`，模型未启用返回 `503`，并发超限返回 `429`。未受理的首问不写入会话列表。
+
+持久任务在终端以 `chat.job` 记录已保存（`saved`）、已完成（`completed`）、失败（`failed`）、已取消（`cancelled`）和重启后中断（`interrupted`）。手动重试进入运行状态后也记录 `saved`。每次运行的首个订阅断开以 `chat.transport` 的 `disconnected` 单独记录，任务仍可继续生成。每行包含 `thread_id` 和持久任务的 `request_id`，有追踪时附上 `trace_id`。HTTP 访问日志的 `request_id` 是单次 HTTP 请求的编号。终端生命周期日志只输出状态和编号，不含提问、回复或凭据。
+
+追踪中的 `request:completed` 表示追踪包装函数正常返回。确认持久任务终态时，查看 `chat.job` 事件或读取任务状态接口。正常处理并保存任务失败时，同一追踪可以包含 `chat.job:failed` 和 `request:completed`。追踪列表和详情优先保留更具体的既有结果（如审核判定），没有更具体结果时将 `chat.job:failed` 汇总为 `failed`。
+
 ## Agent 请求排查
 
 管理台启动后在 `.qq-console/agent-trace.sqlite3` 记录事件，默认保留 30 天。知识库与管理台使用同一目录时，知识库可写入同一追踪库。按需查看：

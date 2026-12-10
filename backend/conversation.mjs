@@ -77,7 +77,7 @@ export function conversationMemory(db) {
       const turn = insert.run(window, question, reply).lastInsertRowid;
       profiles.tag(turn, member, prefs);
       prune.run(window, window, retainedTurns);
-      saved?.();
+      saved?.(turn);
       return turn;
     });
   }

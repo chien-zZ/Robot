@@ -2,7 +2,9 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { problem } from './http-errors.mjs';
+import { accountSession } from './console-auth.mjs';
 import { webChat } from './web-chat.mjs';
+import { isUuid } from './web-threads.mjs';
 import { accountAvatar, accountProfile } from './account-profile.mjs';
 import { host } from './console-listener.mjs';
 import { withAccessLog } from './http-access-log.mjs';
@@ -132,6 +134,7 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
         const request = { req, res, url, route: matched, query: url.searchParams, params };
         const value = await dispatch(request, auth);
         if (res.writableEnded || res.destroyed) return;
+        request.viewer?.assertLive();
         res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
         res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
       } catch (error) {
@@ -154,9 +157,11 @@ async function dispatch(request, auth) {
   if (matched.access !== 'public') {
     if (!auth) throw problem(401, '请登录账号');
     request.account = await auth.require(req, matched.access !== 'account');
+    if (matched.chatSession) request.viewer = request.account[accountSession];
   }
   const maxBytes = matched.label.startsWith('/api/model') ? 64000 : 16000;
   if (req.method === 'POST' && !matched.rawBody) request.data = await input(req, maxBytes);
+  request.viewer?.assertLive();
   return invokeRoute(request);
 }
 
@@ -191,21 +196,51 @@ function navigationRoute(navigation) {
 }
 
 function chatRoutes(store, channel) {
-  const chat = store && webChat(store, channel);
+  const chat = (store || channel) && webChat(store, channel);
+  const jobs = chat?.jobs;
+  const accountAccess = { access: 'account', chatSession: true };
+  const durable = query => query.get('lifecycle') === 'durable';
+  const action = (method, suffix, handle) => route(`/api/chat/requests/:id${suffix}`, method, jobs && (context => {
+    if (!isUuid(context.params[0])) throw problem(422, '请求编号无效。');
+    jobs.recover();
+    return handle(context.account.id, context.params[0], context.req, context.res, context.viewer);
+  }), { ...accountAccess, rawBody: true });
   return [
-    route('/api/chat', undefined, chat && (({ req, res, account, data }) => {
+    route('/api/chat', undefined, store && (({ req, res, account, data, viewer }) => {
       if (req.method !== 'POST' && !(req.method === 'GET' && channel)) throw problem(405, '请从网页提交问题');
-      return chat(req, res, account.id, data);
-    }), { access: 'account' }),
+      jobs?.recover();
+      return chat(req, res, account.id, data, viewer);
+    }), accountAccess),
     route('/api/chat/history', 'GET', channel?.transcript && (({ account, query }) => {
+      jobs?.recover();
       const thread = channel.threads?.resolve(account.id, query.get('threadId') ?? undefined);
+      if (jobs && durable(query)) {
+        if (!query.has('threadId') && !channel.threads.describe(account.id, thread)) return { history: [], requests: [] };
+        return jobs.history(account.id, thread);
+      }
       return { history: channel.transcript(account.id, thread) };
-    }), { access: 'account' }),
-    route('/api/chat/threads', undefined, channel?.threads && (({ req, account }) => {
-      if (req.method === 'GET') return { threads: channel.threads.list(account.id) };
+    }), accountAccess),
+    route('/api/chat/threads', undefined, channel?.threads && (({ req, account, query }) => {
+      jobs?.recover();
+      if (req.method === 'GET') return { threads: channel.threads.list(account.id, { durable: durable(query) }) };
       if (req.method === 'POST') return { thread: channel.threads.create(account.id) };
       throw problem(405, '操作方式无效');
-    }), { access: 'account' }),
+    }), accountAccess),
+    action('GET', '', jobs?.status),
+    action('GET', '/resume', jobs?.resume),
+    action('POST', '/retry', jobs?.retry),
+    action('POST', '/stop', jobs?.stop),
+    route('/api/chat/threads/:id/pin', 'POST', jobs && (({ account, data, params: [id] }) => {
+      jobs.recover();
+      const thread = channel.threads.resolve(account.id, id);
+      channel.threads.requests.pin(account.id, thread, data.pinned);
+      return { thread: channel.threads.describe(account.id, thread) };
+    }), accountAccess),
+    route('/api/chat/threads/:id/delete', 'POST', jobs && (({ account, data, params: [id] }) => {
+      jobs.recover();
+      const thread = channel.threads.resolve(account.id, id);
+      return jobs.remove(account.id, thread, data.confirmed);
+    }), accountAccess),
   ];
 }
 

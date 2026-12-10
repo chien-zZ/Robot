@@ -18,10 +18,11 @@ const outcome = `coalesce((SELECT e.status FROM event e WHERE e.trace_id=t.id AN
   OR (e.stage='audit' AND e.status<>'ALLOW' AND t.ended IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM event a WHERE a.trace_id=t.id AND (a.stage='reply' OR (a.stage='audit' AND a.rowid>e.rowid))))
   OR (e.stage='request' AND e.status='failed')
+  OR (e.stage='chat.job' AND e.status='failed')
   OR (e.stage LIKE 'model.%' AND e.status IN ('http_error','timeout','network_error','invalid_json') AND EXISTS (
     SELECT 1 FROM event f WHERE f.trace_id=t.id AND f.stage='request' AND f.status='failed'))
 ) ORDER BY CASE e.stage WHEN 'delivery' THEN 0 WHEN 'reminder.delivery' THEN 0 WHEN 'routing' THEN 1
-  WHEN 'reply' THEN 1 WHEN 'audit' THEN 2 WHEN 'request' THEN 4 ELSE 3 END, e.rowid DESC LIMIT 1),
+  WHEN 'reply' THEN 1 WHEN 'audit' THEN 2 WHEN 'request' THEN 4 WHEN 'chat.job' THEN 5 ELSE 3 END, e.rowid DESC LIMIT 1),
   CASE WHEN t.ended IS NULL THEN 'running' ELSE 'ended' END)`;
 
 function filter(query, name, format) {

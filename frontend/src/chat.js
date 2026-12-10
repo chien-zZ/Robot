@@ -4,10 +4,13 @@ import { createRoot } from 'react-dom/client';
 import { createSessionGate, logoutSession, navigateExternal } from './auth.js';
 import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
 import { EchoChatWidgets } from './chat-ui.jsx';
-import { createThread, fetchThreadHistory, fetchThreads, threadLabel } from './chat-api.js';
 import {
-  appendArticle, appendHistoryTurn, CHAT_GLYPHS, createLiveTurn, receiveTurnResponse,
-} from './chat-transcript.js';
+  deleteThread, fetchDurableHistory, fetchDurableThreads, pinThread, threadLabel,
+} from './chat-api.js';
+import { createStreamController } from './chat-stream-controller.js';
+import { appendArticle, CHAT_GLYPHS, renderDurableHistory } from './chat-transcript.js';
+
+const POLL_INTERVAL_MS = 1500;
 
 function readHashThreadId() {
   const match = /^#thread=(.+)$/.exec(location.hash || '');
@@ -26,21 +29,25 @@ function writeHashThreadId(threadId) {
   }
 }
 
-let active, latest, editing, draft;
 let sessionEpoch = 0, threadEpoch = 0;
-let historyReqId = 0, threadsReqId = 0;
+let historyReqId = 0, threadsReqId = 0, pinReqId = 0, deleteReqId = 0;
 let historyController = null, threadsController = null;
-let currentAccount = null, reminderTimer;
+let currentAccount = null, reminderTimer, pollTimer;
+let explicitDraft = false;
 const shownReminders = new Set();
+const turnActionsMap = new Map();
 
 const uiState = {
-  input: '', busy: false, editing: false, showEmpty: false, hasTurns: false,
+  input: '', busy: false, canStop: false, stopping: false, showEmpty: false, hasTurns: false,
   historyState: 'idle', historyError: '', status: '', error: '',
   account: null,
   profile: { ...EMPTY_PROFILE },
   profileState: 'idle', profileError: '',
-  threads: [], threadsState: 'idle', threadsError: '', threadActionError: '',
-  activeThreadId: null, creatingThread: false, drawerOpen: false,
+  threads: [], threadsState: 'idle', threadsError: '', threadsRefreshError: '', threadActionError: '',
+  runningThreadIds: [], pinningThreadId: null,
+  deleteTarget: null, deletingThread: false, deleteError: '',
+  turnActions: [],
+  activeThreadId: null, drawerOpen: false,
   activeModal: null, loggingOut: false,
 };
 
@@ -58,6 +65,28 @@ const chatMain = document.querySelector('main.chat');
 const loginHost = document.querySelector('#login');
 const focusQuestion = () => document.querySelector('#question')?.focus();
 
+function handleTurnActionChange(turnState, nextAction) {
+  if (!turnState?.key) return;
+  if (nextAction) {
+    turnActionsMap.set(turnState.key, {
+      key: turnState.key,
+      container: turnState.footer,
+      kind: nextAction.kind,
+      label: nextAction.label,
+      onClick: nextAction.onClick,
+    });
+  } else {
+    turnActionsMap.delete(turnState.key);
+  }
+  syncUi({ turnActions: [...turnActionsMap.values()] });
+}
+
+function removeTurnAction(turnState) {
+  if (!turnState?.key || !turnActionsMap.has(turnState.key)) return;
+  turnActionsMap.delete(turnState.key);
+  syncUi({ turnActions: [...turnActionsMap.values()] });
+}
+
 const accountCtrl = createAccountController({
   getEpoch: () => sessionEpoch,
   getAccount: () => currentAccount,
@@ -70,6 +99,24 @@ const accountCtrl = createAccountController({
   onLogoutError: failure => syncUi({ error: failure.message || '退出登录失败，请稍后重试。' }),
 });
 
+const streamCtrl = createStreamController({
+  messages,
+  getEpoch: () => sessionEpoch,
+  getThreadEpoch: () => threadEpoch,
+  getAccount: () => currentAccount,
+  getUiState: () => uiState,
+  onPatch: patch => syncUi(patch),
+  onWriteHash: writeHashThreadId,
+  onBindThread: () => { explicitDraft = false; },
+  onLeave: opts => leaveChat(opts),
+  onRefreshThreads: epoch => loadThreads(epoch, { quiet: true }),
+  onReloadHistory: (epoch, threadId) => loadHistory(epoch, threadId, threadEpoch),
+  onEnsurePoll: epoch => ensureThreadsPoll(epoch),
+  onFocusQuestion: focusQuestion,
+  onTurnActionChange: handleTurnActionChange,
+  removeTurnAction,
+});
+
 function syncHeaderTitle() {
   if (!threadTitleEl) return;
   const activeThread = uiState.threads.find(item => item.id === uiState.activeThreadId);
@@ -80,6 +127,9 @@ function syncHeaderTitle() {
 
 function syncUi(patch = {}) {
   Object.assign(uiState, patch);
+  if ('threads' in patch && !('runningThreadIds' in patch)) {
+    uiState.runningThreadIds = streamCtrl.computeRunningIds(uiState.threads);
+  }
   syncHeaderTitle();
   flushSync(() => root.render(React.createElement(EchoChatWidgets, {
     siteHeaderEl: siteHeaderHost,
@@ -92,15 +142,26 @@ function syncUi(patch = {}) {
     accountModalEl: accountModalHost,
     glyphs: CHAT_GLYPHS,
     state: { ...uiState },
-    onSubmit: submitQuestion,
-    onCancel: stopGeneration,
-    onCancelEdit: cancelEdit,
+    onSubmit: () => {
+      if (uiState.historyState === 'loading' || uiState.busy) return;
+      const text = (uiState.input || document.querySelector('#question')?.value || '').trim();
+      streamCtrl.submit(text);
+    },
+    onCancel: () => streamCtrl.stop(),
     onRetryHistory: () => loadHistory(sessionEpoch, uiState.activeThreadId, threadEpoch),
-    onChangeInput: (val, focus) => { syncUi({ input: val }); if (focus) focusQuestion(); },
+    onChangeInput: (val, focus) => {
+      streamCtrl.clearUnconfirmedIfChanged(val);
+      syncUi({ input: val });
+      if (focus) focusQuestion();
+    },
     onSelectThread: id => selectThread(id),
-    onNewThread: createNewThread,
-    onRetryThreads: () => loadThreads(sessionEpoch, { initial: !uiState.activeThreadId }),
+    onNewThread: () => openNewDraft(),
+    onRetryThreads: () => loadThreads(sessionEpoch, { initial: !uiState.activeThreadId && !explicitDraft }),
     onToggleDrawer: open => syncUi({ drawerOpen: open }),
+    onPinThread: handlePinThread,
+    onRequestDeleteThread: thread => syncUi({ deleteTarget: thread, deleteError: '', threadActionError: '' }),
+    onConfirmDeleteThread: confirmDeleteThread,
+    onCancelDeleteThread: () => syncUi({ deleteTarget: null, deletingThread: false, deleteError: '' }),
     onAccountAction: key => accountCtrl.handleAction(key),
     onRetryProfile: () => accountCtrl.loadProfile(sessionEpoch),
     onSaveProfile: displayName => accountCtrl.saveProfile(displayName),
@@ -111,77 +172,95 @@ function syncUi(patch = {}) {
   })));
 }
 
-function resetComposer() {
-  active = editing = undefined;
-  if (latest) latest.edit.disabled = false;
-  syncUi({ busy: false, editing: false, status: '' });
+function stopPollTimer() {
+  clearTimeout(pollTimer);
+  pollTimer = undefined;
 }
 
-function cancelEdit() {
-  const value = draft;
-  resetComposer();
-  syncUi({ input: value });
-  focusQuestion();
+function ensureThreadsPoll(epoch = sessionEpoch) {
+  stopPollTimer();
+  if (!currentAccount || epoch !== sessionEpoch) return;
+  if (!streamCtrl.hasBackgroundRunning(uiState.threads)) return;
+  pollTimer = setTimeout(() => {
+    pollTimer = undefined;
+    if (!currentAccount || epoch !== sessionEpoch) return;
+    loadThreads(epoch, { quiet: true });
+  }, POLL_INTERVAL_MS);
 }
 
-function stopGeneration() {
-  if (!active) return;
-  active.controller.abort();
-  active.note.textContent = '已停止生成';
-  resetComposer();
-  focusQuestion();
-}
-
-function clearActiveTranscript() {
+function clearActiveTranscript({ forceAbort = false } = {}) {
   threadEpoch += 1;
   historyReqId += 1;
   historyController?.abort();
   historyController = null;
-  active?.controller.abort();
-  latest = active = editing = draft = undefined;
+  streamCtrl.detach({ forceAbort });
+  turnActionsMap.clear();
   for (const node of messages.querySelectorAll('article')) node.remove();
 }
 
 function resetSessionState() {
   sessionEpoch += 1;
   threadsReqId += 1;
+  pinReqId += 1;
+  deleteReqId += 1;
   threadsController?.abort();
   threadsController = null;
+  stopPollTimer();
   accountCtrl.abort();
   shownReminders.clear();
-  clearActiveTranscript();
+  explicitDraft = false;
+  streamCtrl.resetSession();
+  clearActiveTranscript({ forceAbort: true });
   syncUi({
-    input: '', busy: false, editing: false, showEmpty: false, hasTurns: false,
+    input: '', busy: false, canStop: false, stopping: false, showEmpty: false, hasTurns: false,
     historyState: 'idle', historyError: '', status: '', error: '',
     account: null, profile: { ...EMPTY_PROFILE },
     profileState: 'idle', profileError: '',
-    threads: [], threadsState: 'idle', threadsError: '', threadActionError: '',
-    activeThreadId: null, creatingThread: false, drawerOpen: false,
+    threads: [], threadsState: 'idle', threadsError: '', threadsRefreshError: '', threadActionError: '',
+    runningThreadIds: [], pinningThreadId: null,
+    deleteTarget: null, deletingThread: false, deleteError: '',
+    turnActions: [],
+    activeThreadId: null, drawerOpen: false,
     activeModal: null, loggingOut: false,
   });
 }
 
 async function loadHistory(epoch = sessionEpoch, threadId = uiState.activeThreadId, myThreadEpoch = threadEpoch) {
-  if (!currentAccount || epoch !== sessionEpoch || myThreadEpoch !== threadEpoch) return;
+  if (!currentAccount || !threadId || epoch !== sessionEpoch || myThreadEpoch !== threadEpoch) return;
   historyController?.abort();
   const controller = new AbortController();
   historyController = controller;
   const reqId = ++historyReqId;
   syncUi({ historyState: 'loading', historyError: '', showEmpty: false });
   try {
-    const turns = await fetchThreadHistory(threadId, controller.signal);
+    const data = await fetchDurableHistory(threadId, controller.signal);
     if (epoch !== sessionEpoch || reqId !== historyReqId || myThreadEpoch !== threadEpoch) return;
     historyController = null;
-    const firstExisting = messages.querySelector('article');
-    for (const { question, reply } of turns) appendHistoryTurn(messages, question, reply, syncUi, firstExisting);
-    const populated = Boolean(turns.length || firstExisting);
+    turnActionsMap.clear();
+    for (const node of messages.querySelectorAll('article')) node.remove();
+    const { runningTurn, totalCount } = renderDurableHistory(messages, data, {
+      onStatus: syncUi,
+      onRetry: turn => streamCtrl.retryTurn(turn),
+      onActionChange: handleTurnActionChange,
+    });
+    const populated = totalCount > 0;
     syncUi({
-      historyState: turns.length ? 'ready' : 'empty',
+      historyState: populated ? 'ready' : 'empty',
       historyError: '',
       hasTurns: populated,
       showEmpty: !populated,
+      busy: Boolean(runningTurn),
+      canStop: Boolean(runningTurn),
+      stopping: false,
+      turnActions: [...turnActionsMap.values()],
     });
-    if (turns.length && !firstExisting) messages.scrollTop = messages.scrollHeight;
+    if (populated) messages.scrollTop = messages.scrollHeight;
+    if (runningTurn) {
+      streamCtrl.attachResume(epoch, myThreadEpoch, threadId, runningTurn.request.id, runningTurn.turn);
+    } else {
+      streamCtrl.clearRunning(threadId);
+      ensureThreadsPoll(epoch);
+    }
   } catch (failure) {
     if (epoch !== sessionEpoch || reqId !== historyReqId || myThreadEpoch !== threadEpoch) return;
     historyController = null;
@@ -195,20 +274,78 @@ async function loadHistory(epoch = sessionEpoch, threadId = uiState.activeThread
   }
 }
 
+function openNewDraft({ status = '' } = {}) {
+  if (!currentAccount) return;
+  explicitDraft = true;
+  streamCtrl.clearUnconfirmed();
+  clearActiveTranscript();
+  writeHashThreadId('');
+  syncUi({
+    input: '', activeThreadId: null, drawerOpen: false,
+    busy: false, canStop: false, stopping: false, hasTurns: false, showEmpty: true,
+    historyState: 'empty', historyError: '', status, error: '', threadActionError: '',
+    turnActions: [],
+  });
+  focusQuestion();
+  ensureThreadsPoll(sessionEpoch);
+}
+
 function selectThread(threadId, { force = false } = {}) {
   if (!currentAccount || !threadId) return;
   if (!force && threadId === uiState.activeThreadId && !['error', 'forbidden', 'not_found'].includes(uiState.historyState)) {
     if (uiState.drawerOpen) syncUi({ drawerOpen: false });
     return;
   }
+  explicitDraft = false;
+  streamCtrl.clearUnconfirmed();
   clearActiveTranscript();
   writeHashThreadId(threadId);
   syncUi({
     activeThreadId: threadId, drawerOpen: false,
-    busy: false, editing: false, hasTurns: false, showEmpty: false,
+    busy: false, canStop: false, stopping: false, hasTurns: false, showEmpty: false,
     historyState: 'loading', historyError: '', status: '', error: '', threadActionError: '',
+    turnActions: [],
   });
   loadHistory(sessionEpoch, threadId, threadEpoch);
+  ensureThreadsPoll(sessionEpoch);
+}
+
+function handleThreadsFailure(failure, { quiet, epoch }) {
+  if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+  const forbidden = failure.status === 403;
+  const fallback = forbidden ? '当前账号无权查看对话列表。' : '对话列表加载失败，请稍后重试。';
+  const message = failure.message || fallback;
+  if (forbidden) {
+    stopPollTimer();
+    streamCtrl.resetSession();
+    clearActiveTranscript({ forceAbort: true });
+    writeHashThreadId('');
+    syncUi({
+      threads: [], runningThreadIds: [], activeThreadId: null,
+      threadsState: 'forbidden', threadsError: message, threadsRefreshError: '',
+      deleteTarget: null, deletingThread: false, deleteError: '',
+      historyState: 'forbidden', historyError: message,
+      hasTurns: false, showEmpty: false, busy: false, canStop: false, stopping: false,
+      turnActions: [],
+    });
+    return;
+  }
+  if (quiet) {
+    if (uiState.threads.length > 0) {
+      syncUi({ threadsRefreshError: message });
+    } else {
+      syncUi({ threadsState: 'error', threadsError: message, threadsRefreshError: '' });
+    }
+    ensureThreadsPoll(epoch);
+    return;
+  }
+  const hasContent = Boolean(messages.querySelector('article'));
+  syncUi({
+    threadsState: 'error',
+    threadsError: message,
+    threadsRefreshError: uiState.threads.length > 0 ? message : '',
+    ...(!hasContent && !uiState.activeThreadId ? { historyState: 'empty', historyError: '', showEmpty: true } : {}),
+  });
 }
 
 async function loadThreads(epoch = sessionEpoch, { initial = false, quiet = false } = {}) {
@@ -218,101 +355,98 @@ async function loadThreads(epoch = sessionEpoch, { initial = false, quiet = fals
   threadsController = controller;
   const reqId = ++threadsReqId;
   const startThreadEpoch = threadEpoch;
-  if (!quiet) syncUi({ threadsState: 'loading', threadsError: '', threadActionError: '' });
+  if (!quiet) syncUi({ threadsState: 'loading', threadsError: '', threadsRefreshError: '', threadActionError: '' });
   try {
-    const threads = await fetchThreads(controller.signal);
+    const threads = await fetchDurableThreads(controller.signal);
     if (epoch !== sessionEpoch || reqId !== threadsReqId) return;
     threadsController = null;
-    if (quiet) {
-      const activeKeep = uiState.activeThreadId && !threads.some(item => item.id === uiState.activeThreadId)
-        ? uiState.threads.filter(item => item.id === uiState.activeThreadId)
-        : [];
-      const merged = [...activeKeep, ...threads];
-      syncUi({ threads: merged, threadsState: merged.length ? 'ready' : 'empty', threadsError: '' });
+    streamCtrl.reconcileLocalRunning(threads);
+    const runningThreadIds = streamCtrl.computeRunningIds(threads);
+    const pendingDraft = !uiState.activeThreadId
+      && (explicitDraft || streamCtrl.hasActiveStream() || streamCtrl.hasUnconfirmed());
+    if (quiet || pendingDraft || threadEpoch !== startThreadEpoch) {
+      syncUi({
+        threads, threadsState: threads.length ? 'ready' : 'empty',
+        threadsError: '', threadsRefreshError: '', runningThreadIds,
+      });
+      ensureThreadsPoll(epoch);
       return;
     }
     if (!threads.length) {
-      if (uiState.activeThreadId || threadEpoch !== startThreadEpoch) return;
       writeHashThreadId('');
       const hasContent = Boolean(messages.querySelector('article'));
       syncUi({
-        threads: [], threadsState: 'empty', threadsError: '', activeThreadId: null,
+        threads: [], threadsState: 'empty', threadsError: '', threadsRefreshError: '',
+        activeThreadId: null, runningThreadIds,
         ...(!hasContent ? { historyState: 'empty', historyError: '', hasTurns: false, showEmpty: true } : {}),
       });
+      ensureThreadsPoll(epoch);
       return;
     }
     const existingActive = threads.some(item => item.id === uiState.activeThreadId) ? uiState.activeThreadId : '';
-    const keepUnlistedActive = !existingActive && uiState.activeThreadId && threadEpoch !== startThreadEpoch
-      ? uiState.threads.filter(item => item.id === uiState.activeThreadId)
-      : [];
-    const mergedThreads = [...keepUnlistedActive, ...threads];
-    if (keepUnlistedActive.length || (existingActive && threadEpoch !== startThreadEpoch)) {
-      syncUi({ threads: mergedThreads, threadsState: 'ready', threadsError: '' });
-      return;
-    }
     const hashId = readHashThreadId();
     const restoredId = threads.some(item => item.id === hashId) ? hashId : '';
     const targetId = existingActive || restoredId || threads[0].id;
-    syncUi({ threads: mergedThreads, threadsState: 'ready', threadsError: '' });
-    if ((initial && !existingActive) || targetId !== uiState.activeThreadId) selectThread(targetId, { force: true });
+    syncUi({ threads, threadsState: 'ready', threadsError: '', threadsRefreshError: '', runningThreadIds });
+    if ((initial && !existingActive) || targetId !== uiState.activeThreadId) {
+      selectThread(targetId, { force: true });
+    } else {
+      ensureThreadsPoll(epoch);
+    }
   } catch (failure) {
     if (epoch !== sessionEpoch || reqId !== threadsReqId) return;
     threadsController = null;
-    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
-    if (quiet) return;
-    const forbidden = failure.status === 403;
-    const fallback = forbidden ? '当前账号无权查看对话列表。' : '对话列表加载失败，请稍后重试。';
-    const message = failure.message || fallback;
-    const hasContent = Boolean(messages.querySelector('article'));
-    syncUi({
-      threadsState: forbidden ? 'forbidden' : 'error',
-      threadsError: message,
-      ...(!hasContent && !uiState.activeThreadId ? {
-        historyState: forbidden ? 'forbidden' : 'empty',
-        historyError: forbidden ? message : '',
-        showEmpty: !forbidden,
-      } : {}),
-    });
+    handleThreadsFailure(failure, { quiet, epoch });
   }
 }
 
-function cancelPendingThreadsLoad() {
-  threadsReqId += 1;
-  threadsController?.abort();
-  threadsController = null;
+async function handlePinThread(threadId, pinned) {
+  if (!currentAccount || !threadId || uiState.pinningThreadId) return;
+  const epoch = sessionEpoch;
+  const reqId = ++pinReqId;
+  syncUi({ pinningThreadId: threadId, threadActionError: '' });
+  try {
+    await pinThread(threadId, pinned);
+    if (epoch !== sessionEpoch || reqId !== pinReqId) return;
+    syncUi({ pinningThreadId: null, status: pinned ? '已置顶对话' : '已取消置顶', error: '' });
+    await loadThreads(epoch, { quiet: true });
+  } catch (failure) {
+    if (epoch !== sessionEpoch || reqId !== pinReqId) return;
+    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+    syncUi({ pinningThreadId: null, threadActionError: failure.message || '更新置顶状态失败，请稍后重试。' });
+  }
 }
 
-async function createNewThread() {
-  if (!currentAccount || uiState.creatingThread) return;
+async function confirmDeleteThread(threadId) {
+  if (!currentAccount || !threadId || uiState.deletingThread) return;
   const epoch = sessionEpoch;
-  const needsListRefresh = uiState.threadsState !== 'ready';
-  cancelPendingThreadsLoad();
-  syncUi({ creatingThread: true, threadActionError: '', drawerOpen: false });
+  const reqId = ++deleteReqId;
+  syncUi({ deletingThread: true, deleteError: '' });
   try {
-    const thread = await createThread();
-    if (epoch !== sessionEpoch) return;
-    cancelPendingThreadsLoad();
-    clearActiveTranscript();
-    const nextThreads = [thread, ...uiState.threads.filter(item => item.id !== thread.id)];
-    writeHashThreadId(thread.id);
+    await deleteThread(threadId);
+    if (epoch !== sessionEpoch || reqId !== deleteReqId) return;
+    streamCtrl.removeThread(threadId);
+    const remaining = uiState.threads.filter(item => item.id !== threadId);
+    const deletingActive = uiState.activeThreadId === threadId;
     syncUi({
-      creatingThread: false, threads: nextThreads, threadsState: 'ready', threadsError: '',
-      activeThreadId: thread.id, busy: false, editing: false,
-      hasTurns: false, showEmpty: true, historyState: 'empty', historyError: '',
-      status: '', error: '', threadActionError: '',
+      threads: remaining, threadsState: remaining.length ? 'ready' : 'empty',
+      deleteTarget: null, deletingThread: false, deleteError: '', threadActionError: '',
     });
-    focusQuestion();
-    if (needsListRefresh) loadThreads(epoch, { quiet: true });
+    if (deletingActive) openNewDraft({ status: '对话已删除' });
+    else syncUi({ status: '对话已删除', error: '' });
+    loadThreads(epoch, { quiet: true });
   } catch (failure) {
-    if (epoch !== sessionEpoch) return;
+    if (epoch !== sessionEpoch || reqId !== deleteReqId) return;
     if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
-    syncUi({ creatingThread: false, threadActionError: failure.message || '新建对话失败，请稍后重试。' });
+    syncUi({ deletingThread: false, deleteError: failure.message || '删除对话失败，请稍后重试。' });
+    if (failure.status === 409 || failure.status === 404) loadThreads(epoch, { quiet: true });
   }
 }
 
 function leaveChat(opts) {
   clearInterval(reminderTimer);
   reminderTimer = undefined;
+  stopPollTimer();
   currentAccount = null;
   writeHashThreadId('');
   if (chatMain) { chatMain.hidden = true; chatMain.inert = false; }
@@ -371,80 +505,6 @@ async function checkReminders() {
   } catch {
     // The next poll also retrieves deliveries received while this page was disconnected.
   }
-}
-
-async function ensureActiveThread(epoch) {
-  if (uiState.activeThreadId) return uiState.activeThreadId;
-  cancelPendingThreadsLoad();
-  syncUi({ creatingThread: true, error: '', threadActionError: '' });
-  try {
-    const thread = await createThread();
-    if (epoch !== sessionEpoch) return null;
-    cancelPendingThreadsLoad();
-    threadEpoch += 1;
-    const nextThreads = [thread, ...uiState.threads.filter(item => item.id !== thread.id)];
-    writeHashThreadId(thread.id);
-    syncUi({ creatingThread: false, threads: nextThreads, threadsState: 'ready', threadsError: '', activeThreadId: thread.id });
-    return thread.id;
-  } catch (failure) {
-    if (epoch !== sessionEpoch) return null;
-    if (failure.status === 401) {
-      leaveChat({ error: '登录会话已过期，请重新登录。' });
-      return null;
-    }
-    syncUi({ creatingThread: false, error: failure.message || '新建对话失败，请稍后重试。' });
-    return null;
-  }
-}
-
-async function submitQuestion() {
-  const text = (uiState.input || document.querySelector('#question')?.value || '').trim();
-  if (!text || active || uiState.creatingThread) return;
-  const epoch = sessionEpoch;
-  const targetThreadId = await ensureActiveThread(epoch);
-  if (!targetThreadId || epoch !== sessionEpoch) return;
-  const myThreadEpoch = threadEpoch;
-  const revises = editing?.id;
-  if (editing) { editing.user.turn.remove(); editing.reply.turn.remove(); }
-  latest?.edit.remove();
-  const dismissState = ['error', 'forbidden', 'not_found'].includes(uiState.historyState);
-  if (uiState.showEmpty || !uiState.hasTurns || dismissState) {
-    syncUi({ showEmpty: false, hasTurns: true, ...(dismissState ? { historyState: 'idle', historyError: '' } : {}) });
-  }
-  const state = createLiveTurn(messages, text, {
-    onStatus: syncUi,
-    onRequestEdit: (turnState, original) => {
-      if (active || editing) return;
-      editing = turnState;
-      draft = uiState.input;
-      syncUi({ input: original, editing: true, status: '编辑后重新发送，不会撤销此前已执行的操作。', error: '' });
-      focusQuestion();
-    },
-  });
-  state.id = revises;
-  latest = active = state;
-  editing = undefined;
-  syncUi({ input: '', busy: true, editing: false, error: '', status: '' });
-  messages.scrollTop = messages.scrollHeight;
-  let succeeded = false;
-  const isCurrent = () => active === state && epoch === sessionEpoch && myThreadEpoch === threadEpoch;
-  try {
-    const payload = { question: text, threadId: targetThreadId, ...(revises ? { revises } : {}) };
-    const response = await fetch('/api/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-      body: JSON.stringify(payload), signal: state.controller.signal,
-    });
-    if (!isCurrent()) return;
-    if (response.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
-    await receiveTurnResponse(response, state, messages, isCurrent);
-    succeeded = isCurrent();
-  } catch (failure) {
-    if (!isCurrent() || state.withdrawn) return;
-    state.note.textContent = failure instanceof TypeError || failure instanceof SyntaxError ? '连接中断，回答未完成。' : failure.message;
-  } finally {
-    if (isCurrent()) resetComposer();
-  }
-  if (succeeded && epoch === sessionEpoch) loadThreads(epoch, { quiet: true });
 }
 
 syncUi();

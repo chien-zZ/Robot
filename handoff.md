@@ -3046,3 +3046,38 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：浏览器报告 tmp/showcase-header-unified/report.json，复看同目录 01、03、08 截图。
 - 影响：展示页导航样式，可用 `git apply -R tmp/delegate/20261209-012717-frontend.patch` 撤回本轮前端改动。
 - 遗留：无。
+
+## 2026-12-09 · 网页对话留存与切页续答计划
+- 时间：2026-12-09（北京时间）。分支：main。基线：c6c234ba1f1858f8762a13037435819451d7b0ad。
+- 目标：首条消息发送即入历史，切页续答，对话可置顶和删除，标题概括首问，日志能区分生成结果。
+- 关键决策：复用现有聊天 SQLite 和回答审核链路；浏览器断开只停止订阅，主动停止才取消生成；验收不触碰现有业务数据。
+- 结果：委派只读契约核对完成，计划待审批；未修改产品代码。
+- 改动文件：_bmad-output/plan-web-chat-lifecycle.md、handoff.md。
+- 证据：只读委派记录 tmp/delegate/20261209-152507-backend.log（退出 0，产品文件改动 0）；首条消息、断线恢复和删除的回归测试未运行，方案仍待实现验证。
+- 影响：仅新增计划与交接记录；可单独移除这两处本轮新增内容，不影响产品行为。
+- 遗留：待执行后端和前端分段实现、真实浏览器验收与日志核对；既有测试提醒未处置。
+
+## 2026-12-09 · 网页对话留存首轮实现与复审
+- 时间：2026-12-09 21:01（北京时间）。分支：main。基线：c6c234ba1f1858f8762a13037435819451d7b0ad。
+- 目标：修复网页首条消息历史留存、切页续答、标题、置顶删除和终端日志。
+- 关键决策：快捷提问复用普通发送；后端受理后持久化首问并独立生成；历史只展示复核后的正式答案。只对隔离账号与临时 SQLite 验收。
+- 结果：候选版已构建。浏览器转圈、重载续答、停止重试、置顶删除均有证据；独立复审发现确认丢失、慢历史响应、新旧接口混用及删除清理等边界，未交付。
+- 改动文件：backend/、docs/local-console.md、frontend/ 的确切文件见 tmp/qa-web-chat/chat-lifecycle-product.patch；另更新本记录与 _bmad-output/plan-web-chat-lifecycle.md。
+- 证据：后端命令 cd backend && ..\.venv\Scripts\python -m pytest（退出 0，6 项含 Node），末尾输出见 tmp/delegate/20261209-202727-host-backend.log。
+- 证据：前端命令 cd frontend && npm run build && npm test（退出 0，98 项），末尾输出见 tmp/delegate/20261209-205505-host-frontend.log。
+- 证据：tmp/qa-web-chat/final/browser.log、sqlite-log-evidence.txt、shots/（16 张）；快速发送的同一请求已保存、页面断开后仍完成，库中仅一条正式问答。
+- 影响：仅本地工作区；未部署、未改管理员数据库、未请求真实模型。候选代码可用 git apply -R tmp/qa-web-chat/chat-lifecycle-product.patch 撤回，交接与计划单独处理。
+- 遗留：按复审记录拆小增量继续实施，回归后再验收；修复前未落库的消息不可恢复。
+
+## 2026-12-10 · 网页对话持久化与浏览器验收
+- 时间：2026-12-10 01:24（北京时间）。分支：main。基线：c6c234ba1f1858f8762a13037435819451d7b0ad。
+- 目标：核实管理员三个快捷提问的真实历史，使首问入库、草稿、标题、侧栏状态、切页续答和会话管理可用。
+- 关键决策：首条消息经服务端受理即保存；生成任务独立于浏览器连接；首问在本地概括；请求号去重。明确停止、手动重试与断开浏览器分别处理。
+- 结果：三条快捷首问各自有一条回答和会话索引，同属管理员。两个数据库只读核对。新旧协议混用按顺序显示，侧栏支持生成状态、置顶和确认删除；删除保留账号提醒。退出登录终止该会话订阅。
+- 改动文件：30 个产品与测试文件逐项见 tmp/qa-web-chat/integration-dec10/final-reverse.log；计划见 _bmad-output/plan-web-chat-lifecycle.md。
+- 证据：cd backend && ..\.venv\Scripts\python -m pytest（退出 0，6 项，含 Node），末尾输出 tmp/delegate/20261210-012301-host-backend.log；95 项专项见 tmp/web-chat-review-tests.txt，三种首问标题见 tmp/web-topic-title-tests.txt。
+- 证据：cd frontend && npm run build && npm test（退出 0，108 项），末尾输出 tmp/delegate/20261210-010314-host-frontend.log。独立复核关闭 5 个前端与 4 个后端竞态问题。
+- 证据：ego-browser nodejs -e "await import('file:///D:/Robot/tmp/qa-web-chat/acceptance-dec10/qa-round-02.mjs')"（退出 0），同目录含 16 张宽窄屏截图、状态异常、去重和 SQLite/终端日志核对。
+- 证据：tmp/qa-web-chat/review-dec10/local-db-readonly.txt、account-role-check.txt。python scripts/check_quality.py（退出 0，零新增违规）。
+- 影响：本地工作区；隔离测试服务已关闭。git apply --reverse --check tmp/qa-web-chat/integration-dec10/delivery.patch 已通过；交接与计划独立。未发布或重启正在使用的业务后端。
+- 遗留：旧版已中断且未落库的首问无法还原；服务端重启后需手动重试。合并后的总补丁超过 P04；既有 React 聊天外壳缩短后仍超过 P02 的 80 行。验收使用合成模型。

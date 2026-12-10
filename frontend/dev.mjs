@@ -25,6 +25,14 @@ const chatApiPaths = new Set([
   '/api/login', '/api/logout',
   '/api/register', '/api/register/challenge', '/api/register/code', '/api/auth/config',
 ]);
+const chatApiPatterns = [
+  /^\/api\/chat\/requests\/[^/]+(?:\/(?:resume|retry|stop))?$/,
+  /^\/api\/chat\/threads\/[^/]+\/(?:pin|delete)$/,
+];
+
+function isAllowedChatApiPath(path) {
+  return chatApiPaths.has(path) || chatApiPatterns.some(pattern => pattern.test(path));
+}
 let files = new Map();
 let build;
 
@@ -61,7 +69,7 @@ const server = createServer(async (req, res) => {
   }
   if (!req.url.startsWith('/') || req.url.startsWith('//')) return res.writeHead(400).end();
   const path = req.url.split('?', 1)[0];
-  if (name === 'chat' && path.startsWith('/api/') && !chatApiPaths.has(path)) return res.writeHead(404).end();
+  if (name === 'chat' && path.startsWith('/api/') && !isAllowedChatApiPath(path)) return res.writeHead(404).end();
   if (path === '/api/auth/config' && req.method === 'GET') {
     const reqHost = (req.headers.host || `${host}:${port}`).split(':', 1)[0];
     return proxy(req, res, JSON.stringify({

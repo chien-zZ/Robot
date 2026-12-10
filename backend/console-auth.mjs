@@ -10,6 +10,7 @@ const sessionSeconds = 28800;
 const unusedHash = `scrypt$v1$${'0'.repeat(32)}$${'0'.repeat(64)}`;
 const token = req => req.headers.cookie?.match(/(?:^|;\s*)robot_session=([a-f0-9]{64})(?:;|$)/)?.[1];
 const credentialVersion = Symbol('credentialVersion');
+export const accountSession = Symbol('accountSession');
 const identity = ({ id, email, role }) => ({ id, email, role });
 
 function cookie(req, res, value, seconds) {
@@ -17,33 +18,69 @@ function cookie(req, res, value, seconds) {
   res.setHeader('Set-Cookie', `robot_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${seconds}${secure}`);
 }
 
+function sessionLiveness(now, expires, remove) {
+  const observers = new Set();
+  const timeout = setTimeout(revoke, expires - now()).unref();
+  let revoked = false;
+
+  function revoke() {
+    if (revoked) return;
+    revoked = true;
+    clearTimeout(timeout);
+    remove();
+    for (const observer of observers) observer();
+    observers.clear();
+  }
+
+  function live() {
+    if (!revoked && now() >= expires) revoke();
+    return !revoked;
+  }
+
+  const viewer = {
+    live,
+    assertLive() {
+      if (!live()) throw problem(401, '请登录账号');
+    },
+    observe(observer) {
+      if (live()) observers.add(observer);
+      else observer();
+      return () => observers.delete(observer);
+    },
+  };
+  return { viewer, revoke };
+}
+
 function sessionStore(accounts, now) {
   const sessions = new Map();
   return {
     issue(req, res, account) {
       const time = now();
-      for (const [key, entry] of sessions) if (entry.expires <= time) sessions.delete(key);
-      sessions.delete(token(req));
+      for (const entry of sessions.values()) entry.viewer.live();
+      sessions.get(token(req))?.revoke();
       if (sessions.size >= 10000) throw problem(503, '登录会话已满，请稍后重试');
       const key = randomBytes(32).toString('hex');
-      sessions.set(key, { id: account.id, version: account.credential_version ?? 0, expires: time + sessionSeconds * 1000 });
+      const liveness = sessionLiveness(now, time + sessionSeconds * 1000, () => sessions.delete(key));
+      sessions.set(key, { id: account.id, version: account.credential_version ?? 0, ...liveness });
       cookie(req, res, key, sessionSeconds);
       return identity(account);
     },
     async require(req, admin) {
       const key = token(req);
       const entry = sessions.get(key);
-      const account = entry?.expires > now() && await accounts.account(entry.id);
-      if (!account || sessions.get(key) !== entry || entry.expires <= now()) throw problem(401, '请登录账号');
-      if (entry.version !== (account.credential_version ?? 0)) {
-        sessions.delete(key);
+      const account = entry?.viewer.live() && await accounts.account(entry.id);
+      if (!account || !entry.viewer.live() || entry.version !== (account.credential_version ?? 0)) {
+        entry?.revoke();
         throw problem(401, '请登录账号');
       }
       if (admin && account.role !== 'admin') throw problem(403, '需要管理员权限');
-      return Object.defineProperty(identity(account), credentialVersion, { value: entry.version });
+      return Object.defineProperties(identity(account), {
+        [credentialVersion]: { value: entry.version },
+        [accountSession]: { value: entry.viewer },
+      });
     },
     logout(req, res) {
-      sessions.delete(token(req));
+      sessions.get(token(req))?.revoke();
       cookie(req, res, '', 0);
     },
   };
