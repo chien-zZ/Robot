@@ -4,7 +4,6 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseEnv, promisify } from 'node:util';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { problem } from './http-errors.mjs';
 import { startWindowsWechat } from './wechat-windows.mjs';
@@ -18,12 +17,12 @@ export function hasWechatRuntime(runtime) {
   return existsSync(join(runtime, 'console.env')) || (process.platform === 'win32' && existsSync(join(runtime, 'windows', 'console.env')));
 }
 
-export async function openWechatRuntime(project, runtime, database, setup = false) {
+export async function openWechatRuntime(project, runtime, pool, setup = false) {
   if (setup && !hasWechatRuntime(runtime)) {
     const python = process.platform === 'win32' ? 'python' : 'python3';
     await promisify(execFile)(python, [join(project, 'scripts/setup_wechat.py')], { cwd: project, timeout: 180000, windowsHide: true });
   }
-  return wechatConsole(await consoleHub(runtime), database);
+  return wechatConsole(await consoleHub(runtime), pool);
 }
 
 export async function consoleHub(runtime) {
@@ -79,13 +78,10 @@ function loginState(op) {
   return { state, message: message + detail, canRetry: terminal.has(state), generation: op.result?.qrGeneration };
 }
 
-export function wechatConsole(request, database) {
-  const db = new DatabaseSync(database);
-  db.exec('CREATE TABLE IF NOT EXISTS wx_login (slot INTEGER PRIMARY KEY, operation TEXT NOT NULL)');
-  const last = () => db.prepare('SELECT operation FROM wx_login WHERE slot=1').get()?.operation;
+export function wechatConsole(request, pool) {
+  const last = async () => (await pool.query('SELECT operation FROM wx_login WHERE slot=1')).rows[0]?.operation;
   const operation = id => root + '/operations/' + encodeURIComponent(id);
-  async function attempt() {
-    const id = last();
+  async function attempt(id) {
     if (!id || id.startsWith('pending:')) return null;
     try { return await request(operation(id)); }
     catch (error) { if (![404, 410].includes(error.status)) throw error; return null; }
@@ -99,33 +95,34 @@ export function wechatConsole(request, database) {
     try {
       const me = await current();
       if (me.account) return { ...me, online: true };
-      const login = loginState(await attempt());
+      const login = loginState(await attempt(await last()));
       return { online: false, login, awaitingScan: login.state === 'awaiting_scan' };
     } catch (e) { return { online: false, login: { state: 'error', message: e.message, canRetry: true } }; }
   }
   async function login() {
     if ((await current()).account) throw problem(409, '微信已登录');
-    const prior = await attempt();
+    const previous = await last();
+    const prior = await attempt(previous);
     if (prior && !terminal.has(prior.state)) return;
-    const previous = last();
     const key = previous?.startsWith('pending:') ? previous.slice(8) : randomUUID();
-    const save = db.prepare('INSERT OR REPLACE INTO wx_login VALUES (1,?)');
-    save.run('pending:' + key);
+    const pending = 'pending:' + key;
+    const claim = await pool.query(`INSERT INTO wx_login VALUES (1,$1)
+      ON CONFLICT (slot) DO UPDATE SET operation=excluded.operation WHERE wx_login.operation=$2`, [pending, previous ?? null]);
+    if (!claim.rowCount) return;
     const op = await request(root + '/auth/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ strategy: 'qr' }),
     });
     if (!op.id || op.accountId !== 'robot' || op.kind !== 'login') throw problem(502, '微信服务未返回有效登录任务');
-    save.run(op.id);
+    await pool.query('UPDATE wx_login SET operation=$1 WHERE slot=1 AND operation=$2', [op.id, pending]);
   }
   async function qr() {
-    const op = await attempt();
+    const op = await attempt(await last());
     if (op?.state !== 'awaiting_scan') throw problem(409, loginState(op).message);
     return request(operation(op.id) + '/qr', {}, true);
   }
   async function logout() {
-    const keyRow = db.prepare('SELECT operation FROM wx_login WHERE slot = 2');
-    const key = keyRow.get()?.operation ?? randomUUID();
-    db.prepare('INSERT OR IGNORE INTO wx_login VALUES (2, ?)').run(key);
+    const { rows: [{ operation: key }] } = await pool.query(`INSERT INTO wx_login VALUES (2,$1)
+      ON CONFLICT (slot) DO UPDATE SET operation=wx_login.operation RETURNING operation`, [randomUUID()]);
     let op = await request(root + '/logout', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: '{}',
     });
@@ -135,11 +132,12 @@ export function wechatConsole(request, database) {
       op = await request(operation(op.id));
     }
     if (op.state !== 'succeeded') {
-      if (terminal.has(op.state)) db.prepare('DELETE FROM wx_login WHERE slot = 2').run();
+      if (terminal.has(op.state)) await pool.query('DELETE FROM wx_login WHERE slot=2 AND operation=$1', [key]);
       throw problem(503, '微信退出尚未确认，请继续删除');
     }
     if ((await request(root)).authenticated) throw problem(503, '微信仍在登录状态，请继续删除');
-    db.prepare('DELETE FROM wx_login WHERE slot IN (1, 2)').run();
+    await pool.query(`WITH settled AS (DELETE FROM wx_login WHERE slot=2 AND operation=$1 RETURNING slot)
+      DELETE FROM wx_login WHERE slot=1 AND EXISTS (SELECT 1 FROM settled)`, [key]);
   }
   async function directoryList(kind) {
     const rows = [];
@@ -159,5 +157,5 @@ export function wechatConsole(request, database) {
     } while (cursor);
     return rows;
   }
-  return { slot: wechatSlot, request, current, describe, login, logout, qr, directoryList, close: () => db.close() };
+  return { slot: wechatSlot, request, current, describe, login, logout, qr, directoryList };
 }

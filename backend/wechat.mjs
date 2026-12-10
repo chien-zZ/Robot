@@ -1,6 +1,5 @@
 import { record } from './agent-trace.mjs';
 import { createHash } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { outgoingReply } from './reply.mjs';
 
@@ -76,15 +75,10 @@ async function dispatch(data, account, scope, api, handle) {
   await handle(event, text => sendWechatText(api, event, key, text));
 }
 
-export async function startWechat(handle, { database, request, interval = 1500 }) {
+export async function startWechat(handle, { pool, request, interval = 1500 }) {
   const controller = new AbortController();
   const signal = controller.signal;
-  const db = new DatabaseSync(database);
-  db.exec('PRAGMA busy_timeout=5000');
-  db.exec('CREATE TABLE IF NOT EXISTS wx_progress (scope TEXT PRIMARY KEY, cursor TEXT NOT NULL, since INTEGER NOT NULL)');
-  const register = db.prepare("INSERT OR IGNORE INTO wx_progress VALUES (?, '0', ?)");
-  const read = db.prepare('SELECT cursor, since FROM wx_progress WHERE scope=?');
-  const update = db.prepare('UPDATE wx_progress SET cursor=? WHERE scope=? AND CAST(cursor AS INTEGER)<CAST(? AS INTEGER)');
+
   const started = Date.now();
   let previous = '';
   const api = (path, options = {}) => request(path, { ...options, signal });
@@ -98,14 +92,15 @@ export async function startWechat(handle, { database, request, interval = 1500 }
     if (!serverId) throw Error('微信服务未返回实例标识');
     const owner = account.ownUsername;
     const scope = JSON.stringify([serverId, account.id, owner]);
-    register.run(scope, started);
-    const { cursor, since } = read.get(scope);
-    const advance = value => update.run(value, scope, value);
+    await pool.query('INSERT INTO wx_progress (scope,since) VALUES ($1,$2) ON CONFLICT DO NOTHING', [scope, started]);
+    const { rows: [{ cursor, since }] } = await pool.query(
+      'SELECT cursor::text, since::double precision FROM wx_progress WHERE scope=$1', [scope]);
+    const advance = value => pool.query('UPDATE wx_progress SET cursor=$2 WHERE scope=$1 AND cursor<$2', [scope, value]);
     let batch;
     try { batch = await page(cursor); }
     catch (error) {
       if (error.status !== 410) throw error;
-      advance(await retainedCursor(page, cursor));
+      await advance(await retainedCursor(page, cursor));
       console.warn('微信事件已过保留期，从仍可读取的位置继续');
       return true;
     }
@@ -114,7 +109,7 @@ export async function startWechat(handle, { database, request, interval = 1500 }
       if (item.kind === 'message.committed' && item.data.origin === 'live' && Date.parse(item.createdAt) >= since) {
         await dispatch(item.data, account, scope, api, handle);
       }
-      advance(item.cursor);
+      await advance(item.cursor);
     }
     return batch.items.length === 50;
   }
@@ -136,7 +131,6 @@ export async function startWechat(handle, { database, request, interval = 1500 }
   const close = async () => {
     controller.abort();
     await running;
-    db.close();
   };
   close.sendReminder = item => sendWechatText(api, item, createHash('sha256').update(item.code).digest('hex'), '提醒：' + item.text);
   return close;

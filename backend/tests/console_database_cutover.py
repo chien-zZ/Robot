@@ -22,17 +22,17 @@ def seed_data(connection):
     connection.execute("GRANT SELECT ON preserved TO cutover_fixture")
 
 
-def scenario(state, project, port):
+def fixture(state, project, port):
     setup.STATE = state
     setup.PROJECT = project
     setup.DATABASE_VOLUME = f"{project}_database"
     import setup_console_database as cutover
 
+    cutover.STATE, cutover.PROJECT, cutover.DATABASE_VOLUME = state, project, setup.DATABASE_VOLUME
+    cutover.COMPOSE = ("compose", "-p", project, "-f", str(state / "compose.json"))
     canonical = setup.database_name()
-    legacy = cutover.LEGACY_DATABASE
     settings = state / "settings.json"
-    compose = state / "compose.json"
-    original_prepare = cutover.prepare
+    original_prepare = setup.prepare
 
     def prepare_fixture():
         original_prepare()
@@ -41,13 +41,21 @@ def scenario(state, project, port):
         setup.save(settings, config)
         setup.write_compose(config)
 
+    cutover.prepare = prepare_fixture
+    return cutover, canonical, settings
+
+
+def scenario(state, project, port):
+    cutover, canonical, settings = fixture(state, project, port)
+    legacy = cutover.LEGACY_DATABASE
+    compose = state / "compose.json"
+
     def refuse(message):
         rejected(message, cutover.deploy_database)
 
     def archives():
         return sorted((state / "backups").glob("*.dump"))
 
-    cutover.prepare = prepare_fixture
     cutover.deploy_database()
     assert not (state / "database.bootstrap").exists() and not archives()
     private = settings.read_bytes()
@@ -185,11 +193,40 @@ def upgrade_scenario(state, canonical, options, oid):
     fourth = "0004_account_workspace"
     stage(fourth)
     upgrade()
-    before = archives()
-    assert revision() == fourth and set(before) == {second, third, fourth}
-    test_failures(upgrade, rejected, revision, archives, versions, managed, before, fourth, third)
+    assert revision() == fourth and set(archives()) == {second, third, fourth}
+    vector = upgrade_vector(stage, upgrade, database, managed, canonical, options)
+    assert revision() == vector and set(archives()) == {third, fourth, vector}
+    test_failures(upgrade, rejected, revision, archives, versions, managed, archives(), vector, fourth)
     assert unowned.read_bytes() == b"operator backup" and all(path.is_file() for path in legacy_archives)
     print("PASS operator and legacy archives remain outside managed retention")
+
+
+def upgrade_vector(stage, upgrade, database, managed, canonical, options):
+    vector = "0005_console_vector"
+    stage(vector)
+    with psycopg.connect(dbname=canonical, **options) as target:
+        assert target.execute("SELECT to_regtype('vector') IS NULL").fetchone() == (True,)
+    upgrade()
+
+    def check_vector(name):
+        with psycopg.connect(dbname=name, **options) as target:
+            assert target.execute("SELECT '[1,2,3]'::vector <-> '[1,2,3]'::vector").fetchone() == (0,)
+            assert target.execute("SELECT payload FROM preserved WHERE payload = 'seeded'").fetchone() == ("seeded",)
+
+    check_vector(canonical)
+    archive_path = managed / f"{vector}.dump"
+    restored = "vector_restore_fixture"
+    with psycopg.connect(dbname="postgres", **options) as admin:
+        admin.execute(f"CREATE DATABASE {restored} TEMPLATE template0")
+        try:
+            with archive_path.open("rb") as archive:
+                database.docker("exec", "-i", database.verify_container(required=True), "pg_restore", "--exit-on-error",
+                                "-U", "postgres", "-d", restored, stdin=archive)
+            check_vector(restored)
+        finally:
+            admin.execute(f"DROP DATABASE {restored}")
+    print("PASS vector migration and restored head archive both support vector distance and preserve seeded data")
+    return vector
 
 
 def test_failures(upgrade, rejected, revision, archives, versions, managed, before, source, parent):
@@ -225,7 +262,83 @@ def missing_volume(cutover, project, rejected):
     print("PASS missing volume is never recreated for existing settings")
 
 
-if __name__ == "__main__":
+def consolidated(state, project, port):
+    from setup_console_upgrade import upgrade_console
+
+    database, canonical, settings = fixture(state, project, port)
+    upgrade_console()
+    password = json.loads(settings.read_text(encoding="utf-8"))["databasePassword"]
+    options = dict(host="127.0.0.1", port=port, user="postgres", password=password, autocommit=True)
+    head = "0010_workflow_storage"
+    archive, = (state / "backups").glob(f"managed-*/{head}.dump")
+    stamp = archive.stat().st_mtime_ns
+    with psycopg.connect(dbname=canonical, **options) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(head,)]
+        assert db.execute("SELECT '[1,0]'::vector <=> '[0,1]'::vector").fetchone() == (1,)
+    print("PASS empty managed instance initializes one Alembic head and can compute cosine distance")
+    upgrade_console()
+    assert archive.stat().st_mtime_ns == stamp
+    with psycopg.connect(dbname=canonical, **options) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(head,)]
+        assert db.execute("SELECT '[1,0]'::vector <=> '[0,1]'::vector").fetchone() == (1,)
+        seed_consolidated(db)
+    print("PASS repeated managed initialization preserves the same head and validated archive")
+    container = database.verify_container(required=True)
+    archive = state / "synthetic.dump"
+    database.backup(container, canonical, archive)
+    with psycopg.connect(dbname="postgres", **options) as admin:
+        admin.execute("CREATE DATABASE consolidated_restore_fixture TEMPLATE template0")
+    with archive.open("rb") as stream:
+        database.docker("exec", "-i", container, "pg_restore", "--exit-on-error", "-U", "postgres",
+                        "-d", "consolidated_restore_fixture", stdin=stream)
+    with psycopg.connect(dbname="consolidated_restore_fixture", **options) as restored:
+        check_restored(restored, head)
+    print("PASS one private archive restores chat, channels, trace events, knowledge vectors and workflow records")
+    subprocess.run(["node", str(ROOT / "backend/tests/console-runtime-smoke.mjs"), str(state)],
+                   check=True, timeout=120, cwd=ROOT)
+
+
+def seed_consolidated(db):
+    db.execute("""
+        INSERT INTO console_robots VALUES ('qq-fixture','synthetic-qq',true);
+        INSERT INTO wx_progress VALUES ('synthetic-wx',42,0);
+        INSERT INTO conversation_turns(window_key,question,reply) VALUES ('synthetic','fixture question','fixture answer');
+        INSERT INTO private_reminders(code,slot,platform,account,chat,text,due)
+            VALUES ('fixture','web','web','fixture','fixture','fixture reminder',1);
+        INSERT INTO trace(id,started,platform,slot) VALUES ('fixture',1,'web','web');
+        INSERT INTO event(id,trace_id,at,stage,status,detail,body_status)
+            VALUES ('event','fixture',1,'model.response','ok','{}','stored');
+        INSERT INTO body VALUES ('event','private diagnostic fixture',26);
+        INSERT INTO documents(id,workspace,owner,visibility,acl_scope,filename,digest,original)
+            VALUES ('doc','workspace','alice','workspace','','policy.md','fixture','synthetic');
+        INSERT INTO chunks(document_id,ordinal,text,terms) VALUES ('doc',1,'fixture policy',ARRAY['fixture']);
+        INSERT INTO chunk_embeddings SELECT id,'embedding',2,'[1,0]'::vector FROM chunks WHERE document_id='doc';
+        INSERT INTO runs(id,workspace,principal,request,status)
+            VALUES ('fixture','workspace','alice','fixture workflow','completed');
+        INSERT INTO travel_sandbox_tickets(operation_key,number,workspace,subject,digest)
+            VALUES ('fixture','TRV-fixture','workspace','alice','fixture');
+    """)
+
+
+def check_restored(db, head):
+    assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(head,)]
+    checks = {
+        "SELECT account FROM console_robots": "synthetic-qq",
+        "SELECT cursor FROM wx_progress": 42,
+        "SELECT reply FROM conversation_turns": "fixture answer",
+        "SELECT text FROM private_reminders": "fixture reminder",
+        "SELECT stage FROM event": "model.response",
+        "SELECT count(*) FROM body": 0,
+        "SELECT vector <=> '[0,1]'::vector FROM chunk_embeddings": 1,
+        "SELECT text FROM chunks WHERE terms @> ARRAY['fixture']": "fixture policy",
+        "SELECT status FROM runs WHERE principal='alice'": "completed",
+        "SELECT number FROM travel_sandbox_tickets": "TRV-fixture",
+    }
+    for statement, expected in checks.items():
+        assert db.execute(statement).fetchall() == [(expected,)]
+
+
+def run_disposable(action):
     project = f"cutover-test-{uuid.uuid4().hex}"
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
@@ -235,10 +348,15 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix=project, dir=scratch) as directory:
         state = Path(directory)
         try:
-            scenario(state, project, port)
+            action(state, project, port)
         finally:
             if (state / "compose.json").exists():
                 subprocess.run(["docker", "compose", "-p", project, "-f", str(state / "compose.json"), "down"], check=True)
             volumes = subprocess.check_output(["docker", "volume", "ls", "-q"], text=True).splitlines()
             if f"{project}_database" in volumes:
                 subprocess.run(["docker", "volume", "rm", f"{project}_database"], check=True)
+
+
+if __name__ == "__main__":
+    run_disposable(scenario)
+    run_disposable(consolidated)

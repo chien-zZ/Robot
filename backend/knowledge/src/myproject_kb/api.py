@@ -1,8 +1,7 @@
 import hmac
 import re
-import sqlite3
+import psycopg
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from anyio import CapacityLimiter, create_task_group, sleep, to_thread
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -11,7 +10,7 @@ from myproject_model_settings import ModelSettingsError
 from .agent_trace import drain_trace_cleanup, trace_request
 from .db import require_current
 from .model_settings import MODEL_FIELDS, ModelKind, settings_store
-from .runs_store import RunStore, RunStoreUnavailable, run_engine
+from .runs_store import RunStore, run_engine
 from . import model_routes
 from . import library_routes
 from . import library_read_routes
@@ -27,7 +26,7 @@ from .documents import replace_document as replace_document
 from .http_contract import Caller as Caller
 
 
-def create_app(database: Path, service_token: str) -> FastAPI:
+def create_app(database: str, service_token: str) -> FastAPI:
     if not re.fullmatch(r"[!-~]{24,256}", service_token):
         raise ValueError("Configure a service token containing 24–256 printable ASCII characters")
     expected = f"Bearer {service_token}".encode("ascii")
@@ -35,10 +34,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     require_current(database)
     model_store = settings_store()
     ingestion_limit = CapacityLimiter(2)
-    try:
-        run_store = RunStore(run_engine())
-    except RunStoreUnavailable:
-        run_store = None
+    run_store = RunStore(run_engine(database))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -50,8 +46,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
                 finally:
                     tasks.cancel_scope.cancel()
         finally:
-            if run_store is not None:
-                run_store.engine.dispose()
+            run_store.engine.dispose()
 
     async def retry_trace_cleanup():
         while True:
@@ -67,7 +62,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
         if route == travel_ticket.PREFIX or route.startswith(travel_ticket.PREFIX + "/"):
             if any(hmac.compare_digest(authorization, token) for token in travel_tokens.values()):
                 response = await trace_request(
-                    database.with_name("agent-trace.sqlite3"), None, travel_ticket.PREFIX, lambda: call_next(request),
+                    database, None, travel_ticket.PREFIX, lambda: call_next(request),
                 )
             else:
                 response = await call_next(request)
@@ -78,7 +73,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
         if not hmac.compare_digest(authorization, expected):
             return await call_next(request)
         return await trace_request(
-            database.with_name("agent-trace.sqlite3"), request.headers.get("x-robot-trace-id"),
+            database, request.headers.get("x-robot-trace-id"),
             route, lambda: call_next(request),
         )
 
@@ -117,7 +112,7 @@ def create_app(database: Path, service_token: str) -> FastAPI:
     def ready() -> dict:
         try:
             require_current(database)
-        except (OSError, RuntimeError, sqlite3.Error, ValueError) as exc:
+        except (OSError, RuntimeError, psycopg.Error, ValueError) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
         return {"status": "ok"}
 

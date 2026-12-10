@@ -23,7 +23,7 @@ def register(app, caller_dependency, database) -> None:
         """按当前读权限查找文档所在分类，根目录返回空值。"""
         with connect(database, readonly=True) as db:
             row = db.execute(
-                f"SELECT d.folder_id FROM documents d WHERE d.id = ? AND {VISIBLE}",
+                f"SELECT d.folder_id FROM documents d WHERE d.id = %s AND {VISIBLE}",
                 (document_id, *caller.acl),
             ).fetchone()
         if row is None:
@@ -61,7 +61,7 @@ def register(app, caller_dependency, database) -> None:
             row = db.execute(
                 """
                 SELECT filename, original FROM documents
-                WHERE id = ? AND workspace = ? AND (visibility = 'workspace' OR owner = ?)
+                WHERE id = %s AND workspace = %s AND (visibility = 'workspace' OR owner = %s)
                 """,
                 (document_id, *caller.acl),
             ).fetchone()

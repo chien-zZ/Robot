@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ConsoleStore } from '../console-store.mjs';
@@ -53,7 +54,7 @@ test('兼容重试耗尽生成预算时停止上游请求，下一条消息有�
     return body.tools ? rejected(400, 'unsupported tools') : rejected(404, 'responses unavailable');
   });
   const run = responder(config, settings);
-  const handle = createHandler(config, ':memory:', (text, _, ...args) => run(text, ...args), reviewReply);
+  const handle = createHandler(config, await applicationPool(t), (text, _, ...args) => run(text, ...args), reviewReply);
   const sent = [];
   await handle(event('qq'), text => sent.push(text));
   assert.equal(calls, 6);
@@ -91,7 +92,7 @@ for (const platform of ['qq', 'wechat']) {
       return completed('官方已发布。[S1]');
     });
     const answer = responder(config, settings);
-    const handle = createHandler(config, ':memory:', (text, cfg, ...args) => answer(text, ...args), reviewReply);
+    const handle = createHandler(config, await applicationPool(t), (text, cfg, ...args) => answer(text, ...args), reviewReply);
     const sent = [];
     await handle(event(platform), text => sent.push(text));
     assert.deepEqual(sent, ['官方已发布。[1]\n\n搜索来源\n[1] ' + source]);
@@ -143,7 +144,7 @@ for (const outcome of ['supported', 'contradicted', 'empty']) {
       return verdict(outcome === 'supported' ? 'SUPPORTED' : 'CONTRADICTED', ['S1']);
     });
     const run = responder(config, settings);
-    const handler = createHandler(config, ':memory:', (text, _, history, instructions, options) => {
+    const handler = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) => {
       signal ??= options.signal;
       assert.equal(signal, options.signal);
       return run(text, history, instructions, options);
@@ -178,7 +179,7 @@ test('网关拒绝额外 results 字段时保留搜索，用注释证据直接�
     return completed(JSON.stringify({ policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '' }));
   });
   const run = responder(config, settings);
-  const handler = createHandler(config, ':memory:', (text, _, ...args) => run(text, ...args), reviewReply);
+  const handler = createHandler(config, await applicationPool(t), (text, _, ...args) => run(text, ...args), reviewReply);
   const sent = [];
   await handler(event('qq'), text => sent.push(text));
   assert.equal(requests, 3);
@@ -278,7 +279,7 @@ for (const platform of ['qq', 'wechat']) {
       return completed(result.data.dateTime);
     });
     const answer = responder(config, settings);
-    const handle = createHandler(config, ':memory:', (text, cfg, history, instructions, options) =>
+    const handle = createHandler(config, await applicationPool(t), (text, cfg, history, instructions, options) =>
       answer(text, history, instructions, { ...options, now: () => instant }));
     const sent = [];
     await handle({ ...event(platform), text: '现在是几几年？' }, text => sent.push(text));
@@ -297,7 +298,7 @@ test('北京时间跨午夜后，同一会话再次询问会读到新日期', as
     return completed(JSON.parse(results[0].output).data.dateTime);
   });
   const answer = responder(dbConfig, settings);
-  const handle = createHandler(dbConfig, ':memory:', (text, cfg, history, instructions, options) =>
+  const handle = createHandler(dbConfig, await applicationPool(t), (text, cfg, history, instructions, options) =>
     answer(text, history, instructions, { ...options, now: () => instant }));
   const replies = [];
   const question = { ...event('qq'), text: '今天几号？' };
@@ -402,7 +403,7 @@ test('管理台测试连接与偏好识别不携带工具，其他供应商使�
   store.model = async () => model;
   await store.configure(model, false);
   const answer = responder(config, settings);
-  const handle = createHandler(config, ':memory:', (text, cfg, ...args) => answer(text, ...args));
+  const handle = createHandler(config, await applicationPool(t), (text, cfg, ...args) => answer(text, ...args));
   await handle({ ...event('qq'), text: '以后出行我更喜欢高铁' }, () => {});
   await responder(config, { ...settings, LLM_BASE_URL: 'https://other.example/v1' })('你好', [], undefined, search);
   assert.equal(requests.length, 3);

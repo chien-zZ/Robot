@@ -200,45 +200,45 @@ function chatRoutes(store, channel) {
   const jobs = chat?.jobs;
   const accountAccess = { access: 'account', chatSession: true };
   const durable = query => query.get('lifecycle') === 'durable';
-  const action = (method, suffix, handle) => route(`/api/chat/requests/:id${suffix}`, method, jobs && (context => {
+  const action = (method, suffix, handle) => route(`/api/chat/requests/:id${suffix}`, method, jobs && (async context => {
     if (!isUuid(context.params[0])) throw problem(422, '请求编号无效。');
-    jobs.recover();
+    await jobs.recover();
     return handle(context.account.id, context.params[0], context.req, context.res, context.viewer);
   }), { ...accountAccess, rawBody: true });
   return [
-    route('/api/chat', undefined, store && (({ req, res, account, data, viewer }) => {
+    route('/api/chat', undefined, store && (async ({ req, res, account, data, viewer }) => {
       if (req.method !== 'POST' && !(req.method === 'GET' && channel)) throw problem(405, '请从网页提交问题');
-      jobs?.recover();
+      await jobs?.recover();
       return chat(req, res, account.id, data, viewer);
     }), accountAccess),
-    route('/api/chat/history', 'GET', channel?.transcript && (({ account, query }) => {
-      jobs?.recover();
-      const thread = channel.threads?.resolve(account.id, query.get('threadId') ?? undefined);
+    route('/api/chat/history', 'GET', channel?.transcript && (async ({ account, query }) => {
+      await jobs?.recover();
+      const thread = await channel.threads?.resolve(account.id, query.get('threadId') ?? undefined);
       if (jobs && durable(query)) {
-        if (!query.has('threadId') && !channel.threads.describe(account.id, thread)) return { history: [], requests: [] };
+        if (!query.has('threadId') && !await channel.threads.describe(account.id, thread)) return { history: [], requests: [] };
         return jobs.history(account.id, thread);
       }
-      return { history: channel.transcript(account.id, thread) };
+      return { history: await channel.transcript(account.id, thread) };
     }), accountAccess),
-    route('/api/chat/threads', undefined, channel?.threads && (({ req, account, query }) => {
-      jobs?.recover();
-      if (req.method === 'GET') return { threads: channel.threads.list(account.id, { durable: durable(query) }) };
-      if (req.method === 'POST') return { thread: channel.threads.create(account.id) };
+    route('/api/chat/threads', undefined, channel?.threads && (async ({ req, account, query }) => {
+      await jobs?.recover();
+      if (req.method === 'GET') return { threads: await channel.threads.list(account.id, { durable: durable(query) }) };
+      if (req.method === 'POST') return { thread: await channel.threads.create(account.id) };
       throw problem(405, '操作方式无效');
     }), accountAccess),
     action('GET', '', jobs?.status),
     action('GET', '/resume', jobs?.resume),
     action('POST', '/retry', jobs?.retry),
     action('POST', '/stop', jobs?.stop),
-    route('/api/chat/threads/:id/pin', 'POST', jobs && (({ account, data, params: [id] }) => {
-      jobs.recover();
-      const thread = channel.threads.resolve(account.id, id);
-      channel.threads.requests.pin(account.id, thread, data.pinned);
-      return { thread: channel.threads.describe(account.id, thread) };
+    route('/api/chat/threads/:id/pin', 'POST', jobs && (async ({ account, data, params: [id] }) => {
+      await jobs.recover();
+      const thread = await channel.threads.resolve(account.id, id);
+      await channel.threads.requests.pin(account.id, thread, data.pinned);
+      return { thread: await channel.threads.describe(account.id, thread) };
     }), accountAccess),
-    route('/api/chat/threads/:id/delete', 'POST', jobs && (({ account, data, params: [id] }) => {
-      jobs.recover();
-      const thread = channel.threads.resolve(account.id, id);
+    route('/api/chat/threads/:id/delete', 'POST', jobs && (async ({ account, data, params: [id] }) => {
+      await jobs.recover();
+      const thread = await channel.threads.resolve(account.id, id);
       return jobs.remove(account.id, thread, data.confirmed);
     }), accountAccess),
   ];
@@ -282,7 +282,7 @@ function knowledgeAdminRoute(knowledge) {
   }), { pattern: /^\/api\/knowledge\/(.+)$/, rawBody: true });
 }
 
-export function consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePath, server, includeChat, knowledge, navigation }) {
+export function consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePool, server, includeChat, knowledge, navigation }) {
   const admin = ['index.html', 'text/html'];
   const files = {
     '/': admin, '/admin': admin, '/app.js': ['app.js', 'text/javascript'], '/app.css': ['app.css', 'text/css'],
@@ -297,10 +297,10 @@ export function consoleServer({ fleet, store, accounts, auth, smtp, assets, prov
     route('/api/bots', 'GET', () => Promise.all(fleet.ids.map(fleet.describe))),
     route('/api/bots/add', 'POST', provision && (({ data }) => provision.add(data.platform))),
     route('/api/bots/:slot/:action', undefined, instanceRoutes(fleet, store, provision)),
-    route('/api/traces', 'GET', tracePath && (({ query }) => traceList(tracePath, query))),
-    route('/api/traces/:traceId', 'GET', tracePath && (({ params: [traceId] }) => traceDetail(tracePath, traceId))),
-    route('/api/traces/:traceId/events/:eventId/body', 'GET', tracePath &&
-      (({ params: [traceId, id] }) => traceEventBody(tracePath, traceId, id))),
+    route('/api/traces', 'GET', tracePool && (({ query }) => traceList(tracePool, query))),
+    route('/api/traces/:traceId', 'GET', tracePool && (({ params: [traceId] }) => traceDetail(tracePool, traceId))),
+    route('/api/traces/:traceId/events/:eventId/body', 'GET', tracePool &&
+      (({ params: [traceId, id] }) => traceEventBody(tracePool, traceId, id))),
     route('/api/model', 'GET', async () => store.publicModel(await store.model())),
     route('/api/model/test', 'POST', ({ data }) => store.configure(data, false)),
     route('/api/model/save', 'POST', ({ data }) => store.configure(data, true)),

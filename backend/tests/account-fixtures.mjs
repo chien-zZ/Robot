@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { PGlite } from '@electric-sql/pglite';
 import { accountAuth } from '../console-auth.mjs';
 
 const admin = { id: 'c211ded8-82f0-431c-a40e-8423ede64132', email: 'admin@example.test', role: 'admin' };
@@ -31,17 +29,4 @@ export async function loginCookie(origin, data = adminLogin) {
   });
   assert.equal(response.status, 200, await response.clone().text());
   return response.headers.get('set-cookie').split(';')[0];
-}
-
-export async function isolatedPostgres(t, ...revisions) {
-  const db = await PGlite.create();
-  t.after(() => db.close());
-  for (const revision of revisions) {
-    const source = readFileSync(new URL(`../console-db/versions/${revision}.py`, import.meta.url), 'utf8');
-    const operations = [...source.matchAll(/op\.execute\((?:"""([\s\S]*?)"""|"([^"\r\n]+)")\)/gu)];
-    assert.ok(operations.length, revision);
-    for (const [, multiline, single] of operations) await db.exec(multiline ?? single);
-  }
-  const query = db.query.bind(db);
-  return { query, connect: async () => ({ query, release() {} }) };
 }

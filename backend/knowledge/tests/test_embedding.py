@@ -138,10 +138,10 @@ def test_failed_indexing_and_replacement_leave_prior_document(database, monkeypa
         retrieve(database, OWNER.acl, "Unknown", MODEL)
 
     with connect(database, readonly=True) as db:
-        assert [(row[0], row[1]) for row in db.execute("SELECT id, original FROM documents")] == [
+        assert [(row["id"], row["original"]) for row in db.execute("SELECT id, original FROM documents")] == [
             (previous["id"], b"Travel permit")
         ]
-        assert db.execute("SELECT count(*) FROM chunk_embeddings").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) AS n FROM chunk_embeddings").fetchone()["n"] == 1
 
     responses["New travel procedure"] = [1, 0]
     updated = replace_document(
@@ -178,7 +178,7 @@ def test_service_failure_keeps_legacy_source_available(database, monkeypatch):
         assert client.get("/readyz").status_code == 200
 
 
-def test_backfill_restarts_and_ignores_reused_chunk_rowid(database, monkeypatch):
+def test_backfill_restarts_without_attaching_vectors_to_replaced_chunks(database, monkeypatch):
     first = ingest(database, OWNER, "one.txt", "private", b"First synthetic note")
     second = ingest(database, OWNER, "two.txt", "private", b"Second synthetic note")
     monkeypatch.setattr(embedding_backfill, "BATCH_SIZE", 1)
@@ -192,7 +192,7 @@ def test_backfill_restarts_and_ignores_reused_chunk_rowid(database, monkeypatch)
 
     def replace_before_backfill_commit(text, _):
         assert text == "Second synthetic note"
-        # SQLite 可重用被删掉的最大整数主键，不能把旧向量写到新文档。
+        # 回填期间替换文档时，旧向量只能对应原片段。
         with write_transaction(database) as db:
             remove_document(db, second["id"])
         ingest(database, OWNER, "three.txt", "private", b"Third synthetic note")
@@ -204,7 +204,7 @@ def test_backfill_restarts_and_ignores_reused_chunk_rowid(database, monkeypatch)
         assert (
             db.execute("""
             SELECT c.document_id FROM chunk_embeddings e JOIN chunks c ON c.id = e.chunk_id
-        """).fetchone()[0]
+        """).fetchone()["document_id"]
             == first["id"]
         )
     assert [payload["input"] for _, payload, _ in requests] == [

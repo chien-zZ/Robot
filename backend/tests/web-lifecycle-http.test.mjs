@@ -1,22 +1,14 @@
+import { fixture, modelKey, httpToken } from './web-lifecycle-fixture.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { mkdtempSync, rmdirSync, unlinkSync } from 'node:fs';
-import { createServer, request as httpRequest } from 'node:http';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { request as httpRequest } from 'node:http';
 import test from 'node:test';
-import { installTracing, openTraceStore } from '../agent-trace.mjs';
-import { chatServer } from '../console-api.mjs';
 import { makeFleet } from '../console-fleet.mjs';
-import { responder } from '../reply.mjs';
 import { traceDetail, traceList } from '../trace-query.mjs';
-import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
+import { adminLogin, loginCookie } from './account-fixtures.mjs';
 
 const root = '/api/chat';
 const threadList = `${root}/threads?lifecycle=durable`;
-const modelKey = 'private-local-model-key';
-const httpToken = 'private-http-token';
 
 function captureTerminal(t) {
   const logs = [];
@@ -42,59 +34,6 @@ function lifecycleLines(logs, threadId, requestId) {
 
 function assertRedacted(logs, ...values) {
   for (const value of values) assert.ok(!logs.some(line => line.includes(value)), `secret leaked to terminal: ${value}`);
-}
-
-async function fixture(t, prepare, { tracing = true, autoFinish = false, now } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'robot-web-lifecycle-'));
-  const tracePath = join(directory, 'trace.sqlite3');
-  const traceStore = tracing ? openTraceStore(tracePath) : undefined;
-  const uninstall = traceStore && installTracing(() => traceStore);
-  let upstream, calls = 0, verdict = 'ALLOW';
-  const model = createServer(async (req, res) => {
-    assert.equal(req.headers.authorization, `Bearer ${modelKey}`);
-    const { stream } = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString());
-    if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: verdict } }] }));
-    calls++;
-    upstream = res;
-    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-    res.write('data: {"choices":[{"delta":{"content":"待审核正文"}}]}\n\n');
-    if (autoFinish) res.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-  }).listen(0, '127.0.0.1');
-  await once(model, 'listening');
-  const env = { LLM_BASE_URL: `http://127.0.0.1:${model.address().port}`, LLM_MODEL: 'local', LLM_API_KEY: modelKey };
-  const answer = responder({ reply: { mode: 'model' } }, env);
-  const store = { model: () => ({ mode: 'model' }), answer: (_settings, ...args) => answer(...args) };
-  const { auth, users } = accountFixture(undefined, { now });
-  const admin = users.get('admin@example.test');
-  const bob = { ...admin, id: randomUUID(), role: 'user', email: 'bob@example.test' };
-  users.set(bob.email, bob);
-  await prepare?.(directory, store, admin.id, bob.id);
-  const fleet = makeFleet([], directory, store);
-  const server = chatServer({ store, channel: fleet.web, auth }).listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(async () => {
-    for (const s of [server, model]) { s.closeAllConnections(); s.close(); }
-    await fleet.close();
-    uninstall?.();
-    traceStore?.close();
-    if (traceStore) unlinkSync(tracePath);
-    unlinkSync(join(directory, 'messages.sqlite3'));
-    rmdirSync(directory);
-  });
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const alice = await loginCookie(origin);
-  const other = await loginCookie(origin, { email: bob.email, password: adminLogin.password });
-  function http(path, { body, method = body ? 'POST' : 'GET', ndjson, signal, foreign, crossOrigin, cookie = foreign ? other : alice } = {}) {
-    const headers = { origin: crossOrigin ?? origin, cookie, 'content-type': 'application/json',
-      authorization: `Bearer ${httpToken}` };
-    if (ndjson) headers.accept = 'application/x-ndjson';
-    return fetch(origin + path, { method, headers, body: JSON.stringify(body), signal });
-  }
-  return { http, store, server, origin, tracePath, cookies: [alice, other], fail: () => upstream.destroy(),
-    calls: () => calls, finish(next = 'ALLOW') {
-      verdict = next;
-      upstream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-    } };
 }
 
 async function stream(response) {
@@ -166,7 +105,7 @@ test('first send survives HTTP abort; reconnect never replays draft text or gene
   assert.deepEqual(detached, { level: 'WARN', event: 'chat.transport:disconnected', traceId: saved.traceId });
   assert.deepEqual(completed, { level: 'INFO', event: 'chat.job:completed', traceId: saved.traceId });
   assert.deepEqual(extra, []);
-  const trace = traceDetail(f.tracePath, saved.traceId);
+  const trace = await traceDetail(f.pool, saved.traceId);
   assert.ok(trace.events.some(({ stage, status }) => stage === 'chat.transport' && status === 'disconnected'));
   assertRedacted(logs, body.question, request.answer, modelKey, httpToken, adminLogin.password, ...f.cookies);
   assert.equal((await (await http(history)).json()).requests[0].answer, request.answer);
@@ -192,9 +131,9 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   const f = await fixture(t, async (directory, store, alice, bob) => {
     const original = makeFleet([], directory, store);
     const { requests } = original.web.threads;
-    const orphan = requests.admit(alice, body).request;
-    requests.admit(bob, body);
-    assert.equal(original.web.reserve(alice, orphan.threadId, body.requestId), false);
+    const orphan = (await requests.admit(alice, body)).request;
+    await requests.admit(bob, body);
+    assert.equal(await original.web.reserve(alice, orphan.threadId, body.requestId), false);
     await original.close();
   });
   const { http } = f;
@@ -240,7 +179,7 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   assert.equal(new Set([interruption, firstSave, secondSave, foreignInterruption.traceId]).size, 4);
   assert.equal(cancelled, firstSave);
   assert.equal(failed, secondSave);
-  assert.equal(traceDetail(f.tracePath, failed).outcome, 'POLICY_VIOLATION');
+  assert.equal((await traceDetail(f.pool, failed)).outcome, 'POLICY_VIOLATION');
   assertRedacted(logs, body.question, '待审核正文', request.error, 'POLICY_VIOLATION', modelKey, httpToken);
 });
 
@@ -261,11 +200,11 @@ test('upstream failure remains a failed job when the trace wrapper completes', {
   assert.ok(saved.traceId);
   assert.deepEqual(failed, { level: 'ERROR', event: 'chat.job:failed', traceId: saved.traceId });
   assert.deepEqual(extra, []);
-  const detail = traceDetail(f.tracePath, failed.traceId);
+  const detail = await traceDetail(f.pool, failed.traceId);
   assert.equal(detail.outcome, 'failed');
   assert.ok(detail.events.some(({ stage, status }) => stage === 'chat.job' && status === 'failed'));
   assert.deepEqual(detail.events.filter(({ stage }) => stage === 'request').map(({ status }) => status), ['started', 'completed']);
-  const list = traceList(f.tracePath, new URLSearchParams({ id: failed.traceId }));
+  const list = await traceList(f.pool, new URLSearchParams({ id: failed.traceId }));
   assert.deepEqual(list.rows.map(({ outcome }) => outcome), ['failed']);
 });
 
@@ -308,7 +247,7 @@ test('disconnect during delayed config does not admit a question or restart an i
   const body = input();
   const f = await fixture(t, async (directory, store, alice) => {
     const original = makeFleet([], directory, store);
-    original.web.threads.requests.admit(alice, body);
+    await original.web.threads.requests.admit(alice, body);
     await original.close();
   }, { tracing: false });
   assert.equal((await (await f.http(resource(body))).json()).request.status, 'interrupted');
@@ -415,6 +354,36 @@ test('legacy and durable admissions share four active slots and release them on 
   const afterLegacy = input();
   await submitted(f.http, afterLegacy);
   for (const item of [...other, replacement, afterLegacy]) await f.http(`${resource(item)}/stop`, { method: 'POST' });
+});
+
+test('durable admission holds its thread and generation slot until the worker starts', { timeout: 15000 }, async t => {
+  captureTerminal(t);
+  const f = await fixture(t, undefined, { tracing: false });
+  const active = [input(), input(), input()];
+  for (const item of active) await submitted(f.http, item);
+  const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
+  const fourth = { ...input(), threadId: thread.id };
+  const committed = Promise.withResolvers(), resume = Promise.withResolvers();
+  const admit = f.fleet.web.threads.requests.admit;
+  t.mock.method(f.fleet.web.threads.requests, 'admit', async (account, data, guard, check) => {
+    const result = await admit(account, data, guard, check);
+    if (data.requestId === fourth.requestId) {
+      committed.resolve();
+      await resume.promise;
+    }
+    return result;
+  });
+  const submitting = submitted(f.http, fourth);
+  try {
+    await committed.promise;
+    assert.equal((await f.http(root, { body: { ...input(), threadId: thread.id, lifecycle: undefined } })).status, 409);
+    assert.equal((await f.http(root, { body: input(), foreign: true })).status, 429);
+    assert.equal(f.calls(), 3);
+  } finally {
+    resume.resolve();
+    await submitting;
+    for (const item of [...active, fourth]) await f.http(`${resource(item)}/stop`, { method: 'POST' });
+  }
 });
 
 function fromAddress(f, body, localAddress) {

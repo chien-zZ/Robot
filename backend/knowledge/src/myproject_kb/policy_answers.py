@@ -1,13 +1,11 @@
-from pathlib import Path
 
-from .db import connect
+from .db import Row, connect
 from .folders import attach_folder_paths
 from .search import CITATION_FIELDS, document_scope
 
 """从可读制度原文回答常见的差旅报销办理问题。"""
 
 import re
-import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -110,7 +108,7 @@ class Passage:
     ordinals: tuple[int, ...]
 
 
-def evidence_by_topic(rows: list[sqlite3.Row]) -> dict[str, list[Passage]]:
+def evidence_by_topic(rows: list[Row]) -> dict[str, list[Passage]]:
     """从一个文档挑选明确的办理句，防止相邻的国内和出国条款互作依据。"""
     found: dict[str, list[Passage]] = defaultdict(list)
     for row in rows:
@@ -270,11 +268,11 @@ def add_deadline_answer(
 
 
 def render_policy_answer(
-    question: str, focus: QuestionFocus, found: dict[str, list[Passage]], sources: list[sqlite3.Row]
-) -> tuple[list[str], list[sqlite3.Row]]:
+    question: str, focus: QuestionFocus, found: dict[str, list[Passage]], sources: list[Row]
+) -> tuple[list[str], list[Row]]:
     """逐项引用实际采用的证据；只在条件足以判断时给出结论。"""
     lines: list[str] = []
-    rows: list[sqlite3.Row] = []
+    rows: list[Row] = []
     numbers: dict[int, int] = {}
     missing: list[str] = []
     by_ordinal = {row["ordinal"]: row for row in sources}
@@ -327,7 +325,7 @@ def render_policy_answer(
 
 
 def answer_policy_question(
-    path: Path,
+    path: str,
     acl: tuple[str, str],
     question: str,
     document_id: str | None,
@@ -341,19 +339,18 @@ def answer_policy_question(
     if focus is None or (chunk_ordinal is not None and chunk_ordinal > (1 << 63) - 1):
         return None
     visible, params = document_scope(acl, document_id, folder_id, chunk_ordinal)
-    match_terms = '"报销" OR ("公务" AND "务卡") OR "请单" OR ("流水" AND "水单")'
+    match_terms = ["报销", "请单"]
     if require_receipt_rule:
-        match_terms += ' OR "遗失" OR "丢失" OR "灭失"'
+        match_terms.extend(("遗失", "丢失", "灭失"))
     with connect(path, readonly=True) as db:
-        db.execute("BEGIN")
         # 原文续页可能没有命中检索词。选定文档后读取范围内的正文，交给共用分句。
         candidates = db.execute(
             f"""
             WITH candidates AS (
                 SELECT DISTINCT d.id
-                FROM chunk_index JOIN chunks c ON c.id = chunk_index.rowid
+                FROM chunks c
                 JOIN documents d ON d.id = c.document_id
-                WHERE {visible} AND chunk_index MATCH ?
+                WHERE {visible} AND (c.terms && %s::text[] OR c.terms @> ARRAY['公务','务卡'] OR c.terms @> ARRAY['流水','水单'])
             )
             SELECT c.id AS chunk_id, {CITATION_FIELDS}
             FROM chunks c JOIN documents d ON d.id = c.document_id
@@ -363,7 +360,7 @@ def answer_policy_question(
             """,
             (*params, match_terms, *params),
         )
-        by_document: dict[str, list[sqlite3.Row]] = defaultdict(list)
+        by_document: dict[str, list[Row]] = defaultdict(list)
         for row in candidates:
             by_document[row["document_id"]].append(row)
         answer: tuple[str, list[dict]] | None = None

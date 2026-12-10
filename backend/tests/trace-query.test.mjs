@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -10,19 +11,18 @@ import { consoleServer } from '../console-api.mjs';
 
 test('追踪接口要求管理员会话，按实例和事件过滤，分页且保护正文', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'trace-query-'));
-  const tracePath = join(dir, 'trace.sqlite3');
-  const store = openTraceStore(tracePath, { now: () => 1234567890000 });
-  const request = store.begin('qq', 'qq-01', 'private-scope', true);
-  const event = store.write(request, 'model.response', 'received', { ms: 42, prompt: 'private-message', tool: 'private-content' },
-    { output: 'private-content', apiKey: 'test-secret' });
-  const noBody = store.write(request, 'delivery', 'unconfirmed', {});
-  store.write(request, 'request', 'failed', {});
-  store.end(request.id);
-  for (let i = 0; i < 31; i++) store.begin('wechat', 'wechat-01', null, false);
-  const server = consoleServer({ fleet: {}, store: {}, auth: accountFixture().auth, assets: dir, tracePath }).listen(0, '127.0.0.1');
+  const pool = await applicationPool(t);
+  const store = openTraceStore(pool, { now: () => 1234567890000 });
+  const request = await store.begin('qq', 'qq-01', 'private-scope', true);
+  const event = await store.write(request, 'model.response', 'received', { ms: 42, prompt: 'private-message', tool: 'private-content' },
+    { output: 'private-content', apiKey: 'test-secret' })();
+  const noBody = await store.write(request, 'delivery', 'unconfirmed', {})();
+  await store.write(request, 'request', 'failed', {})();
+  await store.end(request.id);
+  for (let i = 0; i < 31; i++) await store.begin('wechat', 'wechat-01', null, false);
+  const server = consoleServer({ fleet: {}, store: {}, auth: accountFixture().auth, assets: dir, tracePool: pool }).listen(0, '127.0.0.1');
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
-    store.close();
     rmSync(dir, { recursive: true });
   });
   await once(server, 'listening');
@@ -54,6 +54,6 @@ test('追踪接口要求管理员会话，按实例和事件过滤，分页且�
   assert.deepEqual(await body.json(), { bodyStatus: 'stored', body: { output: 'private-content', apiKey: '[redacted]' } });
   assert.equal((await get('/' + first.rows[0].id + '/events/' + event + '/body')).status, 404);
   assert.deepEqual(await (await get('/' + request.id + '/events/' + noBody + '/body')).json(), { bodyStatus: 'not_captured' });
-  store.clear('private-scope');
+  await store.clear('private-scope');
   assert.deepEqual(await (await get(bodyPath)).json(), { bodyStatus: 'cleared' });
 });

@@ -88,7 +88,8 @@ def backup(container, database=LEGACY_DATABASE, destination=None):
     with tempfile.NamedTemporaryFile(prefix=f"{database}-", suffix=".partial", dir=directory, delete=False) as stream:
         partial = directory / os.path.basename(stream.name)
         try:
-            docker("exec", container, "pg_dump", "-w", "-U", "postgres", "-d", database, "-Fc", stdout=stream)
+            docker("exec", container, "pg_dump", "-w", "-U", "postgres", "-d", database,
+                   "--exclude-table-data=public.body", "-Fc", stdout=stream)
             stream.flush()
             os.fsync(stream.fileno())
         except BaseException:
@@ -120,6 +121,12 @@ def reconcile_database(connection, canonical, identity, make_backup, fresh, quie
 
     if connection.execute(IDENTITY).fetchone()[0] != identity:
         raise SystemExit("本机配置端口指向其他 PostgreSQL 集群；未执行数据库切换。")
+    version, vector_available = connection.execute(
+        "SELECT current_setting('server_version_num')::integer, "
+        "EXISTS (SELECT FROM pg_available_extensions WHERE name = 'vector')"
+    ).fetchone()
+    if not 160000 <= version < 170000 or not vector_available:
+        raise SystemExit("管理台需要提供 pgvector（vector 扩展）的 PostgreSQL 16；请参照部署手册准备数据库镜像。")
     if not connection.execute("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))", (canonical,)).fetchone()[0]:
         raise SystemExit("另一个数据库切换正在执行。")
     current = names()
@@ -152,6 +159,8 @@ def deploy_database(mode="deploy", run_upgrade=None):
     marker = STATE / "database.bootstrap"
     try:
         fresh = database_volume(settings_path, marker)
+        if not fresh and not (STATE / "compose.json").is_file():
+            raise SystemExit("已有管理台缺少 compose.json；请从备份恢复原配置和数据库镜像。")
         if not settings_path.is_file():
             prepare()
         elif mode != "daily":

@@ -1,3 +1,4 @@
+import { first, rows } from './storage-query.mjs';
 import { extractJson } from './model-adapter.mjs';
 
 const intentPrompt = [
@@ -51,7 +52,7 @@ export async function preferenceIntent(text, prefs, recent, classify) {
     return null;
   }
   const referring = /这样|这个|那样|刚才|照旧|上一[条次]|还是那/u.test(text);
-  const sources = referring ? recent() : [];
+  const sources = referring ? await recent() : [];
   const raw = await classify(JSON.stringify({ 当前原话: text, 当前档案: prefs, 本人最近发言: sources }), intentPrompt);
   let action;
   try {
@@ -72,41 +73,34 @@ export async function preferenceIntent(text, prefs, recent, classify) {
   return clarify;
 }
 
-export function preferenceStore(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS preferences (
-      window TEXT, member TEXT, topic TEXT, value TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(window, member, topic)
-    );
-    CREATE TABLE IF NOT EXISTS preference_turns(turn INTEGER, member TEXT, topic TEXT, PRIMARY KEY(turn, member, topic));
-    CREATE TRIGGER IF NOT EXISTS preference_turn_cleanup AFTER DELETE ON conversation_turns BEGIN
-      DELETE FROM preference_turns WHERE turn=old.turn;
-    END;
-  `);
-  const list = db.prepare('SELECT topic,value FROM preferences WHERE window=? AND member=? ORDER BY topic');
-  const upsert = db.prepare(`INSERT INTO preferences VALUES (?,?,?,?,?) ON CONFLICT(window,member,topic)
-    DO UPDATE SET value=excluded.value,source=excluded.source`);
-  const remove = db.prepare('DELETE FROM preferences WHERE window=? AND member=? AND topic=?');
-  const tag = db.prepare('INSERT OR IGNORE INTO preference_turns VALUES (?,?,?)');
-  const origin = db.prepare('SELECT turn FROM conversation_turns WHERE window=? AND question=? ORDER BY turn DESC LIMIT 1');
-  const discard = db.prepare(`DELETE FROM conversation_turns WHERE window=?
-    AND turn IN (SELECT turn FROM preference_turns WHERE member=? AND topic=?)`);
-  function apply(window, member, prefix, source, prefs, action) {
-    for (const p of prefs.filter(p => action.op === 'clear' || p.topic === action.topic)) {
-      if (action.op === 'set' && p.value === action.value) continue;
-      discard.run(window, member, p.topic);
-      remove.run(window, member, p.topic);
+export function preferenceStore(pool) {
+  const list = (window, member, db = pool) => rows(db,
+    'SELECT topic,value FROM preferences WHERE window_key=$1 AND member=$2 ORDER BY topic', [window, member]);
+  const tag = (db, turn, member, topic) => db.query('INSERT INTO preference_turns VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
+    [turn, member, topic]);
+  async function apply(db, window, member, prefix, source, action) {
+    const prefs = await list(window, member, db);
+    for (const item of prefs.filter(p => action.op === 'clear' || p.topic === action.topic)) {
+      if (action.op === 'set' && item.value === action.value) continue;
+      await db.query(`DELETE FROM conversation_turns WHERE window_key=$1
+        AND turn IN (SELECT turn FROM preference_turns WHERE member=$2 AND topic=$3)`, [window, member, item.topic]);
+      await db.query('DELETE FROM preferences WHERE window_key=$1 AND member=$2 AND topic=$3', [window, member, item.topic]);
     }
     if (action.op === 'set') {
-      upsert.run(window, member, action.topic, action.value, source);
-      const row = action.origin && origin.get(window, prefix + action.origin);
-      if (row) tag.run(row.turn, member, action.topic);
+      await db.query(`INSERT INTO preferences VALUES ($1,$2,$3,$4,$5) ON CONFLICT(window_key,member,topic)
+        DO UPDATE SET value=excluded.value,source=excluded.source`, [window, member, action.topic, action.value, source]);
+      const origin = action.origin && await first(db, `SELECT turn FROM conversation_turns WHERE window_key=$1 AND question=$2
+        ORDER BY turn DESC LIMIT 1`, [window, prefix + action.origin]);
+      if (origin) await tag(db, origin.turn, member, action.topic);
     }
   }
   return {
-    list: (window, member) => list.all(window, member),
+    list,
     select: (prefs, text) => prefs.filter(p => genericUse.test(text) || text.includes(p.topic) || text.includes(p.value)
       || /简短|简洁|详细|格式|语言|称呼|回复|回答|语气|称谓/u.test(p.topic)),
-    tag(turn, member, prefs) { for (const p of prefs) tag.run(turn, member, p.topic); },
+    async tag(db, turn, member, prefs) {
+      for (const { topic } of prefs) await tag(db, turn, member, topic);
+    },
     apply,
   };
 }

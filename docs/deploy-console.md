@@ -13,11 +13,11 @@ cd robot
 chmod 700 .
 ```
 
-用同一个 Linux 用户执行安装和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo 或 root。宿主机需有 Git、curl、flock、Python 3.10+、Docker Engine 与 Compose V2 插件。脚本可自行准备 Node 和 npm。Ubuntu 或 Debian 缺少 Python 虚拟环境组件时，脚本会使用 APT 安装与当前 Python 版本匹配的 `venv` 包。
+用同一个 Linux 用户执行安装和运行管理服务。该用户需要 Docker 权限，安装系统服务时需要 sudo 或 root。宿主机需有 Git、curl、flock、Python 3.10+、uv、Docker Engine 与 Compose V2 插件。脚本可自行准备 Node 和 npm。知识库要求 Python 3.12+，由 uv 选择已安装的兼容解释器，或下载项目所需的解释器。Ubuntu 或 Debian 缺少 Python 虚拟环境组件时，脚本会使用 APT 安装与当前 Python 版本匹配的 `venv` 包。
 
 ```bash
 uname -m
-python3 --version && docker compose version
+python3 --version && uv --version && docker compose version
 ```
 
 ## 2. 首次部署与后续启动
@@ -35,15 +35,26 @@ bash start.sh --deploy
 | 顺序 | 服务或任务 | 完成条件 |
 | --- | --- | --- |
 | 1 | Docker 和运行环境 | 启用 Docker 自启，检查 Python 和 Compose；优先使用服务器已有的 Node 24.15+（24.x），缺少时从 Node 官方 Docker 镜像准备项目专用运行时。 |
-| 2 | NapCat 镜像和程序依赖 | 优先复用指定的 NapCat 镜像，缺少时导入本地归档或下载、校验并导入；安装依赖并构建网页。 |
-| 3 | PostgreSQL | 核对数据卷并先启动专用数据库容器，等待 PostgreSQL 接受连接。 |
-| 4 | 数据库迁移 | 读取数据库的实际 Alembic 版本，与当前代码的迁移图比对，按需备份、切换库名和迁移。 |
+| 2 | NapCat 镜像和程序依赖 | 优先复用指定的 NapCat 镜像，缺少时导入本地归档或下载、校验并导入；安装 Node 和知识库的锁定依赖并构建网页。 |
+| 3 | PostgreSQL | 使用带 pgvector 的 PostgreSQL 16 镜像初始化新库，核对数据卷、数据库身份和扩展可用性。 |
+| 4 | 数据库迁移 | 读取实际 Alembic 版本，按需备份、切换库名和迁移，在 `echo_console` 中启用 `vector` 扩展并初始化全部应用表，然后检查知识库索引。 |
 | 5 | 账号实例 | 首次启动实例列表为空。已有环境按保存的实例清单启动，保留登录卷、名单和授权。 |
 | 6 | 管理网页和自动回复 | 安装或更新 `qq-console.service`，设置开机自启并启动，检查网页可访问和所有配置的容器均在运行。 |
 
 脚本会显示失败阶段并以非零状态退出。修复原因后重新运行同一条命令。
 
 **服务器无法访问镜像归档时**，可先把已校验的 `napcat-v4.18.42-amd64.tar` 上传到项目的 `.qq-runtime/` 目录，然后重新启动。部署脚本会校验归档 SHA-256 `85e3fd02b58fd836a0177734b6ff77a896000bcfcf209b3b200d7e8b8452df7c`。[NapCat 镜像归档](https://github.com/XingYunStar/NapCatQQ/releases/tag/v4.18.42)。安装时还需要可用的 npm、Python 软件源和 Docker 镜像仓库。若 Node 需自动准备，服务器需要能获取 `node:24-bookworm-slim`。
+
+### PostgreSQL 镜像准备
+
+部署脚本优先使用本机的 PostgreSQL 镜像，缺少时从 Docker Hub 拉取。服务器无法访问 Docker Hub 时，首次部署可在相同 CPU 架构的联网机器上，用同一提交的干净检出获取并导出镜像：
+
+```bash
+IMAGE=$(python3 scripts/setup_console.py --database-image) &&
+docker pull "$IMAGE" && docker save -o console-postgres.tar "$IMAGE"
+```
+
+将归档传到部署主机后执行 `docker load -i console-postgres.tar`，导入成功后再运行部署命令。该归档只提供数据库镜像，安装程序依赖仍需要可用的 npm 和 Python 软件源。若未预装兼容的 Python，uv 还需要访问 Python 解释器下载源。
 
 ### 后续启动与停止
 
@@ -53,7 +64,7 @@ bash start.sh --deploy
 bash start.sh
 ```
 
-脚本使用本机镜像先启动数据库，并通过与 `--deploy` 共用的 `npm --prefix backend run db:upgrade` 检查数据库版本和备份。需要切换库名或执行迁移时，会先停止已安装的管理服务。其他数据库连接需要自行关闭。数据库准备成功后，脚本才启动账号容器和管理服务。已就绪的服务和有效的当前版本备份会直接复用。若日常启动失败，修复后重试。上次部署中断时，修复后重新运行部署命令。
+脚本使用本机镜像先启动数据库，并通过与 `--deploy` 共用的 `npm --prefix backend run db:upgrade` 检查数据库版本和备份。需要切换库名或执行迁移时，会先停止已安装的管理服务。其他数据库连接需要自行关闭。数据库准备成功后，脚本才启动账号容器和管理服务。已就绪的服务和有效的当前版本备份会直接复用。每个数据库只运行一个管理台进程，管理台与网页聊天监听器由该进程共同提供。若日常启动失败，修复后重试。上次部署中断时，修复后重新运行部署命令。
 
 首次安装或版本升级使用 `bash start.sh --deploy`，由部署流程安装依赖、构建和迁移数据库。
 
@@ -66,7 +77,7 @@ docker compose -f .qq-console/compose.json stop
 
 ### 启用知识库
 
-使用运行回声的同一个 Linux 用户，在项目根目录按[知识库初始化步骤](local-console.md#知识库和网页对话)安装 Python 3.12+ 的锁定依赖并准备知识库数据库。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端使用服务令牌和管理员登录会话访问本机管理台端口上的 `/v1/` 接口。
+首次部署和版本升级已安装知识库的锁定依赖，并检查 `echo_console` 中的知识库表和索引。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端使用服务令牌和管理员登录会话访问本机管理台端口上的 `/v1/` 接口。
 
 ## 3. 检查运行状态
 
@@ -96,12 +107,14 @@ journalctl -u qq-console.service -n 40 --no-pager
 
 ## 6. 更新与备份
 
+已有部署须先确认服务器运行 PostgreSQL 16 且提供 pgvector。脚本在迁移备份和库名切换前检查此条件，并保留现有 Compose 配置中的数据库镜像。旧 `postgres:16-alpine` 镜像缺少 `vector` 扩展，下载新镜像也不会替换旧容器。请先备份原库和配置，在单独授权的维护窗口验证备份可恢复到带 pgvector 的 PostgreSQL 16，再安排切换。Alpine 和 Bookworm 使用不同的系统库，切换时请使用经验证的逻辑备份与恢复流程。`vector` 扩展由 Alembic 创建。
+
 - **更新管理台**。记录当前可用提交，在维护窗口执行文末命令。部署脚本会安装依赖、构建网页、运行迁移并重启管理台。浏览器需要重新登录，再按第 4 节核验实际账号收发。
-- **备份**。在维护窗口暂停管理台和其他数据库写入方，备份 `.qq-console/`（排除 `agent-trace.sqlite3*`）、数据库与 QQ 登录卷。保留部署密钥和数据库角色。首次切换前可从已确认的旧库 `qq_console` 导出备份；已经切换的版本从仓库读取当前目标名称：
+- **备份**。在维护窗口暂停管理台和其他数据库写入方。一份 `echo_console` 逻辑归档涵盖账号、聊天、提醒、渠道状态、知识文档及嵌入、诊断事件元数据和工作流。另行保管 `.qq-console/` 中的部署密钥和配置、数据库角色及外部渠道登录卷。日常归档排除诊断正文及旧版追踪文件 `agent-trace.sqlite3*`。首次切换前可从已确认的旧库 `qq_console` 导出备份。
 
 ```bash
 DB=$(python3 scripts/setup_console.py --database-name) &&
-(umask 077; docker compose -f .qq-console/compose.json exec -T database pg_dump -U postgres -d "$DB" -Fc > "$HOME/admin-$(date +%Y%m%d-%H%M%S).dump")
+(umask 077; docker compose -f .qq-console/compose.json exec -T database pg_dump -U postgres -d "$DB" --exclude-table-data=public.body -Fc > "$HOME/admin-$(date +%Y%m%d-%H%M%S).dump")
 ```
 
 执行更新前备份时，请在 `git pull` 前读取数据库名称。若当前旧提交没有 `--database-name`，确认原库仍叫 `qq_console` 后，将第一行替换为 `DB=qq_console &&`。
@@ -112,11 +125,25 @@ git rev-parse HEAD
 git pull --ff-only origin main && bash start.sh --deploy
 ```
 
+旧版聊天、知识库、请求追踪 SQLite 文件及独立差旅库保留在原位置。本次切换不导入其中的记录。管理台已有的 PostgreSQL 账号和配置继续沿用。
+
 ### 自动版本备份
 
 数据库命令在 `.qq-console/backups/managed-<集群标识>-<数据库OID>/` 中保存 PostgreSQL 自定义格式归档。执行迁移前会重新备份源版本（尚无 Alembic 版本时记为 `base`），完整校验后原子替换该版本的归档。迁移完成后，先校验并保存目标版本，再按当前迁移图保留当前版本和最近两个已有有效归档的历史版本。当前版本已就绪且归档有效时，重复运行只校验归档。手工备份、旧版遗留备份以及超出当前迁移图的备份继续保留。
 
-迁移或备份失败时会保留现有归档，待补做的目标备份会在重试时完成。自动归档用于版本恢复，日常业务数据仍需按上文单独备份。
+迁移或备份失败时会保留现有归档，待补做的目标备份会在重试时完成。自动归档用于版本恢复，日常业务数据仍需按上文单独备份。归档检验会读取整个归档。自动归档也排除诊断正文数据，保留表结构和事件元数据。
+
+### 恢复演练
+
+在独立的 PostgreSQL 16 与 pgvector 实例中，由有权限的维护人员准备空的目标库和备份所需的角色。以下命令通过维护环境预先配置的 `PGSERVICE` 连接到隔离的恢复目标，使用本地归档文件。
+
+```bash
+pg_restore --dbname="service=echo_restore_test" --exit-on-error /path/to/echo_console.dump
+PGSERVICE=echo_restore_test psql -X -v ON_ERROR_STOP=1 -c "SELECT version_num FROM alembic_version" \
+  -c "SELECT '[1,0]'::vector <=> '[0,1]'::vector"
+```
+
+检查账号、聊天、知识库和工作流记录后，再安排正式切换。客户端验证需要与归档配套的部署密钥。
 
 ### 数据库名称切换
 

@@ -1,116 +1,64 @@
-import sqlite3
+import json
+import os
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
-from alembic import command
-from alembic.config import Config
-from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
+import psycopg
+from psycopg import IsolationLevel
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
 
-REVISION = "kb_0006"
-SECTION_REVISION = "kb_0005"
-EMBEDDING_REVISION = "kb_0004"
-LIBRARY_REVISION = "kb_0003"
-VECTOR_REVISION = "kb_0002"
-LEGACY_REVISION = "kb_0001"
-KB_TABLES = {
-    "alembic_version",
-    "documents",
-    "chunks",
-    "chunk_index",
-    "chunk_index_config",
-    "chunk_index_content",
-    "chunk_index_data",
-    "chunk_index_docsize",
-    "chunk_index_idx",
-}
+KNOWLEDGE_REVISIONS = {"0009_knowledge_storage", "0010_workflow_storage"}
+
+Row = dict[str, Any]
+Connection = psycopg.Connection[Row]
 
 
-@contextmanager
-def connect(path: Path, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
-    # mode=rw prevents a mistyped serving path from creating an empty database.
-    mode = "ro" if readonly else "rw"
-    with closing(sqlite3.connect(path.resolve().as_uri() + f"?mode={mode}", uri=True)) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys = ON")
-        with db:
-            yield db
-
-
-def require_current(path: Path) -> None:
-    with connect(path, readonly=True) as db:
-        db.execute("BEGIN")
-        check_revision(db)
-        # Exercise MATCH and check that each chunk has both index rows.
-        db.execute(
-            "SELECT rowid FROM chunk_index WHERE chunk_index MATCH ? LIMIT 1",
-            ('"kb_readiness_probe"',),
-        ).fetchone()
-        indexed = db.execute("""
-            SELECT (SELECT count(*) FROM chunks),
-                   (SELECT count(*) FROM chunk_index),
-                   (SELECT count(*) FROM chunk_vectors),
-                   (SELECT count(*) FROM chunks c
-                    JOIN chunk_index i ON i.rowid = c.id
-                    JOIN chunk_vectors v ON v.chunk_id = c.id)
-        """).fetchone()
-        if len(set(indexed)) != 1:
-            raise RuntimeError("Knowledge-base indexes are incomplete")
-        # 新索引允许分批补建，探针只检查本地表可读及引用完整。
-        if db.execute("PRAGMA foreign_key_check(chunk_embeddings)").fetchone():
-            raise RuntimeError("Knowledge-base embedding index contains orphaned rows")
-
-
-def check_revision(db: sqlite3.Connection) -> None:
-    versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
-    if [row[0] for row in versions] != [REVISION]:
-        raise RuntimeError("Apply knowledge-base migrations before starting the service")
+def configured_database() -> str:
+    options = os.getenv("MYPROJECT_KB_DATABASE_OPTIONS")
+    if options:
+        return make_conninfo(**json.loads(options))
+    root = Path(__file__).resolve().parents[4]
+    settings = json.loads((root / ".qq-console/settings.json").read_text(encoding="utf-8"))
+    name = json.loads((root / "backend/console-db/database-name.json").read_text(encoding="utf-8"))
+    return make_conninfo(dbname=name, host="127.0.0.1", port=settings["databasePort"],
+                         user="postgres", password=settings["databasePassword"])
 
 
 @contextmanager
-def write_transaction(path: Path) -> Iterator[sqlite3.Connection]:
-    with connect(path) as db:
-        db.execute("BEGIN IMMEDIATE")
-        check_revision(db)
+def connect(database: str, *, readonly: bool = False) -> Iterator[Connection]:
+    if not database:
+        raise RuntimeError("Configure the managed PostgreSQL database")
+    with psycopg.connect(database, connect_timeout=3, row_factory=dict_row) as db:
+        if readonly:
+            db.read_only = True
+            db.isolation_level = IsolationLevel.REPEATABLE_READ
         yield db
 
 
-def migrate(path: Path) -> None:
-    engine = create_engine(URL.create("sqlite", database=str(path.resolve())))
-    config = Config()
-    config.set_main_option(
-        "script_location", str(Path(__file__).with_name("migrations")).replace("%", "%%")
-    )
-    try:
-        with engine.begin() as connection:
-            # SQLite's legacy transaction mode does not begin a transaction for DDL.
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            objects = dict(
-                connection.exec_driver_sql(
-                    "SELECT name, type FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
-                ).all()
-            )
-            if objects:
-                tables = {name for name, kind in objects.items() if kind == "table"}
-                for revision, expected in (
-                    (LEGACY_REVISION, KB_TABLES),
-                    (VECTOR_REVISION, KB_TABLES | {"chunk_vectors"}),
-                    (LIBRARY_REVISION, KB_TABLES | {"chunk_vectors", "folders"}),
-                    (
-                        EMBEDDING_REVISION,
-                        KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings"},
-                    ),
-                    (SECTION_REVISION, KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings"}),
-                    (REVISION, KB_TABLES | {"chunk_vectors", "folders", "chunk_embeddings", "trace_cleanup"}),
-                ):
-                    if tables == expected and connection.exec_driver_sql(
-                        "SELECT version_num FROM alembic_version"
-                    ).all() == [(revision,)]:
-                        break
-                else:
-                    raise RuntimeError("Migration requires a dedicated knowledge-base database")
-            config.attributes["connection"] = connection
-            command.upgrade(config, "head")
-    finally:
-        engine.dispose()
+def require_current(database: str) -> None:
+    with connect(database, readonly=True) as db:
+        check_revision(db)
+        db.execute("SELECT '[1,0]'::vector <=> '[1,0]'::vector")
+        db.execute("SELECT terms FROM chunks LIMIT 0")
+        db.execute("SELECT vector FROM chunk_embeddings LIMIT 0")
+        index = db.execute("SELECT indisvalid FROM pg_index WHERE indexrelid=to_regclass('chunk_terms')").fetchone()
+        if not index or not index["indisvalid"]:
+            raise RuntimeError("The knowledge lexical index is unavailable")
+
+
+def check_revision(db: Connection) -> None:
+    versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
+    if len(versions) != 1 or versions[0]["version_num"] not in KNOWLEDGE_REVISIONS:
+        raise RuntimeError("Apply the managed database migrations")
+
+
+@contextmanager
+def write_transaction(database: str) -> Iterator[Connection]:
+    with connect(database) as db:
+        # Serialize mutations across ingest, folder edits and embedding backfill.
+        db.execute("SELECT pg_advisory_xact_lock(4411084)")
+        check_revision(db)
+        yield db

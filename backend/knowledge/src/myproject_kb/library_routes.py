@@ -1,4 +1,4 @@
-import sqlite3
+import psycopg
 
 from anyio import to_thread
 from fastapi import HTTPException, Request, Response
@@ -48,14 +48,14 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
     def library(caller: Caller = caller_dependency, folder_id: str | None = None) -> dict:
         try:
             return browse_library(database, caller, folder_id)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.get("/v1/folders")
     def folders(caller: Caller = caller_dependency) -> list[dict]:
         try:
             return list_folders(database, caller)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.post("/v1/folders", status_code=201)
@@ -71,7 +71,7 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
             return await to_thread.run_sync(
                 insert_folder, database, caller, payload.parent_id, name
             )
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.patch("/v1/folders/{folder_id}")
@@ -85,7 +85,7 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
         name = display_name(payload.name)
         try:
             return await to_thread.run_sync(rename_folder, database, caller, folder_id, name)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.get("/v1/folders/{folder_id}/delete-preview")
@@ -93,7 +93,7 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
         require_writer(caller)
         try:
             return folder_delete_preview(database, caller, folder_id)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.post("/v1/documents/preflight")
@@ -106,7 +106,7 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
             raise HTTPException(422, "Invalid preflight request") from exc
         try:
             return await to_thread.run_sync(preflight_batch, database, caller, payload)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.post("/v1/documents")
@@ -132,7 +132,7 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
                 raise HTTPException(422, str(exc)) from exc
             except EmbeddingUnavailable as exc:
                 raise HTTPException(503, "Embedding service unavailable") from exc
-            except (OSError, RuntimeError, sqlite3.Error) as exc:
+            except (OSError, RuntimeError, psycopg.Error) as exc:
                 raise HTTPException(503, "Knowledge base unavailable") from exc
 
 
@@ -165,15 +165,15 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                     # 展示名称独立于引用所用的源文件名，移动或改名不改变证据。
                     row = db.execute(
                         """
-                        UPDATE documents SET display_name = coalesce(?, display_name), folder_id = ?
-                        WHERE id = ? RETURNING id, filename, display_name, folder_id, visibility, owner
+                        UPDATE documents SET display_name = coalesce(%s, display_name), folder_id = %s
+                        WHERE id = %s RETURNING id, filename, display_name, folder_id, visibility, owner
                         """,
                         (name, folder_id, document_id),
                     ).fetchone()
                     if "folder_id" in payload.model_fields_set:
                         enqueue_trace_cleanup(db)
                     return library_document(row, caller)
-            except (OSError, RuntimeError, sqlite3.Error) as exc:
+            except (OSError, RuntimeError, psycopg.Error) as exc:
                 raise HTTPException(503, "Knowledge base unavailable") from exc
 
         result = await to_thread.run_sync(update_metadata)
@@ -202,7 +202,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                 raise HTTPException(422, str(exc)) from exc
             except EmbeddingUnavailable as exc:
                 raise HTTPException(503, "Embedding service unavailable") from exc
-            except (OSError, RuntimeError, sqlite3.Error) as exc:
+            except (OSError, RuntimeError, psycopg.Error) as exc:
                 raise HTTPException(503, "Knowledge base unavailable") from exc
 
     @app.delete("/v1/folders/{folder_id}", status_code=204)
@@ -210,7 +210,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
         require_writer(caller)
         try:
             removed = delete_folder_tree(database, caller, folder_id, remove_document)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
         response = Response(status_code=204)
         if removed:
@@ -224,7 +224,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
             with write_transaction(database) as db:
                 owned_document(db, caller, document_id)
                 remove_document(db, document_id)
-        except (OSError, RuntimeError, sqlite3.Error) as exc:
+        except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
         response = Response(status_code=204)
         cleanup_status(response)

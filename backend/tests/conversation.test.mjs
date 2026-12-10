@@ -1,6 +1,6 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
 import { conversationMemory } from '../conversation.mjs';
 import { createHandler } from '../reply.mjs';
 
@@ -10,13 +10,13 @@ const event = { platform: 'qq', account: 'owner', kind: 'friend', chat: 'a', sen
 const sent = async () => {};
 
 for (const platform of ['qq', 'wechat']) {
-  test(platform + ' 连续追问按到达顺序读取完整问答，各窗口独立处理', { timeout: 3000 }, async () => {
+  test(platform + ' 连续追问按到达顺序读取完整问答，各窗口独立处理', { timeout: 3000 }, async t => {
     const gate = Promise.withResolvers();
     const messages = [];
     const handle = createHandler(async input => {
       if (input.text === '周五去杭州') await gate.promise;
       return config;
-    }, ':memory:', async (text, current, history) => {
+    }, await applicationPool(t), async (text, current, history) => {
       messages.push([text, history]);
       return text === '周五去杭州' ? '推荐西湖' : '收到';
     });
@@ -32,9 +32,9 @@ for (const platform of ['qq', 'wechat']) {
   });
 }
 
-test('同号跨平台、机器人、群和私聊隔离；同群成员可区分', async () => {
+test('同号跨平台、机器人、群和私聊隔离；同群成员可区分', async t => {
   const requests = [];
-  const handle = createHandler(config, ':memory:', async (text, current, history) => {
+  const handle = createHandler(config, await applicationPool(t), async (text, current, history) => {
     requests.push({ text, history });
     return '好';
   });
@@ -52,10 +52,10 @@ test('同号跨平台、机器人、群和私聊隔离；同群成员可区分',
   assert.deepEqual(requests.at(-1).history.filter(m => m.role === 'user').map(m => m.content), [memberA, memberB]);
 });
 
-test('近期完整问答与较早资料并存，发送未受理、重复投递和固定回复不进入记忆', async () => {
+test('近期完整问答与较早资料并存，发送未受理、重复投递和固定回复不进入记忆', async t => {
   let mode = 'model';
   let history;
-  const handle = createHandler(() => ({ ...config, reply: { mode } }), ':memory:', async (text, current, previous) => {
+  const handle = createHandler(() => ({ ...config, reply: { mode } }), await applicationPool(t), async (text, current, previous) => {
     history = previous;
     return '回复' + text;
   });
@@ -75,21 +75,20 @@ test('近期完整问答与较早资料并存，发送未受理、重复投递�
   assert.doesNotMatch(JSON.stringify(history), /周五去杭州|重复/);
 });
 
-test('兼容旧库，重建摘要可查长消息深处的原话；过期轮次从原文和摘要同时移除', () => {
-  const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE conversation_turns(turn INTEGER PRIMARY KEY, window TEXT NOT NULL, question TEXT NOT NULL, reply TEXT NOT NULL)');
-  db.prepare('INSERT INTO conversation_turns VALUES (1, ?, ?, ?)').run('w', '旧库的最初会费是92元', '已记录');
+test('重建摘要可查长消息深处的原话，过期轮次从原文和摘要同时移除', async t => {
+  const db = await applicationPool(t);
   const memory = conversationMemory(db);
-  memory.remember('w', '内容。'.repeat(3000) + '寄存柜编号是青鸟号', '知道了');
-  for (let i = 0; i < 254; i++) memory.remember('w', '练习签到', '收到');
+  await memory.remember('w', '最初会费是92元', '已记录');
+  await memory.remember('w', '内容。'.repeat(3000) + '寄存柜编号是青鸟号', '知道了');
+  for (let i = 0; i < 254; i++) await memory.remember('w', '练习签到', '收到');
   const reopened = conversationMemory(db);
-  const lookup = query => reopened.history('w', query).map(m => m.content).join('\n');
-  assert.match(lookup('会费？'), /92元/);
-  const context = lookup('寄存柜编号？');
+  const lookup = async query => (await reopened.history('w', query)).map(m => m.content).join('\n');
+  assert.match(await lookup('会费？'), /92元/);
+  const context = await lookup('寄存柜编号？');
   assert.match(context, /青鸟号/);
   assert.ok(context.length < 4000);
-  memory.remember('w', '下一项', '好');
-  assert.doesNotMatch(lookup('会费？'), /92元/);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM conversation_turns WHERE window=?').get('w').n, 256);
-  db.close();
+  await memory.remember('w', '下一项', '好');
+  assert.doesNotMatch(await lookup('会费？'), /92元/);
+  const { rows: [{ count }] } = await db.query("SELECT count(*)::int FROM conversation_turns WHERE window_key='w'");
+  assert.equal(count, 256);
 });

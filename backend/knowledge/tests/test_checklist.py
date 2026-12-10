@@ -272,7 +272,7 @@ def test_checklist_hides_title_and_quotes_when_a_shared_source_is_no_longer_visi
     assert read_checklist(database, acl, saved)[2]["source_status"] == "available"
     # 服务暂未开放可见范围编辑接口，使用测试库模拟保存清单后收紧权限。
     with connect(database) as db:
-        db.execute("UPDATE documents SET visibility = 'private' WHERE id = ?", (document_id,))
+        db.execute("UPDATE documents SET visibility = 'private' WHERE id = %s", (document_id,))
         db.commit()
     title, citations, result = read_checklist(database, acl, saved)
     assert title == {"kind": "checklist", "request": "办事清单"}

@@ -36,11 +36,11 @@ function translateError(body) {
   return '知识库操作失败，请稍后重试';
 }
 
-function invoke(python, database, token, request, body, signal) {
+function invoke(python, environment, request, body, signal) {
   signal.throwIfAborted();
   return new Promise((fulfill, reject) => {
-    const child = spawn(python, ['-m', 'myproject_kb.internal_request', database], {
-      env: { ...process.env, MYPROJECT_KB_SERVICE_TOKEN: token },
+    const child = spawn(python, ['-m', 'myproject_kb.internal_request'], {
+      env: environment,
       stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, signal,
     });
     const chunks = [];
@@ -66,9 +66,12 @@ function invoke(python, database, token, request, body, signal) {
   });
 }
 
-export function knowledgeRuntime({ database, python = knowledgePython, serviceToken = process.env.MYPROJECT_KB_SERVICE_TOKEN }) {
+export function knowledgeRuntime({ connection, traceCapacity, python = knowledgePython, serviceToken = process.env.MYPROJECT_KB_SERVICE_TOKEN }) {
   const adminToken = /^[!-~]{24,256}$/.test(serviceToken ?? '') ? 'Bearer ' + serviceToken : '';
   const token = adminToken ? serviceToken : randomBytes(32).toString('hex');
+  const environment = { ...process.env, MYPROJECT_KB_SERVICE_TOKEN: token,
+    MYPROJECT_KB_DATABASE_OPTIONS: JSON.stringify(connection),
+    ...(traceCapacity !== undefined && { MYPROJECT_KB_TRACE_CAPACITY: String(traceCapacity) }) };
   let searches = 0;
   let management = 0;
   async function forward(req, res, targetPath, headers, translateErrors) {
@@ -86,7 +89,7 @@ export function knowledgeRuntime({ database, python = knowledgePython, serviceTo
         if (length > maxRequest) throw fail(413, '文件超过大小限制（最大 4 MB）');
         chunks.push(chunk);
       }
-      const { status, headers: resultHeaders, body } = await invoke(python, database, token, {
+      const { status, headers: resultHeaders, body } = await invoke(python, environment, {
         method: req.method, path: targetPath, headers,
       }, Buffer.concat(chunks), AbortSignal.any([connection.signal, AbortSignal.timeout(120000)]))
         .catch(() => { throw fail(503, '知识库暂时不可用，请稍后重试'); });
@@ -103,7 +106,7 @@ export function knowledgeRuntime({ database, python = knowledgePython, serviceTo
       if (searches >= 4) throw Error('Knowledge retrieval is busy');
       searches++;
       try {
-        const response = await invoke(python, database, token, {
+        const response = await invoke(python, environment, {
           method: 'POST', path: '/v1/evidence', headers: {
             authorization: 'Bearer ' + token, 'content-type': 'application/json',
             'x-kb-workspace': 'robot-chat', 'x-kb-principal': 'robot-reader', 'x-kb-role': 'reader',

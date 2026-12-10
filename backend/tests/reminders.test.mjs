@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,72 +15,70 @@ const start = Date.parse('2026-11-20T09:00:00+08:00');
 const args = { text: '交材料', dueAt: '2026-11-20T10:00:00+08:00' };
 const now = () => start;
 
-function create(service) {
+async function create(service) {
   const s = service.session(event);
-  const { reminder } = s.run('create_reminder', args).data;
-  s.commit();
+  const { reminder } = (await s.run('create_reminder', args)).data;
+  await s.commit();
   return reminder.code;
 }
 
 test('私聊提醒只在审核后显式提交，同本人、账号、平台和实例隔离', async t => {
-  const service = new ReminderService(':memory:', { now });
+  const service = new ReminderService(await applicationPool(t), { now });
   t.after(() => service.stop());
   const draft = service.session(event);
-  const result = draft.run('create_reminder', args);
+  const result = await draft.run('create_reminder', args);
   const list = (e = event, slot = '') => service.session(e, slot).run('list_reminders', {});
-  assert.deepEqual(list().data.reminders, []);
+  assert.deepEqual((await list()).data.reminders, []);
   assert.equal(result.tool, 'create_reminder');
   assert.equal(result.ok, true);
   assert.equal(result.error, null);
   assert.equal(result.data.pending, true);
-  draft.commit();
-  draft.commit();
-  assert.equal(list().data.reminders[0].dueAt, '2026-11-20T02:00:00.000Z');
-  assert.equal(list().data.reminders.length, 1);
+  await draft.commit();
+  await draft.commit();
+  assert.equal((await list()).data.reminders[0].dueAt, '2026-11-20T02:00:00.000Z');
+  assert.equal((await list()).data.reminders.length, 1);
   for (const masked of [{ account: 'bot2' }, { chat: 'other', sender: 'other' }, { platform: 'wechat' }]) {
     const other = { ...event, ...masked };
-    assert.deepEqual(list(other).data.reminders, []);
-    assert.equal(service.session(other).run('cancel_reminder', { code: result.data.reminder.code }).error.code, 'REMINDER_NOT_FOUND');
+    assert.deepEqual((await list(other)).data.reminders, []);
+    assert.equal((await service.session(other).run('cancel_reminder', { code: result.data.reminder.code })).error.code, 'REMINDER_NOT_FOUND');
   }
-  assert.deepEqual(list(event, 'other-slot').data.reminders, []);
-  assert.deepEqual(list({ ...event, kind: 'group' }), {
+  assert.deepEqual((await list(event, 'other-slot')).data.reminders, []);
+  assert.deepEqual(await list({ ...event, kind: 'group' }), {
     tool: 'list_reminders', ok: false, data: null,
     error: { code: 'PRIVATE_CHAT_REQUIRED', message: '一次性提醒只支持本人私聊。' },
   });
   for (const dueAt of ['2026-11-20T10:00', '2026-11-20T08:00:00+08:00', '2027-02-30T00:00:00Z']) {
-    assert.ok(service.session(event).run('create_reminder', { ...args, dueAt }).error);
+    assert.ok((await service.session(event).run('create_reminder', { ...args, dueAt })).error);
   }
 });
 
 test('同一提醒可改期和取消，过期计划无法覆盖新状态', async t => {
-  const service = new ReminderService(':memory:', { now });
+  const service = new ReminderService(await applicationPool(t), { now });
   t.after(() => service.stop());
-  const code = create(service);
+  const code = await create(service);
   const delayed = service.session(event);
-  delayed.run('cancel_reminder', { code });
+  await delayed.run('cancel_reminder', { code });
   const next = service.session(event);
-  next.run('reschedule_reminder', { code, dueAt: '2027-01-01T00:00:00Z' });
-  next.commit();
-  assert.throws(() => delayed.commit(), /状态已变化/u);
-  assert.equal(service.session(event).run('list_reminders', {}).data.reminders[0].dueAt, '2027-01-01T00:00:00.000Z');
+  await next.run('reschedule_reminder', { code, dueAt: '2027-01-01T00:00:00Z' });
+  await next.commit();
+  await assert.rejects(delayed.commit(), /状态已变化/u);
+  assert.equal((await service.session(event).run('list_reminders', {})).data.reminders[0].dueAt, '2027-01-01T00:00:00.000Z');
   const cancel = service.session(event);
-  cancel.run('cancel_reminder', { code });
-  cancel.commit();
-  assert.deepEqual(service.session(event).run('list_reminders', {}).data.reminders, []);
+  await cancel.run('cancel_reminder', { code });
+  await cancel.commit();
+  assert.deepEqual((await service.session(event).run('list_reminders', {})).data.reminders, []);
 });
 
 test('重启恢复待办，双工作进程竞争只发送一次，离线恢复和权限撤销分别处理', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'robot-remind-'));
-  const database = join(dir, 'test.sqlite');
+  const database = await applicationPool(t);
   let millis = start;
   const options = { now: () => millis };
   const before = new ReminderService(database, options);
-  const codes = [create(before), create(before), create(before), create(before)];
+  const codes = await Promise.all(Array.from({ length: 4 }, () => create(before)));
   await before.stop();
   const workers = [new ReminderService(database, options), new ReminderService(database, options)];
   t.after(async () => {
     await Promise.all(workers.map(w => w.stop()));
-    await rm(dir, { recursive: true, force: true });
   });
   millis += 3_600_001;
   const sent = [];
@@ -96,7 +95,7 @@ test('重启恢复待办，双工作进程竞争只发送一次，离线恢复�
   offline = false;
   await Promise.all(workers.map(w => w.deliverDue(prepare)));
   assert.deepEqual(sent.sort(), codes.slice(1).sort());
-  const remaining = workers[0].session(event).run('list_reminders', {}).data.reminders;
+  const remaining = (await workers[0].session(event).run('list_reminders', {})).data.reminders;
   assert.deepEqual(remaining.map(row => [row.code, row.status]), [[codes[2], 'unconfirmed']]);
 });
 
@@ -115,7 +114,8 @@ test('微信提醒校验在线账号、私聊目标和受理状态，使用稳�
     }
     throw Error('unexpected API');
   };
-  const client = await startWechat(() => {}, { database: ':memory:', request, interval: 60000 });
+  const pool = await applicationPool(t);
+  const client = await startWechat(() => {}, { pool, request, interval: 60000 });
   t.after(client);
   const item = { ...event, code: 'R-example', text: '出门' };
   online = false;

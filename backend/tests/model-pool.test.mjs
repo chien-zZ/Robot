@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -7,7 +8,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { traceDetail } from '../trace-query.mjs';
 import {
@@ -66,11 +66,9 @@ test('OpenAI 方言解析：content 数组、thinking 剥离、200 error、容�
 
 test('回合起手故障切换并整轮锁死（含 preference/answer/review），追踪脱敏并记录切换信息', async t => {
   resetPoolCooldown();
-  const dir = mkdtempSync(join(tmpdir(), 'robot-failover-trace-'));
-  const tracePath = join(dir, 'trace.sqlite3');
-  const traceStore = openTraceStore(tracePath);
-  const stopTracing = installTracing(() => traceStore);
-  t.after(() => { stopTracing(); traceStore.close(); rmSync(dir, { recursive: true }); resetPoolCooldown(); });
+  const db = await applicationPool(t);
+  const stopTracing = await installTracing(() => openTraceStore(db));
+  t.after(() => { stopTracing(); resetPoolCooldown(); });
 
   const pool = [
     { id: 'c1', label: '主模型', base: 'https://primary.test/v1', model: 'm1', apiKey: 'secret-one', protocol: 'responses', webSearch: true, enabled: true },
@@ -90,21 +88,17 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
   });
 
   const answer = responder(config, { pool });
-  const handle = createHandler(config, ':memory:', (text, _, ...args) => answer(text, ...args), reviewReply);
+  const handle = createHandler(config, db, (text, _, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
   await handle(qqEvent('1', '以后帮我推荐一下午饭？'), text => sent.push(text));
   assert.deepEqual(sent, ['备模型正常回复 secret-one secret-two']);
   // First call (preference) failed on c1, switched to c2, then answer + audit stayed pinned on c2 (never hit c1 again)
   assert.deepEqual(calls.map(c => c.model), ['m1', 'm2', 'm2', 'm2']);
 
-  const reader = new DatabaseSync(tracePath, { readOnly: true });
-  let traceRow;
-  let bodies;
-  try {
-    traceRow = reader.prepare('SELECT id FROM trace LIMIT 1').get();
-    bodies = reader.prepare('SELECT content FROM body').all().map(r => r.content).join('\n');
-  } finally { reader.close(); }
-  const detail = traceDetail(tracePath, traceRow.id);
+  const { rows: [trace] } = await db.query('SELECT id FROM trace LIMIT 1');
+  const { rows: captured } = await db.query('SELECT content FROM body');
+  const bodies = captured.map(row => row.content).join('\n');
+  const detail = await traceDetail(db, trace.id);
   const switched = detail.events.find(e => e.stage === 'model.failover' && e.status === 'switched');
   assert.equal(switched.detail.fromCandidateId, 'c1');
   assert.equal(switched.detail.candidateId, 'c2');
@@ -246,7 +240,7 @@ test('已接通后审核格式错不切换模型，走现有业务兜底', async
     return chatOk('正常草稿');
   });
   const answer = responder(config, { pool });
-  const handle = createHandler(config, ':memory:', (text, _, ...args) => answer(text, ...args), reviewReply);
+  const handle = createHandler(config, await applicationPool(t), (text, _, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
   await handle(qqEvent('9', '你好'), text => sent.push(text));
   assert.deepEqual(sent, [replyFallback.service]);
@@ -431,7 +425,7 @@ test('全部候选冷却且均不可达时按最先到期顺序依次尝试后�
     return Response.json({ error: { message: 'down' } }, { status: 503 });
   });
   const answer = responder(config, { pool });
-  const handle = createHandler(config, ':memory:', (text, _, history, instructions, options) =>
+  const handle = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) =>
     answer(text, history, instructions, { ...options, cooldown, now: () => now }), reviewReply);
   const sent = [];
   await handle(qqEvent('10', '你好'), text => sent.push(text));
@@ -538,7 +532,7 @@ test('偏好识别触发首笔请求且全候选不可达时，走标准服务�
     return Response.json({ error: { message: 'down' } }, { status: 503 });
   });
   const answer = responder(config, { pool });
-  const handle = createHandler(config, ':memory:', (text, _, history, instructions, options) =>
+  const handle = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) =>
     answer(text, history, instructions, { ...options, cooldown }), reviewReply);
   const sent = [];
   await handle(qqEvent('11', '以后帮我推荐一下午饭？'), text => sent.push(text));

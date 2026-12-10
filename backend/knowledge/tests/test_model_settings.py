@@ -174,9 +174,8 @@ def test_backfill_command_reads_saved_embedding(client, database, monkeypatch, c
         EMBEDDING, headers=writer, json={"base_url": BASE, "model": "vector-cli", "api_key": KEY}
     )
     assert response.status_code == 200
-    monkeypatch.setattr(
-        sys, "argv", ["myproject_kb", "--database", str(database), "backfill-embeddings"]
-    )
+    monkeypatch.setattr("myproject_kb.__main__.configured_database", lambda: database)
+    monkeypatch.setattr(sys, "argv", ["myproject_kb", "backfill-embeddings"])
     main()
     assert capsys.readouterr().out.strip() == "新增嵌入索引片段数：1"
     assert requests[0][1] == {"model": "vector-cli", "input": ["旧资料。"]}

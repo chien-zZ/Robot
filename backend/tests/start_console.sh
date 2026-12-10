@@ -32,7 +32,12 @@ case "$(basename "$0")" in
       [[ ! -e migration.fail ]] || exit 23
       touch migration.applied
     fi ;;
-  install) cp .qq-console/qq-console.service installed.service ;;
+  uv)
+    [[ "$*" == 'sync --project backend/knowledge --locked --no-dev' ]]
+    mkdir -p backend/knowledge/.venv/bin
+    ln -sf "$PWD/bin/driver" backend/knowledge/.venv/bin/python
+    touch knowledge.installed ;;
+  install) test -e knowledge.checked; cp .qq-console/qq-console.service installed.service ;;
   systemctl)
     case "$1" in
       stop) rm -f service.active ;;
@@ -42,6 +47,8 @@ case "$(basename "$0")" in
     esac ;;
   docker)
     case "$*" in
+      'image inspect pgvector/'*) test -e database.image ;;
+      'pull pgvector/'*) touch database.image ;;
       'image inspect '*--format*) sed -n 's/^expected=//p' scripts/prepare_console.sh ;;
       *'--status running --services') cat running.services ;;
       *'config --services')
@@ -60,17 +67,23 @@ case "$(basename "$0")" in
     else
       exec "$REAL_PYTHON" "$@"
     fi ;;
-  python) exit 0 ;;
+  python)
+    if [[ "$*" == '-m myproject_kb check' ]]; then
+      test -e migration.applied && test -e knowledge.installed
+      touch knowledge.checked
+    fi ;;
 esac
 SH
 chmod +x bin/driver
-for name in sudo apt-get node npm install systemctl docker curl python3 sleep; do ln -s driver "bin/$name"; done
+for name in sudo apt-get node npm uv install systemctl docker curl python3 sleep; do ln -s driver "bin/$name"; done
 if bash start.sh; then exit 1; fi
 test ! -e .qq-console
 if bash start.sh --invalid; then exit 1; fi
 printf 'database\n' > running.services
 touch missing.ensurepip
 bash start.sh --deploy
+database_image=$(python3 scripts/setup_console.py --database-image)
+grep -Fx "docker pull $database_image" commands.log
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
@@ -79,6 +92,7 @@ python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))
 cp .qq-console/settings.json original.json
 test ! -e .qq-console/admin-password.txt
 bash start.sh --deploy
+test "$(grep -Fxc "docker pull $database_image" commands.log)" -eq 1
 cmp original.json .qq-console/settings.json
 test ! -e .qq-console/admin-password.txt
 "$REAL_PYTHON" - <<'PY'
@@ -95,7 +109,7 @@ rm -f service.active qq.started
 bash start.sh
 bash start.sh
 test -e service.active
-deploy_only='npm --prefix .* (ci|run build)|node|apt-get|python |install |python3 -m venv|systemctl (stop|restart|enable|daemon-reload)|docker (image|load|pull)'
+deploy_only='npm --prefix .* (ci|run build)|uv |node|apt-get|python |install |python3 -m venv|systemctl (stop|restart|enable|daemon-reload)|docker (image|load|pull)'
 if grep -Eq "^($deploy_only)" commands.log; then
   echo 'Daily startup invoked a deployment command' >&2
   exit 1

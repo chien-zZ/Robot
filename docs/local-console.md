@@ -24,7 +24,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m pip install -r backend/console-db/requirements.txt
 ```
 
-2. 执行已授权的数据库初始化。命令会先准备本地专用 PostgreSQL、核对数据库身份，再备份并迁移到当前代码版本。默认数据库为 `echo_console`，宿主机默认端口为 `25433`。
+2. 执行已授权的数据库初始化。首次安装使用带 pgvector 的 PostgreSQL 16 镜像。命令会核对数据库身份和扩展可用性，再备份并运行 Alembic，由迁移在 `echo_console` 库启用 `vector` 扩展。宿主机默认端口为 `25433`。镜像可提前导入，参见[服务器部署指南](deploy-console.md#postgresql-镜像准备)。
 
 ```powershell
 npm --prefix backend run db:upgrade
@@ -65,7 +65,7 @@ npm --prefix frontend run dev -- --app chat
 
 浏览器访问管理台 `http://127.0.0.1:5173/` 或网页聊天 `http://127.0.0.1:9090/`。两套前端都代理到 `127.0.0.1:8080`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
 
-更换代码版本时，根据版本变更重新安装依赖。数据库命令在 Windows 和 Linux 上相同。备份保留、库名切换和回退见[更新与备份](deploy-console.md#6-更新与备份)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
+更换代码版本时，根据版本变更重新安装依赖。数据库命令在 Windows 和 Linux 上相同。已有 `postgres:16-alpine` 安装须先按[服务器部署指南](deploy-console.md#6-更新与备份)安排数据库维护。备份保留、库名切换和回退见[更新与备份](deploy-console.md#6-更新与备份)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
 
 若需单独检查迁移工具能否启动，可运行 `npm --prefix backend run db:upgrade -- --help`。该命令加载项目 `.venv` 中的数据库依赖并显示帮助，不连接 Docker 或数据库。
 
@@ -202,12 +202,14 @@ sequenceDiagram
 
 ### 知识库和网页对话
 
-知识库由回声后端按需调用，需要 uv 和 Python 3.12+。首次启用时，从项目根目录安装锁定依赖并初始化专用知识库文件。升级时按版本要求更新依赖及迁移。
+知识库由回声后端按需调用，需要 uv 和 Python 3.12+。首次启动的 `db:upgrade` 会同时初始化知识文档、全文检索、向量、诊断和工作流所需的表。知识库读取同一个 `echo_console` 数据库，无需另行建库。安装锁定依赖后，可在项目根目录检查数据库及检索索引是否就绪。
 
 ```powershell
 uv sync --project backend/knowledge --locked
-uv run --project backend/knowledge --locked python -m myproject_kb --database .qq-console/knowledge.sqlite3 migrate
+uv run --project backend/knowledge --locked python -m myproject_kb check
 ```
+
+检索继续使用关键词和稀疏特征。配置嵌入服务后，数据库先按工作区、文档可见性、嵌入签名和维度筛选，再以 pgvector 的精确余弦距离排序。未启用嵌入服务时使用词法和稀疏检索。已启用的服务暂时不可用时，相关请求会提示重试。更换嵌入模型后，可运行 `uv run --project backend/knowledge --locked python -m myproject_kb backfill-embeddings` 为现有文档建立新签名的向量索引。该命令会调用已配置的嵌入服务。
 
 按日常步骤启动回声后端和所需前端即可。后端从 `backend/knowledge/.venv` 按需启动 Python，通过进程管道调用知识库。网页对话、QQ 和微信的检索共用该入口。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
 
@@ -238,7 +240,7 @@ Invoke-RestMethod -Method Post -WebSession $robotSession -Headers $headers -InFi
 | 接口 | 权限 | 响应 |
 | --- | --- | --- |
 | `GET /api/admin/users` | 管理员 | `{ users: [{ id, email, role }] }`，按邮箱排序，仅管理台后端开放。 |
-| `GET /api/chat/threads` | 已登录账号 | `{ threads: [{ id, title, updatedAt }] }`，按最近活动排序。升级前的网页历史保留在同一账号的 `legacy` 会话。 |
+| `GET /api/chat/threads` | 已登录账号 | `{ threads: [{ id, title, updatedAt }] }`，按最近活动排序。通过兼容入口保存的网页历史归同一账号的 `legacy` 会话。 |
 | `POST /api/chat/threads` | 已登录账号 | 提交 `{}`，返回 `{ thread: { id, title, updatedAt } }`。从当前留存的第一轮问答提取会话标题。 |
 | `GET /api/chat/history?threadId=…` | 已登录账号 | `{ history: [{ question, reply }] }`，最多 256 轮，按最早到最新排列。省略会话编号时读取原有网页会话。 |
 | `POST /api/chat` | 已登录账号 | 可指定 `threadId`、用于去重的 `requestId` UUID 和用于流式修订的 `revises`。省略会话编号时继续原有网页会话。 |
@@ -309,7 +311,7 @@ QQ 和微信使用大模型回复时，后台会向本轮已锁定的同一模�
 
 ## Agent 请求排查
 
-管理台启动后在 `.qq-console/agent-trace.sqlite3` 记录事件，默认保留 30 天。知识库与管理台使用同一目录时，知识库可写入同一追踪库。按需查看：
+管理台与知识库将同一请求的事件写入 `echo_console`，事件默认保留 30 天。诊断命令使用管理台连接配置。
 
 ```powershell
 node backend/agent-trace-cli.mjs list --platform qq --slot qq-01 --stage model.response --since 2026-11-24
@@ -317,8 +319,8 @@ node backend/agent-trace-cli.mjs list --tool get_current_time
 node backend/agent-trace-cli.mjs show TRACE_ID
 ```
 
-新请求默认将脱敏后的诊断正文以 JSON 写入本地追踪库。用请求编号查询，采集到的正文在 `body` 字段。旧版已加密的正文保留至过期，查询会标记为 `unreadable`。
+新请求默认将脱敏后的诊断正文以 JSON 写入数据库。用请求编号查询，采集到的正文在 `body` 字段。
 
-正文默认保留 72 小时，过期按请求清理正文，事件仍可查询。可用 `agentTrace.ttl`（毫秒）和 `agentTrace.capacity`（字节，默认 64 MiB）调整留存。单步骤正文超过 2 MiB 会标记超限并留下大小。记录会自动对模型池全部密钥、可识别凭据、URL 查询串和片段脱敏，并在模型与 `model.failover` 事件中保留 `candidateId`、`fromCandidateId`、`protocol` 与切换原因，便于排查实际应答候选。清理会话或遗忘偏好会清理对应会话正文。移动、替换或删除知识文档会清理已有知识库追踪正文。请勿将追踪库纳入常规备份。
+正文默认保留 72 小时，过期按请求清理正文，事件仍可查询。可用 `agentTrace.ttl`（毫秒）和 `agentTrace.capacity`（字节，默认 64 MiB）调整留存。单步骤正文超过 2 MiB 会标记超限并留下大小。记录会自动对模型池全部密钥、可识别凭据、URL 查询串和片段脱敏，并在模型与 `model.failover` 事件中保留 `candidateId`、`fromCandidateId`、`protocol` 与切换原因，便于排查实际应答候选。清理会话或遗忘偏好会清理对应会话正文。移动、替换或删除知识文档会清理已有知识库追踪正文。数据库备份保留事件元数据，排除诊断正文。回档后，已排除的正文显示为不可读取。
 
 会话或偏好的诊断正文暂时无法清理时，原操作会返回可重试的错误。知识文档的移动、替换和删除仍返回原有业务结果。响应头 `X-KB-Trace-Cleanup: pending` 表示文档变更已提交，诊断正文将在后台重试清理。`complete` 表示本次清理已完成。

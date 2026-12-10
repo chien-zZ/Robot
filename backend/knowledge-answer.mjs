@@ -33,7 +33,7 @@ async function evidence(settings, question, signal) {
 
 export async function answerFromKnowledge({ question, history, rules, settings, signal, turn, complete }) {
   if (!question || question.length > 500) return '请输入 1–500 字的知识库问题。';
-  markKnowledgeTrace();
+  await markKnowledgeTrace();
   let sources;
   try { sources = await evidence(settings, question, signal); }
   catch { record('knowledge.retrieval', 'failed'); throw new KnowledgeUnavailable('知识库暂时不可用，请稍后重试。'); }

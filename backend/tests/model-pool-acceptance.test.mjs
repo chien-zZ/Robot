@@ -1,4 +1,5 @@
-import { accountFixture, isolatedPostgres, loginCookie } from './account-fixtures.mjs';
+import { applicationPool } from './application-postgres.mjs';
+import { accountFixture, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -6,7 +7,6 @@ import { mkdtempSync, unlinkSync, rmdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { chatServer, consoleServer } from '../console-api.mjs';
@@ -77,33 +77,20 @@ async function upstream(t, id, protocol, serve) {
   } };
 }
 
-function traces(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'robot-pool-acceptance-'));
-  const path = join(dir, 'trace.sqlite3');
-  const store = openTraceStore(path);
-  const stop = installTracing(() => store);
-  t.after(() => {
-    stop();
-    store.close();
-    unlinkSync(path);
-    rmdirSync(dir);
-  });
-  return path;
+async function traces(t) {
+  const db = await applicationPool(t);
+  t.after(await installTracing(() => openTraceStore(db)));
+  return db;
 }
 
-function assertSwitch(path, reason, protocol, purposes) {
-  const db = new DatabaseSync(path, { readOnly: true });
-  let events, requests, bodies;
-  try {
-    const ids = db.prepare('SELECT id FROM trace').all();
-    assert.equal(ids.length, 1);
-    events = traceDetail(path, ids[0].id).events;
-    requests = db.prepare("SELECT detail FROM event WHERE stage='model.request' ORDER BY rowid").all()
-      .map(event => JSON.parse(event.detail));
-    bodies = db.prepare('SELECT content FROM body').all().map(row => row.content).join('\n');
-  } finally {
-    db.close();
-  }
+async function assertSwitch(db, reason, protocol, purposes) {
+  const { rows: ids } = await db.query('SELECT id FROM trace');
+  assert.equal(ids.length, 1);
+  const { events } = await traceDetail(db, ids[0].id);
+  const { rows: modelRequests } = await db.query("SELECT detail FROM event WHERE stage='model.request' ORDER BY seq");
+  const requests = modelRequests.map(event => JSON.parse(event.detail));
+  const { rows: stored } = await db.query('SELECT content FROM body');
+  const bodies = stored.map(row => row.content).join('\n');
   const switches = events.filter(event => event.stage === 'model.failover' && event.status === 'switched');
   assert.equal(switches.length, 1);
   const { fromCandidateId, candidateId, reason: recordedReason, protocol: recordedProtocol } = switches[0].detail;
@@ -119,10 +106,10 @@ function assertSwitch(path, reason, protocol, purposes) {
   assert.match(bodies, /\[redacted\]/u);
 }
 
-async function botTurn(pool, platform, text, settings = reply, knowledge) {
+async function botTurn(t, pool, platform, text, settings = reply, knowledge) {
   const cfg = { reply: settings, [platform]: { friends: ['friend'] } };
   const answer = responder(cfg, { pool, knowledge });
-  const runtime = replyRuntime(':memory:');
+  const runtime = replyRuntime(await applicationPool(t));
   const handle = runtime.handler(cfg, (text, _cfg, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
   try {
@@ -143,12 +130,11 @@ function post(origin, path, body, headers = {}) {
 
 async function webTurn(t, pool, question, onFrame = () => {}) {
   const answer = responder({ reply }, { pool });
-  const store = { model: () => reply, answer: (_settings, ...args) => answer(...args) };
+  const store = { pool: await applicationPool(t), model: () => reply, answer: (_settings, ...args) => answer(...args) };
   const dir = mkdtempSync(join(tmpdir(), 'robot-pool-web-'));
   const fleet = makeFleet([], dir, store);
   t.after(async () => {
     await fleet.close();
-    unlinkSync(join(dir, 'messages.sqlite3'));
     rmdirSync(dir);
   });
   const origin = await listen(t, chatServer({ store, channel: fleet.web, auth: accountFixture().auth }));
@@ -178,7 +164,7 @@ for (const [status, headers, reason, cooldownMs, platform] of [
   [200, {}, 'upstream_error_payload', 60000, 'wechat'],
 ]) {
   test(`${platform} 起手 ${reason} 后整轮锁定备选并脱敏`, options, async t => {
-    const path = traces(t);
+    const path = await traces(t);
     const a = await upstream(t, 'primary', 'responses', (_, res) => json(res, modelError, status, headers));
     const answerText = `备选正文 ${fakeKeys.join(' ')}`;
     const b = await upstream(t, 'backup', 'chat', (body, res) => {
@@ -188,16 +174,16 @@ for (const [status, headers, reason, cooldownMs, platform] of [
       chat(res, [{ type: 'thinking', text: '隐藏' }, { type: 'text', text: answerText }]);
     });
     const started = Date.now();
-    assert.deepEqual(await botTurn([a.candidate, b.candidate], platform, '以后帮我推荐一下午饭？'), [answerText]);
+    assert.deepEqual(await botTurn(t, [a.candidate, b.candidate], platform, '以后帮我推荐一下午饭？'), [answerText]);
     assert.deepEqual([a.requests.length, b.requests.length], [1, 3]);
     const expiry = poolCooldown.until(a.candidate);
     assert.ok(expiry >= started + cooldownMs && expiry <= Date.now() + cooldownMs);
-    assertSwitch(path, reason, 'chat', ['preference', 'answer', 'audit']);
+    await assertSwitch(path, reason, 'chat', ['preference', 'answer', 'audit']);
   });
 }
 
 test('网页注释帧不满足 TTFT，Responses 备选输出并完成审核', options, async t => {
-  const path = traces(t);
+  const path = await traces(t);
   let sentComments = 0;
   const a = await upstream(t, 'primary', 'chat', (_, res) => {
     openSse(res);
@@ -219,7 +205,7 @@ test('网页注释帧不满足 TTFT，Responses 备选输出并完成审核', op
   assert.deepEqual([a.requests.length, b.requests.length], [1, 2]);
   assert.equal(frames.filter(frame => frame.type === 'delta').map(frame => frame.text).join(''), text);
   assert.equal(frames.at(-1).answer, text);
-  assertSwitch(path, 'timeout', 'responses', ['answer', 'audit']);
+  await assertSwitch(path, 'timeout', 'responses', ['answer', 'audit']);
 });
 
 test('知识库起手切换后在备选完成带引用回答与审核', options, async t => {
@@ -228,12 +214,12 @@ test('知识库起手切换后在备选完成带引用回答与审核', options,
     const system = body.messages[0].content;
     chat(res, system.startsWith('你负责发送前审核') ? 'ALLOW' : `审批期限为三天 [1]。 ${fakeKeys[1]}`);
   });
-  const path = traces(t);
+  const path = await traces(t);
   const knowledge = { evidence: async () => ({ status: 200, citations: [{ text: '审批期限为三天', filename: '规则.txt', ordinal: 1 }] }) };
-  const [text] = await botTurn([a.candidate, b.candidate], 'qq', '审批期限', { ...reply, mode: 'knowledge' }, knowledge);
+  const [text] = await botTurn(t, [a.candidate, b.candidate], 'qq', '审批期限', { ...reply, mode: 'knowledge' }, knowledge);
   assert.match(text, /审批期限为三天.*\[1\][\s\S]+规则\.txt/u);
   assert.deepEqual([a.requests.length, b.requests.length], [1, 2]);
-  assertSwitch(path, 'http_503', 'chat', ['knowledge_answer', 'audit']);
+  await assertSwitch(path, 'http_503', 'chat', ['knowledge_answer', 'audit']);
 });
 
 for (const outcome of ['drop', 'bad audit', 'audit refusal', 'content_filter']) {
@@ -303,15 +289,15 @@ test('全冷却时优先尝试最早到期候选，仍失败则使用标准兜�
   const a = await upstream(t, 'primary', 'chat', (_, res) => { order.push('primary'); json(res, modelError, 401); });
   const b = await upstream(t, 'backup', 'responses', (_, res) => { order.push('backup'); json(res, modelError, 429, { 'Retry-After': '12' }); });
   const pool = [a.candidate, b.candidate];
-  assert.deepEqual(await botTurn(pool, 'qq', '你好'), [replyFallback.service]);
+  assert.deepEqual(await botTurn(t, pool, 'qq', '你好'), [replyFallback.service]);
   assert.deepEqual(order, ['primary', 'backup']);
   assert.ok(poolCooldown.until(a.candidate) > poolCooldown.until(b.candidate) && poolCooldown.until(b.candidate) > Date.now());
-  assert.deepEqual(await botTurn(pool, 'qq', '你好'), [replyFallback.service]);
+  assert.deepEqual(await botTurn(t, pool, 'qq', '你好'), [replyFallback.service]);
   assert.deepEqual(order, ['primary', 'backup', 'backup', 'primary']);
 });
 
 async function consoleStore(t) {
-  return new ConsoleStore(await isolatedPostgres(t, '0001_console'), randomBytes(32));
+  return new ConsoleStore(await applicationPool(t), randomBytes(32));
 }
 
 async function modelConsole(t, store) {

@@ -1,10 +1,10 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { solveChallenge } from 'altcha-lib';
 import { deriveKey } from 'altcha-lib/algorithms/pbkdf2';
@@ -19,7 +19,7 @@ import { apps } from '../../local-dev.mjs';
 import { bootstrapFirstAdmin, consoleAccounts } from '../console-accounts.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { consoleSmtp } from '../console-smtp.mjs';
-import { accountFixture, adminLogin, isolatedPostgres, loginCookie, passwordsMissingOneClass } from './account-fixtures.mjs';
+import { accountFixture, adminLogin, loginCookie, passwordsMissingOneClass } from './account-fixtures.mjs';
 
 async function client(t, server) {
   server.listen(0, '127.0.0.1');
@@ -64,7 +64,7 @@ function scratch(t) {
 }
 
 test('the admin listener lists only public account fields, with the current role required', async t => {
-  const db = await isolatedPostgres(t, '0002_console_accounts', '0004_account_workspace');
+  const db = await applicationPool(t);
   const accounts = consoleAccounts(db);
   const auth = accountAuth(accounts, () => assert.fail('unexpected mail delivery'));
   for (const password of [...passwordsMissingOneClass, adminLogin.password]) {
@@ -90,11 +90,12 @@ test('the admin listener lists only public account fields, with the current role
   assert.equal((await console.request(path, { cookie })).status, 403);
 });
 
-test('web history reads existing SQLite turns for the session account and stays off the production admin listener', async t => {
+test('web history reads stored turns for the session account and stays off the production admin listener', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'robot-history-http-'));
   let code;
   const { auth } = accountFixture(async (_email, sent) => { code = sent; });
-  const fleet = makeFleet([], directory, {});
+  const db = await applicationPool(t);
+  const fleet = makeFleet([], directory, { pool: db });
   t.after(async () => {
     await fleet.close();
     rmSync(directory, { recursive: true });
@@ -114,17 +115,12 @@ test('web history reads existing SQLite turns for the session account and stays 
   const adminAccount = await (await admin.request('/api/me', { cookie: adminCookie })).json();
   assert.deepEqual(await (await chat.request(path, { cookie: memberCookie })).json(), { history: [] });
 
-  const db = new DatabaseSync(join(directory, 'messages.sqlite3'));
-  try {
-    const memory = conversationMemory(db);
-    const window = (platform, chat) => JSON.stringify(conversationId({ platform, account: 'web-chat', kind: 'friend', chat }));
-    memory.remember(window('web', adminAccount.id), '管理员的问题', '管理员的回答');
-    memory.remember(window('web', user.id), '第一个问题', '第一个回答');
-    memory.remember(window('web', user.id), '第二个问题', '第二个回答');
-    memory.remember(window('qq', user.id), 'QQ 的问题', 'QQ 的回答');
-  } finally {
-    db.close();
-  }
+  const memory = conversationMemory(db);
+  const window = (platform, chat) => JSON.stringify(conversationId({ platform, account: 'web-chat', kind: 'friend', chat }));
+  await memory.remember(window('web', adminAccount.id), '管理员的问题', '管理员的回答');
+  await memory.remember(window('web', user.id), '第一个问题', '第一个回答');
+  await memory.remember(window('web', user.id), '第二个问题', '第二个回答');
+  await memory.remember(window('qq', user.id), 'QQ 的问题', 'QQ 的回答');
 
   const response = await chat.request(path + '?account=' + adminAccount.id, { cookie: memberCookie });
   assert.equal(response.status, 200);
@@ -195,7 +191,7 @@ test('registration binds identity to a single-use code and management checks the
   const { auth, users } = accountFixture(async (email, code) => mail.push({ email, code }), { now: () => time });
   const knowledge = { manage: (_req, res) => res.end('raw'), admin: (_req, res) => res.end('admin') };
   const smtp = { settings: () => ({ enabled: false }), save: () => assert.fail('unauthorized SMTP write') };
-  const admin = await client(t, consoleServer({ auth, smtp, knowledge, fleet: { ids: [] }, tracePath: 'unused' }));
+  const admin = await client(t, consoleServer({ auth, smtp, knowledge, fleet: { ids: [] }, tracePool: {} }));
   const seen = [];
   const channel = {
     answer: async id => { seen.push(id); return '测试回答'; },
@@ -350,7 +346,7 @@ test('challenge issuance has a shared socket limit and recovers in the next wind
 });
 
 test('isolated PostgreSQL persists user roles and encrypted SMTP settings using migration DDL', async t => {
-  const db = await isolatedPostgres(t, '0001_console', '0002_console_accounts', '0003_console_smtp', '0004_account_workspace');
+  const db = await applicationPool(t);
   const accounts = consoleAccounts(db);
   const admin = await bootstrapFirstAdmin(db, firstAdmin);
   const user = await accounts.register(member.email, 'synthetic-password-hash', member.displayName);
@@ -396,11 +392,10 @@ test('web threads enforce ownership and preserve separate history, request IDs a
       return '已回答';
     },
   };
-  const db = new DatabaseSync(join(directory, 'messages.sqlite3'));
+  store.pool = await applicationPool(t);
   const accountId = users.get(adminLogin.email).id;
-  conversationMemory(db).remember(JSON.stringify(conversationId({ platform: 'web', account: 'web-chat', kind: 'friend', chat: accountId })),
+  await conversationMemory(store.pool).remember(JSON.stringify(conversationId({ platform: 'web', account: 'web-chat', kind: 'friend', chat: accountId })),
     '旧问题', '旧回答');
-  db.close();
   let fleet = makeFleet([], directory, store);
   t.after(async () => {
     await fleet.close();
@@ -458,7 +453,7 @@ test('web threads enforce ownership and preserve separate history, request IDs a
 });
 
 test('registration validates and persists a display name before profile reads on both listeners', async t => {
-  const db = await isolatedPostgres(t, '0002_console_accounts', '0004_account_workspace');
+  const db = await applicationPool(t);
   const accounts = consoleAccounts(db);
   let code;
   const auth = accountAuth(accounts, async (_email, sent) => { code = sent; });
@@ -485,7 +480,7 @@ test('registration validates and persists a display name before profile reads on
 });
 
 test('self-service profile and avatar stay account-owned and password changes invalidate all sessions', async t => {
-  const db = await isolatedPostgres(t, '0002_console_accounts', '0004_account_workspace');
+  const db = await applicationPool(t);
   const accounts = consoleAccounts(db);
   const admin = await bootstrapFirstAdmin(db, firstAdmin);
   await accounts.register(member.email, await hashPassword(member.password), member.displayName);

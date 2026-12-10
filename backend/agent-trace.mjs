@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, openSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { first, withTransaction } from './storage-query.mjs';
 import { linkRequestTrace } from './http-access-log.mjs';
 
 const context = new AsyncLocalStorage();
@@ -10,27 +9,6 @@ const activeTraces = new Set();
 const day = 86400000;
 const hour = 3600000;
 const limit = 2 * 1024 * 1024;
-const schema = `
-    PRAGMA busy_timeout=200;
-    PRAGMA foreign_keys=ON;
-    PRAGMA secure_delete=ON;
-    PRAGMA auto_vacuum=INCREMENTAL;
-    CREATE TABLE IF NOT EXISTS trace (
-      id TEXT PRIMARY KEY, started INTEGER, ended INTEGER, platform TEXT, slot TEXT, scope TEXT
-    );
-    CREATE INDEX IF NOT EXISTS trace_scope ON trace(scope);
-    CREATE INDEX IF NOT EXISTS trace_started ON trace(started);
-    CREATE TABLE IF NOT EXISTS event (
-      id TEXT PRIMARY KEY, trace_id TEXT REFERENCES trace(id) ON DELETE CASCADE,
-      at INTEGER, stage TEXT, status TEXT, tool TEXT, detail TEXT, body_status TEXT
-    );
-    CREATE INDEX IF NOT EXISTS event_trace ON event(trace_id);
-    CREATE INDEX IF NOT EXISTS event_search ON event(stage,status,tool,at);
-    CREATE TABLE IF NOT EXISTS body (id TEXT PRIMARY KEY REFERENCES event(id) ON DELETE CASCADE, content TEXT, bytes INTEGER);
-    CREATE TABLE IF NOT EXISTS knowledge_trace (
-      id TEXT PRIMARY KEY REFERENCES trace(id) ON DELETE CASCADE, revoked INTEGER DEFAULT 0
-    );
-`;
 let store;
 let warned = false;
 let unavailable = false;
@@ -43,82 +21,84 @@ export class TraceCleanupUnavailable extends Error {
   }
 }
 
-function safely(work) {
-  try { return work(); }
+async function safely(work) {
+  try { return await work(); }
   catch {
     if (!warned) console.warn('Agent 追踪存储不可用，可能缺少排查记录');
     warned = true;
   }
 }
 
-export function openTraceStore(path, { now = Date.now, ttl = 72 * hour, capacity = 64 * 1024 * 1024 } = {}) {
-  if (path !== ':memory:') closeSync(openSync(path, 'a', 0o600));
-  const db = new DatabaseSync(path);
-  db.exec(schema);
-  const expire = (where, reason, ...args) => {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (reason === 'cleared') {
-        db.prepare(`UPDATE knowledge_trace SET revoked=1 WHERE id IN (${where})`).run(...args);
-      }
-      db.prepare(`UPDATE event SET body_status=? WHERE body_status='stored' AND trace_id IN (${where})`).run(reason, ...args);
-      db.prepare(`DELETE FROM body WHERE id IN (SELECT id FROM event WHERE trace_id IN (${where}))`).run(...args);
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-  };
-  const purge = () => {
-    expire('SELECT id FROM trace WHERE ended<=?', 'expired', now() - ttl);
-    db.prepare('DELETE FROM trace WHERE ended<=?').run(now() - 30 * day);
-    db.exec('PRAGMA incremental_vacuum(256)');
-  };
-  // Recover unfinished console traces and stale knowledge-service traces.
-  const start = () => {
-    db.prepare("UPDATE trace SET ended=? WHERE ended IS NULL AND (platform<>'knowledge' OR started<?)")
-      .run(now(), now() - day);
-    purge();
-  };
-  const bytes = () => db.prepare('SELECT coalesce(sum(bytes),0) AS n FROM body').get().n;
+function lockTraceBodies(db) {
+  return db.query('SELECT pg_advisory_xact_lock(4411083)');
+}
+
+async function expire(db, where, reason, value) {
+  await lockTraceBodies(db);
+  if (reason === 'cleared') await db.query(`UPDATE trace SET revoked=true WHERE ${where}`, [value]);
+  const selection = `SELECT id FROM trace WHERE ${where}`;
+  await db.query(`UPDATE event SET body_status=$2 WHERE body_status='stored' AND trace_id IN (${selection})`, [value, reason]);
+  await db.query(`DELETE FROM body USING event WHERE body.id=event.id AND trace_id IN (${selection})`, [value]);
+}
+
+function traceEvent(trace, stage, status, detail, payload, now) {
+  const id = trace.id + ':' + ++trace.sequence;
+  const content = trace.capture && payload !== undefined
+    ? JSON.stringify(payload, (name, value) => redact(name, value, trace.secrets)) : undefined;
+  const size = content === undefined ? 0 : Buffer.byteLength(content);
+  if (size) {
+    detail = { ...detail, bytes: size, originalBytes: Buffer.byteLength(JSON.stringify(payload)),
+      fields: payload && typeof payload === 'object' ? Object.keys(payload).filter(field =>
+        /^(?:model|messages|instructions|input|tools|include|choices|output|arguments|data|error)$/u.test(field)) : undefined };
+  }
+  const tool = safeIdentifier(redact('', detail.tool, trace.secrets)) ?? null;
+  const meta = JSON.stringify(detail, (name, value) => redact(name, value, trace.secrets));
+  return { id, content, size, params: [id, trace.id, now, stage, status, tool, meta] };
+}
+
+export function openTraceStore(pool, { now = Date.now, ttl = 72 * hour, capacity = 64 * 1024 * 1024 } = {}) {
+  const purge = () => withTransaction(pool, async db => {
+    await expire(db, 'ended<=$1', 'expired', now() - ttl);
+    await db.query('DELETE FROM trace WHERE ended<=$1', [now() - 30 * day]);
+  });
   return {
-    start, purge, close: () => db.close(),
-    clear(scope) {
-      if (scope) expire('SELECT id FROM trace WHERE scope=?', 'cleared', scope);
+    async start() {
+      await pool.query('UPDATE trace SET ended=$1 WHERE ended IS NULL AND started<$2', [now(), now() - day]);
+      await purge();
     },
-    begin(platform, slot, scope, capture) {
+    purge,
+    clear(scope, client) {
+      if (!scope) return;
+      return client ? expire(client, 'scope=$1', 'cleared', scope)
+        : withTransaction(pool, db => expire(db, 'scope=$1', 'cleared', scope));
+    },
+    async begin(platform, slot, scope, capture) {
       const id = randomUUID();
-      db.prepare('INSERT INTO trace VALUES (?,?,NULL,?,?,?)').run(id, now(), platform, slot, scope);
-      return { id, scope, capture, sequence: 0, secrets: new Set() };
+      await pool.query('INSERT INTO trace(id,started,platform,slot,scope) VALUES ($1,$2,$3,$4,$5)', [id, now(), platform, slot, scope]);
+      return { id, scope, capture, sequence: 0, secrets: new Set(), pending: Promise.resolve() };
     },
-    knowledge(id) { db.prepare('INSERT OR IGNORE INTO knowledge_trace(id) VALUES (?)').run(id); },
-    end(id) { db.prepare('UPDATE trace SET ended=? WHERE id=?').run(now(), id); },
+    knowledge: id => pool.query('INSERT INTO knowledge_trace(id) VALUES ($1) ON CONFLICT DO NOTHING', [id]),
+    end: id => pool.query('UPDATE trace SET ended=$1 WHERE id=$2', [now(), id]),
     write(trace, stage, status, detail, payload) {
-      const id = trace.id + ':' + ++trace.sequence;
-      const content = trace.capture && payload !== undefined
-        ? JSON.stringify(payload, (name, value) => redact(name, value, trace.secrets)) : undefined;
-      const size = content === undefined ? 0 : Buffer.byteLength(content);
-      if (size) {
-        detail = { ...detail, bytes: size, originalBytes: Buffer.byteLength(JSON.stringify(payload)),
-          fields: payload && typeof payload === 'object' ? Object.keys(payload).filter(field =>
-            /^(?:model|messages|instructions|input|tools|include|choices|output|arguments|data|error)$/u.test(field)) : undefined };
-      }
-      const state = content === undefined ? 'not_captured'
-        : size > limit ? 'over_limit' : 'write_failed';
-      db.prepare('INSERT INTO event VALUES (?,?,?,?,?,?,?,?)')
-        .run(id, trace.id, now(), stage, status, safeIdentifier(redact('', detail.tool, trace.secrets)) ?? null,
-          JSON.stringify(detail, (name, value) => redact(name, value, trace.secrets)), state);
-      if (state === 'write_failed') {
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          const revoked = db.prepare('SELECT revoked FROM knowledge_trace WHERE id=?').get(trace.id)?.revoked;
-          let outcome = revoked ? 'cleared' : 'over_limit';
-          if (!revoked && bytes() + size <= capacity) {
-            db.prepare('INSERT INTO body VALUES (?,?,?)').run(id, content, size);
-            outcome = 'stored';
-          }
-          db.prepare('UPDATE event SET body_status=? WHERE id=?').run(outcome, id);
-          db.exec('COMMIT');
-        } catch (error) { db.exec('ROLLBACK'); throw error; }
-      }
-      return id;
+      const { id, content, size, params } = traceEvent(trace, stage, status, detail, payload, now());
+      const insert = (db, state) => db.query(`INSERT INTO event(id,trace_id,at,stage,status,tool,detail,body_status)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [...params, state]);
+      return async () => {
+        if (content === undefined || size > limit) {
+          await insert(pool, content === undefined ? 'not_captured' : 'over_limit');
+          return id;
+        }
+        await insert(pool, 'write_failed');
+        await withTransaction(pool, async db => {
+          await lockTraceBodies(db);
+          const { revoked } = await first(db, 'SELECT revoked FROM trace WHERE id=$1', [trace.id]);
+          const usage = await first(db, 'SELECT coalesce(sum(bytes),0) AS total FROM body');
+          const state = revoked ? 'cleared' : Number(usage.total) + size > capacity ? 'over_limit' : 'stored';
+          if (state === 'stored') await db.query('INSERT INTO body VALUES ($1,$2,$3)', [id, content, size]);
+          await db.query('UPDATE event SET body_status=$1 WHERE id=$2', [state, id]);
+        });
+        return id;
+      };
     },
   };
 }
@@ -135,10 +115,10 @@ function redact(key, value, secrets) {
     .replace(/\bBearer\s+[\w.~/+=-]+/giu, 'Bearer [redacted]');
 }
 
-export function installTracing(factory) {
-  const installed = safely(() => {
+export async function installTracing(factory) {
+  const installed = await safely(async () => {
     const instance = factory();
-    instance.start();
+    await instance.start();
     return instance;
   });
   unavailable = !installed;
@@ -158,20 +138,29 @@ export const safeIdentifier = value => typeof value === 'string' && /^[a-z0-9_.:
 export const attemptId = response => attempts.get(response);
 export function record(stage, status, detail = {}, payload) {
   const active = context.getStore();
-  if (active) return safely(() => active.store.write(active.trace, stage, status, detail, payload));
+  if (!active) return;
+  const { trace } = active;
+  try {
+    const write = active.store.write(trace, stage, status, detail, payload);
+    trace.pending = trace.pending.then(() => safely(write));
+    return trace.pending;
+  } catch (error) {
+    return safely(() => { throw error; });
+  }
 }
 
-export function markKnowledgeTrace() {
+export async function markKnowledgeTrace() {
   const active = context.getStore();
   if (!active) return;
-  if (!safely(() => { active.store.knowledge(active.trace.id); return true; })) active.trace.capture = false;
+  await active.trace.pending;
+  if (!await safely(() => active.store.knowledge(active.trace.id))) active.trace.capture = false;
 }
 
-export function clearTraceScope(scope) {
+export async function clearTraceScope(scope, db) {
   for (const trace of activeTraces) if (trace.scope === scope) trace.capture = false;
   try {
     if (unavailable) throw Error('Agent trace store unavailable');
-    store?.clear(scope);
+    await store?.clear(scope, db);
   } catch (cause) {
     throw new TraceCleanupUnavailable(cause);
   }
@@ -179,7 +168,7 @@ export function clearTraceScope(scope) {
 
 export async function traced(platform, slot, scope, work, { capture = true } = {}) {
   if (!store || traceId()) return work();
-  const trace = safely(() => store.begin(platform, slot, scope, capture));
+  const trace = await safely(() => store.begin(platform, slot, scope, capture));
   if (!trace) return work();
   linkRequestTrace(trace.id);
   activeTraces.add(trace);
@@ -194,7 +183,11 @@ export async function traced(platform, slot, scope, work, { capture = true } = {
       console.warn('Agent 请求处理失败 trace_id=' + trace.id);
       throw error;
     }
-    finally { activeTraces.delete(trace); safely(() => store.end(trace.id)); }
+    finally {
+      activeTraces.delete(trace);
+      await trace.pending;
+      await safely(() => store.end(trace.id));
+    }
   });
 }
 

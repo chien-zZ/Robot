@@ -1,4 +1,5 @@
-import { accountFixture, adminLogin, isolatedPostgres, loginCookie } from './account-fixtures.mjs';
+import { applicationPool } from './application-postgres.mjs';
+import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -9,7 +10,6 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
-import { DatabaseSync } from 'node:sqlite';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { makeFleet } from '../console-fleet.mjs';
@@ -21,7 +21,7 @@ import { wechatConsole } from '../console-wechat.mjs';
 
 const notice = '（该消息为机器人自动回复）\n';
 async function localStore(t) {
-  const db = await isolatedPostgres(t, '0001_console');
+  const db = await applicationPool(t);
   await db.query('UPDATE console_model SET settings = $1', [{ mode: 'fixed', text: '测试回复' }]);
   return new ConsoleStore(db, randomBytes(32), { account: '101', qq: { friends: ['301'], groups: ['401'] } });
 }
@@ -98,7 +98,7 @@ test('管理台微信：失败重试、扫码确认、即时授权与名单、�
   const store = await localStore(t);
   const dir = mkdtempSync(join(tmpdir(), 'wx-console-'));
   const wx = wxPeer();
-  const fleet = makeFleet([], dir, store, undefined, wechatConsole(wx.request, ':memory:'));
+  const fleet = makeFleet([], dir, store, undefined, wechatConsole(wx.request, store.pool));
   t.after(() => fleet.close());
   const server = consoleServer({ fleet, store, assets: dir, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -136,17 +136,9 @@ test('管理台微信：失败重试、扫码确认、即时授权与名单、�
 });
 
 test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写', { timeout: 12000 }, async t => {
-  const traceDir = mkdtempSync(join(tmpdir(), 'robot-console-trace-'));
-  const tracePath = join(traceDir, 'trace.sqlite3');
-  const tracing = openTraceStore(tracePath);
-  const traceReader = new DatabaseSync(tracePath, { readOnly: true });
-  const stopTracing = installTracing(() => tracing);
-  t.after(() => {
-    stopTracing();
-    tracing.close();
-    traceReader.close();
-    rmSync(traceDir, { recursive: true });
-  });
+  const pool = await applicationPool(t);
+  const tracing = openTraceStore(pool);
+  t.after(await installTracing(() => tracing));
   let systemPrompt = '以接待员身份回答。';
   const requests = [];
   const reviews = [];
@@ -174,6 +166,7 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
   await once(model, 'listening');
   t.after(() => model.close());
   const store = {
+    pool,
     allowed: async () => true,
     model: async () => ({ mode: 'model', base: 'http://127.0.0.1:' + model.address().port, model: 'test', systemPrompt }),
     answer: ConsoleStore.prototype.answer,
@@ -182,7 +175,7 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
   const wx = wxPeer();
   wx.online('101');
   const dir = mkdtempSync(join(tmpdir(), 'console-memory-'));
-  const fleet = makeFleet([{ id: 'slot0', port: qq.port, token: 'test' }], dir, store, undefined, wechatConsole(wx.request, ':memory:'));
+  const fleet = makeFleet([{ id: 'slot0', port: qq.port, token: 'test' }], dir, store, undefined, wechatConsole(wx.request, store.pool));
   t.after(() => fleet.close());
   await qq.connections;
   qq.event(1);
@@ -219,12 +212,12 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
   assert.deepEqual(wx.replies[4], ['alice', notice + '我可以帮你联系人工。']);
   assert.equal(reviews.length, 12);
   assert.ok(reviews.slice(-4).every(r => r.rules.includes(systemPrompt)));
-  const correlated = traceReader.prepare(`
+  const correlated = (await pool.query(`
     SELECT t.platform,e.status FROM event e JOIN trace t ON t.id=e.trace_id
     WHERE e.stage='delivery' AND e.status IN ('confirmed','accepted') AND EXISTS (
       SELECT 1 FROM event a WHERE a.trace_id=t.id AND a.stage='audit' AND a.status='ALLOW'
     )
-  `).all();
+  `)).rows;
   assert.deepEqual(new Set(correlated.map(row => row.platform + ':' + row.status)), new Set(['qq:confirmed', 'wechat:accepted']));
 
 });
@@ -339,7 +332,7 @@ test('删除仅解除目标实例的授权，重新接入时仍能读取账号�
   assert.ok((await store.grants('101', 'friends')).has('301'));
 });
 
-test('删除中断持久化，重启可继续清理；已变更的账号不会被误删', async () => {
+test('删除中断持久化，重启可继续清理；已变更的账号不会被误删', async t => {
   const root = mkdtempSync(join(tmpdir(), 'console-delete-'));
   const dir = join(root, '.qq-console');
   const id = 'qq-01';
@@ -351,7 +344,7 @@ test('删除中断持久化，重启可继续清理；已变更的账号不会�
   const settings = join(dir, 'settings.json');
   const readSlots = () => JSON.parse(readFileSync(settings, 'utf8')).slots;
   writeFileSync(settings, JSON.stringify({ slots: [{ id, port: 23101, token: 'test' }], databasePort: 25433, databasePassword: 'test' }));
-  const store = { binding: async () => ({ account: '101', enabled: true }), forgetBinding: async () => {} };
+  const store = { pool: await applicationPool(t), binding: async () => ({ account: '101', enabled: true }), forgetBinding: async () => {} };
   const connection = () => ({ request: async () => ({ online: true, user_id: '101' }), close() {} });
   const fleet = makeFleet(readSlots(), dir, store, connection);
   const first = provisioner(root, dir, fleet, store, async () => { throw Error('Docker unavailable'); });
@@ -374,7 +367,7 @@ test('离线可读本实例二维码，未知实例与缺失二维码分别提�
   const image = Buffer.from('sample PNG');
   writeFileSync(join(dir, 'slot', 'cache', 'qrcode.png'), image);
   const offline = () => ({ request: async () => { throw Error('offline'); }, close() {} });
-  const fleet = makeFleet([{ id: 'slot' }, { id: 'empty' }], dir, { binding: async () => ({}) }, offline);
+  const fleet = makeFleet([{ id: 'slot' }, { id: 'empty' }], dir, { pool: await applicationPool(t), binding: async () => ({}) }, offline);
   t.after(() => fleet.close());
   assert.deepEqual(await fleet.qr('slot'), image);
   const expired = new Date(Date.now() - 180000);
@@ -399,7 +392,9 @@ test('微信从空管理台手动添加，删除中断后可重启续删并再�
   const state = () => JSON.parse(readFileSync(file, 'utf8')).wechat;
   let bound = { account: 'wechat:alice', enabled: true };
   const forgotten = [];
-  const store = { binding: async () => bound, async forgetBinding(slot) { forgotten.push(slot); bound = { account: '', enabled: false }; } };
+  const pool = await applicationPool(t);
+  const store = { pool, binding: async () => bound,
+    async forgetBinding(slot) { forgotten.push(slot); bound = { account: '', enabled: false }; } };
   let active = true;
   let requests = 0;
   const keys = [];
@@ -412,7 +407,7 @@ test('微信从空管理台手动添加，删除中断后可重启续删并再�
       return { id: 'logout-1', accountId: 'robot', kind: 'logout', state: 'succeeded' };
     }
     assert.fail(path);
-  }, join(dir, 'login.sqlite3'));
+  }, pool);
   const first = makeFleet([], dir, store);
   assert.deepEqual(first.ids, []);
   const provision = (fleet) => provisioner(root, dir, fleet, store, () => assert.fail('微信删除不能清理 QQ 容器'),
@@ -455,7 +450,7 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
   }).listen(0, '127.0.0.1');
   await once(model, 'listening');
   const answer = responder({ reply: { mode: 'model' } }, { LLM_BASE_URL: `http://127.0.0.1:${model.address().port}`, LLM_MODEL: 'local' });
-  const store = { model: () => ({ mode: 'model' }), answer: (_config, ...args) => answer(...args) };
+  const store = { pool: await applicationPool(t), model: () => ({ mode: 'model' }), answer: (_config, ...args) => answer(...args) };
   const fleet = makeFleet([], directory, store);
   const server = chatServer({ store, channel: fleet.web, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');

@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -42,19 +43,19 @@ for (const [name, event, expected] of [
   ['QQ其他人和全体', qqMsg(group, mention('all'), mention('991')), false],
   ['QQ自身消息', qqMsg({ ...group, user_id: 99 }, mention(99)), false],
 ]) {
-  test(name, async () => {
+  test(name, async t => {
     let calls = 0;
     const replies = [];
-    const handle = createHandler(config, ':memory:', async () => { calls++; return '收到'; });
+    const handle = createHandler(config, await applicationPool(t), async () => { calls++; return '收到'; });
     await handle(event, async text => replies.push(text));
     assert.deepEqual(replies, expected ? ['收到'] : []);
     assert.equal(calls, Number(expected));
   });
 }
 
-test('模型失败可重试，重复投递和送达不明不会二次发送', async () => {
+test('模型失败可重试，重复投递和送达不明不会二次发送', async t => {
   let calls = 0, sends = 0;
-  const handle = createHandler(config, ':memory:', async () => {
+  const handle = createHandler(config, await applicationPool(t), async () => {
     if (!calls++) throw Error('模型超时');
     return '收到';
   });
@@ -73,7 +74,7 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   const connection = once(server, 'connection');
   const modelConfig = { ...config, reply: { mode: 'model' } };
   const draft = '# 收到\n\n3. **办理** [手册](https://example.org/manual)\n4. 使用 `a*b`\n\n资料来源\n[1] 手册.md';
-  const handle = createHandler(modelConfig, ':memory:', async () => draft);
+  const handle = createHandler(modelConfig, await applicationPool(t), async () => draft);
   const completed = Promise.withResolvers();
   const { close, sendReminder } = connectQQ(async (...args) => { await handle(...args); completed.resolve(); }, {
     QQ_TOKEN: 'test-only', QQ_WS_PORT: String(server.address().port),
@@ -102,9 +103,9 @@ test('OneBot 本机连接鉴权、收群消息、回原群并读取送达确认'
   await reminder;
 });
 
-test('固定回复中的字面 Markdown 符号原样发送', async () => {
+test('固定回复中的字面 Markdown 符号原样发送', async t => {
   const fixed = { ...config, reply: { mode: 'fixed', text: '**按原样发送**' } };
-  const handle = createHandler(fixed, ':memory:', async () => fixed.reply.text);
+  const handle = createHandler(fixed, await applicationPool(t), async () => fixed.reply.text);
   const sent = [];
   await handle(wxEvent({}), value => sent.push(value));
   assert.deepEqual(sent, [fixed.reply.text]);

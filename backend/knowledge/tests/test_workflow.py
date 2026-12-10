@@ -2,6 +2,7 @@ import hashlib
 import json
 
 from fastapi.testclient import TestClient
+from psycopg.conninfo import make_conninfo
 from langchain_core.tracers.langchain import LangChainTracer
 
 from myproject_kb.api import Caller, create_app, ingest, replace_document
@@ -59,7 +60,7 @@ def test_workflow_acl_change_hides_evidence(database):
     assert result["status"] == "completed"
     with write_transaction(database) as db:
         db.execute(
-            "UPDATE documents SET visibility = 'private', acl_scope = 'owner' WHERE id = ?",
+            "UPDATE documents SET visibility = 'private', acl_scope = 'owner' WHERE id = %s",
             (document["id"],),
         )
     assert visible_evidence(database, ACL, result["references"]) is None
@@ -136,7 +137,7 @@ def test_workflow_branches_are_distinct(database):
 
     steps.clear()
     broken = run_workflow(
-        REQUEST, database.with_suffix(".missing"), ACL, lambda *step: steps.append(step)
+        REQUEST, make_conninfo(database, dbname="unprovisioned_workflow_test"), ACL, lambda *step: steps.append(step)
     )
     assert broken["status"] == "tool_error"
     assert broken["plan"] is None
@@ -148,9 +149,8 @@ def test_workflow_branches_are_distinct(database):
     ]
 
 
-def test_run_api_requires_config_and_keeps_m3_available(monkeypatch, database):
+def test_run_api_uses_managed_database_and_preserves_ownership(database):
     token = "synthetic-service-token-only"
-    monkeypatch.delenv("MYPROJECT_KB_RUN_DATABASE_URL", raising=False)
     headers = {
         "Authorization": f"Bearer {token}",
         "X-KB-Workspace": ACL[0],
@@ -158,8 +158,16 @@ def test_run_api_requires_config_and_keeps_m3_available(monkeypatch, database):
         "X-KB-Role": "reader",
     }
     with TestClient(create_app(database, token)) as app:
-        assert app.get("/v1/runs", headers=headers).status_code == 503
         assert app.get("/v1/runs").status_code == 401
-        result = app.post("/v1/ask", headers=headers, json={"question": REQUEST})
-        assert result.status_code == 200
-        assert result.json()["refused"]
+        assert app.get("/v1/runs", headers=headers).json() == {"runs": []}
+        result = app.post("/v1/runs", headers=headers, json={"request": REQUEST})
+        assert result.status_code == 201, result.text
+        run = result.json()
+        assert run["status"] == "insufficient_evidence"
+    with TestClient(create_app(database, token)) as restarted:
+        resource = f"/v1/runs/{run['id']}"
+        assert restarted.get(resource, headers=headers).json() == run
+        for identity in ({"X-KB-Workspace": "other"}, {"X-KB-Principal": "other"}):
+            foreign = {**headers, **identity}
+            assert restarted.get(resource, headers=foreign).status_code == 404
+            assert restarted.get("/v1/runs", headers=foreign).json() == {"runs": []}

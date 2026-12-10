@@ -135,7 +135,7 @@ export const FEATURES = [
     title: '全链路请求追踪与耗时诊断',
     problem: '模型请求、工具调用、回复审核与渠道投递任一环节超时或拦截时，仅靠结果很难定位卡点，全量落盘又会暴露密钥与私密正文。',
     approach:
-      '按 trace_id 在独立 SQLite 记录各阶段状态与毫秒耗时并自动脱敏密钥、Token 与 URL 参数；HTTP 回传 X-Request-ID 并关联知识库跨服务追踪；' +
+      '按 trace_id 在共享 PostgreSQL 数据库中记录各阶段状态与毫秒耗时并自动脱敏密钥、Token 与 URL 参数；HTTP 回传 X-Request-ID 并关联知识库跨服务追踪；' +
       '管理台只读筛选时间线、按需展开脱敏正文，并在清理会话、遗忘偏好或变更知识文档时联动清除正文。',
     evidenceType: '线上追踪',
     evidenceText: '2026-12-02 线上追踪记录捕获审核阶段耗时 78414 ms 触发兜底；自动化测试覆盖脱敏、跨服务关联与清理联动。',

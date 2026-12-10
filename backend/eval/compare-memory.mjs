@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { openApplicationPool } from '../tests/application-postgres.mjs';
 import { conversationId, conversationMemory, userText } from '../conversation.mjs';
 import { responder } from '../reply.mjs';
 import { dialogue, probes, windows } from './memory-zh.mjs';
 
-const db = new DatabaseSync(':memory:');
+const { pool: db, close } = await openApplicationPool();
 const memory = conversationMemory(db);
 const replay = windows.map(window => {
   const key = JSON.stringify(conversationId(window));
@@ -14,7 +14,7 @@ const replay = windows.map(window => {
   return { ...window, key, turns, asUser };
 });
 for (let i = 0; i < replay[0].turns.length; i++) {
-  for (const run of replay) memory.remember(run.key, ...run.turns[i]);
+  for (const run of replay) await memory.remember(run.key, ...run.turns[i]);
 }
 
 const live = process.argv.includes('--model');
@@ -46,7 +46,7 @@ for (const name of ['八轮', '摘要检索']) {
     const forbidden = replay.filter(other => other !== run).flatMap(other => other.values);
     for (const probe of probes) {
       const question = run.asUser(probe.question);
-      const history = name === '八轮' ? baseline : memory.history(run.key, question);
+      const history = name === '八轮' ? baseline : await memory.history(run.key, question);
       const text = history.map(m => m.content).join('\n');
       tally.chars += text.length;
       tally.foreign += Number(forbidden.some(value => text.includes(value)));
@@ -73,7 +73,7 @@ for (const name of ['八轮', '摘要检索']) {
     }
   }
 }
-db.close();
+await close();
 // A small number of parallel requests, keeping both variants on the same model and scoring rule.
 await Promise.all(Array.from({ length: 3 }, async () => {
   while (jobs.length) await jobs.shift()();

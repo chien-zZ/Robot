@@ -1,10 +1,7 @@
 """使用合成资料和替身模型验证生成问答及引用边界。"""
 
 import json
-import sqlite3
-import subprocess
-from contextlib import closing
-from pathlib import Path
+import psycopg
 from time import monotonic, sleep
 
 
@@ -18,6 +15,7 @@ from test_service import claims, upload
 from myproject_kb import chat
 from myproject_kb.agent_trace import _body_status
 from myproject_kb.api import create_app
+from myproject_kb.db import connect
 
 QUESTION = "报销时限？"
 TEXT = "报销时限为五天。"
@@ -265,21 +263,13 @@ def test_folder_chat_rechecks_even_uncited_documents_after_move(model_client, mo
 def test_agent_trace_records_actual_exchange_and_invalidates_removed_evidence(
     database, model_client, monkeypatch
 ):
-    trace = database.with_name("agent-trace.sqlite3")
-    module = (Path(__file__).resolve().parents[2] / "agent-trace.mjs").as_uri()
-    subprocess.run(
-        ["node", "--input-type=module", "-e",
-         f"import {{openTraceStore}} from '{module}'; openTraceStore(process.argv[1]).close();", str(trace)],
-        check=True,
-    )
-
     document = upload(model_client, "guide.txt", TEXT.encode()).json()["id"]
     mock_model(monkeypatch, lambda _: accepted())
     assert ask_model(model_client).status_code == 200
-    with closing(sqlite3.connect(trace)) as db:
+    with psycopg.connect(database, autocommit=True) as db:
         rows = db.execute("""
             SELECT stage,detail,content FROM event JOIN body USING(id)
-            ORDER BY event.rowid
+            ORDER BY event.seq
         """).fetchall()
         assert [row[0] for row in rows] == ["model.request", "model.response"]
         assert json.loads(rows[0][1])["attempt"] == json.loads(rows[1][1])["attempt"]
@@ -294,49 +284,39 @@ def test_agent_trace_records_actual_exchange_and_invalidates_removed_evidence(
 
 
 def test_trace_cleanup_survives_service_restart_and_preserves_newer_traces(database):
-    trace = database.with_name("agent-trace.sqlite3")
-    module = (Path(__file__).resolve().parents[2] / "agent-trace.mjs").as_uri()
-    subprocess.run(
-        ["node", "--input-type=module", "-e",
-         f"import {{openTraceStore}} from '{module}'; openTraceStore(process.argv[1]).close();", str(trace)],
-        check=True,
-    )
-    with closing(sqlite3.connect(trace)) as db, closing(sqlite3.connect(database)) as kb:
+    with psycopg.connect(database, autocommit=True) as db:
         insert_trace_body(db, "old", 1)
         with TestClient(create_app(database, TOKEN)) as client:
             document = upload(client, "guide.txt", TEXT.encode()).json()["id"]
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                deleted = client.delete(f"/v1/documents/{document}", headers=claims())
-                assert deleted.status_code == 204
-                assert deleted.headers["X-KB-Trace-Cleanup"] == "pending"
-                assert kb.execute("SELECT id FROM documents WHERE id=?", (document,)).fetchone() is None
-                cutoff, = kb.execute("SELECT cutoff FROM trace_cleanup").fetchone()
-                assert db.execute("SELECT id FROM body").fetchall() == [("old",)]
-            finally:
-                db.rollback()
+            db.execute("ALTER TABLE trace ADD CONSTRAINT synthetic_failure CHECK (revoked=false) NOT VALID")
+            deleted = client.delete(f"/v1/documents/{document}", headers=claims())
+            assert deleted.status_code == 204
+            assert deleted.headers["X-KB-Trace-Cleanup"] == "pending"
+            assert db.execute("SELECT id FROM documents WHERE id=%s", (document,)).fetchone() is None
+            cutoff, = db.execute("SELECT cutoff FROM trace_cleanup").fetchone()
+            assert db.execute("SELECT id FROM body").fetchall() == [("old",)]
         insert_trace_body(db, "new", cutoff + 1)
+        db.execute("ALTER TABLE trace DROP CONSTRAINT synthetic_failure")
         with TestClient(create_app(database, TOKEN)):
             deadline = monotonic() + 3
-            while kb.execute("SELECT 1 FROM trace_cleanup").fetchone() and monotonic() < deadline:
+            while db.execute("SELECT 1 FROM trace_cleanup").fetchone() and monotonic() < deadline:
                 sleep(0.02)
-            assert kb.execute("SELECT 1 FROM trace_cleanup").fetchone() is None
+            assert db.execute("SELECT 1 FROM trace_cleanup").fetchone() is None
             assert db.execute("SELECT id FROM body").fetchall() == [("new",)]
-            assert db.execute("SELECT id, revoked FROM knowledge_trace ORDER BY id").fetchall() == [
-                ("new", 0), ("old", 1)
-            ]
-            with db:
-                db.execute("INSERT INTO event VALUES ('late','old',?,'model.response','received',NULL,'{}','write_failed')",
-                           (cutoff + 2,))
-            _body_status(db, "old", "late", "late evidence", 13, 100_000)
+            assert db.execute("SELECT id,revoked FROM trace ORDER BY id").fetchall() == [("new", False), ("old", True)]
+            with connect(database) as trace:
+                trace.execute("""INSERT INTO event(id,trace_id,at,stage,status,detail,body_status)
+                    VALUES ('late','old',%s,'model.response','received','{}','write_failed')""", (cutoff + 2,))
+                _body_status(trace, "old", "late", "late evidence", 13, 100_000)
             assert db.execute("SELECT id FROM body").fetchall() == [("new",)]
             assert db.execute("SELECT body_status FROM event WHERE id='late'").fetchone() == ("cleared",)
 
 
 def insert_trace_body(db, trace_id, started):
-    with db:
-        db.execute("INSERT INTO trace VALUES (?,?,?,'knowledge','knowledge',NULL)", (trace_id, started, started))
-        db.execute("INSERT INTO knowledge_trace(id) VALUES (?)", (trace_id,))
-        db.execute("INSERT INTO event VALUES (?,?,?,'model.request','submitted',NULL,'{}','stored')",
-                   (trace_id, trace_id, started))
-        db.execute("INSERT INTO body VALUES (?,?,?)", (trace_id, "synthetic", 9))
+    with db.transaction():
+        db.execute("INSERT INTO trace(id,started,ended,platform,slot) VALUES (%s,%s,%s,'knowledge','knowledge')",
+                   (trace_id, started, started))
+        db.execute("INSERT INTO knowledge_trace(id) VALUES (%s)", (trace_id,))
+        db.execute("""INSERT INTO event(id,trace_id,at,stage,status,detail,body_status)
+            VALUES (%s,%s,%s,'model.request','submitted','{}','stored')""", (trace_id, trace_id, started))
+        db.execute("INSERT INTO body VALUES (%s,%s,%s)", (trace_id, "synthetic", 9))

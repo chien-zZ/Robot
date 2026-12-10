@@ -1,17 +1,12 @@
-import sqlite3
+import struct
+
+import psycopg
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
-from conftest import TOKEN
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
 
-from myproject_kb.api import create_app
-from myproject_kb.db import REVISION, migrate
+from myproject_kb.db import connect
+from myproject_kb.search import dense_candidates, document_scope
 from myproject_kb.parsing import (
     MARKDOWN_MAX_BYTES,
     MARKDOWN_MAX_CHUNKS,
@@ -181,21 +176,13 @@ def test_readiness_rechecks_revision_and_index(client, database):
     assert client.get("/readyz").json() == {"status": "ok"}
     response = upload(client, "manual.md", b"Equipment approval is required.")
     assert response.status_code == 200
-    with sqlite3.connect(database) as db:
+    with psycopg.connect(database) as db:
         for sql, recovery in (
             (
-                "UPDATE alembic_version SET version_num = 'kb_0001'",
-                f"UPDATE alembic_version SET version_num = '{REVISION}'",
+                "UPDATE alembic_version SET version_num = '0008_shared_trace'",
+                "UPDATE alembic_version SET version_num = '0010_workflow_storage'",
             ),
-            (
-                "DELETE FROM chunk_vectors",
-                """INSERT INTO chunk_vectors SELECT id, '["approval","equipment","required"]'
-                   FROM chunks""",
-            ),
-            (
-                "DROP TABLE chunk_index",
-                "CREATE VIRTUAL TABLE chunk_index USING fts5(terms)",
-            ),
+            ("DROP INDEX chunk_terms", "CREATE INDEX chunk_terms ON chunks USING gin(terms)"),
         ):
             db.execute(sql)
             db.commit()
@@ -204,86 +191,29 @@ def test_readiness_rechecks_revision_and_index(client, database):
             assert ready.json() == {"detail": "Knowledge base unavailable"}
             assert client.get("/healthz").json() == {"status": "ok"}
             db.execute(recovery)
-            if sql.startswith("DROP"):
-                db.execute(
-                    "INSERT INTO chunk_index (rowid, terms) "
-                    "SELECT id, 'equipment approval required' FROM chunks"
-                )
             db.commit()
             assert client.get("/readyz").json() == {"status": "ok"}
 
 
-@pytest.mark.parametrize("revision", ["kb_0001", "kb_0002", "kb_0003"])
-def test_legacy_migration_backfills_and_preserves_original(tmp_path, revision):
-    path = tmp_path / "legacy.sqlite"
-    config = Config()
-    config.set_main_option(
-        "script_location",
-        str(Path(__file__).resolve().parents[1] / "src/myproject_kb/migrations"),
-    )
-    engine = create_engine(URL.create("sqlite", database=str(path)))
-    try:
-        with engine.begin() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
-            config.attributes["connection"] = connection
-            command.upgrade(config, "kb_0001")
-    finally:
-        engine.dispose()
-
-    original = b"Overtime approval requires review."
-    with sqlite3.connect(path) as db:
-        db.execute(
-            "INSERT INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            ("old", "office", "alice", "private", "alice", "legacy.md", "digest", original),
-        )
-        db.execute("INSERT INTO chunks VALUES (7, 'old', 1, NULL, 1, 1, ?)", (original.decode(),))
-        db.execute(
-            "INSERT INTO chunk_index (rowid, terms) VALUES (7, 'overtime approval requires review')"
-        )
-    if revision != "kb_0001":
-        engine = create_engine(URL.create("sqlite", database=str(path)))
-        try:
-            with engine.begin() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-                config.attributes["connection"] = connection
-                command.upgrade(config, revision)
-        finally:
-            engine.dispose()
-    folder_id = "archived" if revision == "kb_0003" else None
-    if folder_id is not None:
-        with sqlite3.connect(path) as db:
-            db.execute("INSERT INTO folders VALUES (?, 'office', NULL, 'Archive')", (folder_id,))
-            db.execute(
-                "UPDATE documents SET folder_id = ?, display_name = 'Archive copy'", (folder_id,)
-            )
-    migrate(path)
-    migrate(path)
-    with sqlite3.connect(path) as db:
-        assert db.execute("SELECT count(*) FROM chunk_embeddings").fetchone()[0] == 0
-    with TestClient(create_app(path, TOKEN)) as client:
-        assert client.get("/readyz").status_code == 200
-        ref = ask(client, "Overtime authorization?")["citations"][0]
-        assert ref["document_id"] == "old"
-        assert client.get(ref["source_url"], headers=claims()).content == original
-        assert ask(client, "Overtime authorization?", claims(principal="bob"))["refused"]
-        location = f"/v1/library?folder_id={folder_id}" if folder_id is not None else "/v1/library"
-        root = client.get(location, headers=claims()).json()
-        assert root["documents"][0]["id"] == "old"
-        assert root["documents"][0]["name"] == ("Archive copy" if folder_id else "legacy.md")
-        assert root["documents"][0]["visibility"] == "private"
-        assert root["documents"][0]["folder_id"] == folder_id
-        assert not client.get(location, headers=claims(principal="bob")).json()["documents"]
-
-
-def test_migration_refuses_foreign_database(tmp_path):
-    path = tmp_path / "foreign.sqlite"
-    with sqlite3.connect(path) as db:
-        db.execute("CREATE TABLE unrelated (value TEXT)")
-        db.execute("INSERT INTO unrelated VALUES ('keep')")
-    original = path.read_bytes()
-    with pytest.raises(RuntimeError, match="dedicated"):
-        migrate(path)
-    assert path.read_bytes() == original
+def test_dense_search_filters_acl_signature_and_dimensions_in_sql(client, database):
+    cases = [
+        ("second", "workspace", "alice", "office", "match", 2, "[0.8,0.6]"),
+        ("best", "workspace", "alice", "office", "match", 2, "[1,0]"),
+        ("secret", "private", "bob", "office", "match", 2, "[1,0]"),
+        ("external", "workspace", "alice", "other", "match", 2, "[1,0]"),
+        ("other-model", "workspace", "alice", "office", "other", 2, "[1,0]"),
+        ("other-dimensions", "workspace", "alice", "office", "match", 3, "[1,0,0]"),
+    ]
+    with connect(database) as db:
+        for name, visibility, owner, workspace, signature, size, vector in cases:
+            result = upload(client, name + ".txt", f"Evidence {name}".encode(),
+                            claims(workspace=workspace, principal=owner), visibility)
+            assert result.status_code == 200, result.text
+            db.execute("""INSERT INTO chunk_embeddings SELECT id,%s,%s,%s::vector
+                FROM chunks WHERE document_id=%s""", (signature, size, vector, result.json()["id"]))
+        visible, params = document_scope(("office", "alice"), None, None)
+        rows = dense_candidates(db, visible, params, "match", struct.pack("<2f", 1, 0))
+        assert [row["filename"] for row in rows] == ["best.txt", "second.txt"]
 
 
 def test_delete_owner_only_and_recovers_from_database_failure(client, database):
@@ -295,10 +225,11 @@ def test_delete_owner_only_and_recovers_from_database_failure(client, database):
     assert client.delete(url, headers=claims(principal="bob")).status_code == 404
     assert client.delete(url, headers=claims(workspace="elsewhere")).status_code == 404
 
-    with sqlite3.connect(database) as db:
+    with psycopg.connect(database) as db:
         db.execute("""
-            CREATE TRIGGER block_delete BEFORE DELETE ON documents
-            BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END
+            CREATE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'synthetic storage failure'; END $$;
+            CREATE TRIGGER block_delete BEFORE DELETE ON documents FOR EACH ROW EXECUTE FUNCTION fail_delete()
         """)
     failure = client.delete(url, headers=claims())
     assert failure.status_code == 503
@@ -309,16 +240,16 @@ def test_delete_owner_only_and_recovers_from_database_failure(client, database):
     assert upload(client, "overtime.md", original).json()["duplicate"]
     assert client.get("/readyz").status_code == 200
 
-    with sqlite3.connect(database) as db:
-        db.execute("DROP TRIGGER block_delete")
+    with psycopg.connect(database) as db:
+        db.execute("DROP TRIGGER block_delete ON documents")
     assert client.delete(url, headers=claims()).status_code == 204
     assert client.delete(url, headers=claims()).status_code == 404
     assert client.get(url + "/source", headers=claims()).status_code == 404
     assert client.get(url + "/chunks", headers=claims()).status_code == 404
     assert ask(client, "Overtime approval?")["refused"]
     assert ask(client, "Overtime authorization?")["refused"]
-    with sqlite3.connect(database) as db:
-        for table in ("documents", "chunks", "chunk_index", "chunk_vectors"):
+    with psycopg.connect(database) as db:
+        for table in ("documents", "chunks", "chunk_vectors", "chunk_embeddings"):
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
     reuploaded = upload(client, "overtime.md", original).json()
     assert not reuploaded["duplicate"] and reuploaded["id"] != uploaded["id"]
@@ -326,15 +257,14 @@ def test_delete_owner_only_and_recovers_from_database_failure(client, database):
 
 def test_upload_rolls_back_after_vector_write_failure_and_retries(client, database):
     original = b"Overtime approval requires review."
-    with sqlite3.connect(database) as db:
+    with psycopg.connect(database) as db:
         db.execute("""
-            CREATE TRIGGER block_vector BEFORE INSERT ON chunk_vectors
-            BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END
+            ALTER TABLE chunk_vectors ADD CONSTRAINT block_vector CHECK (false) NOT VALID
         """)
     assert upload(client, "overtime.md", original).status_code == 503
-    with sqlite3.connect(database) as db:
-        for table in ("documents", "chunks", "chunk_index", "chunk_vectors"):
+    with psycopg.connect(database) as db:
+        for table in ("documents", "chunks", "chunk_vectors", "chunk_embeddings"):
             assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
-        db.execute("DROP TRIGGER block_vector")
+        db.execute("ALTER TABLE chunk_vectors DROP CONSTRAINT block_vector")
     assert upload(client, "overtime.md", original).json()["duplicate"] is False
     assert not ask(client, "Overtime authorization?")["refused"]

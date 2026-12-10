@@ -2,7 +2,6 @@
 
 import re
 from collections.abc import Iterator
-from pathlib import Path
 
 from .db import check_revision, connect
 from .folders import attach_folder_paths
@@ -222,22 +221,21 @@ def extract(chunks: list[dict]) -> list[dict]:
 
 
 def read_source(
-    database: Path, acl: tuple[str, str], document_id: str, ordinals: list[int] | None = None
+    database: str, acl: tuple[str, str], document_id: str, ordinals: list[int] | None = None
 ) -> tuple[str, list[dict]] | None:
-    """在同一个 SQLite 读快照中核对文档和段落权限，提供当前展示名与引用。"""
+    """在同一个 PostgreSQL 读快照中核对文档和段落权限，提供当前展示名与引用。"""
     scope, params = document_scope(acl, document_id, None)
     with connect(database, readonly=True) as db:
-        db.execute("BEGIN")
         check_revision(db)
         doc = db.execute(
-            f"SELECT coalesce(d.display_name, d.filename) FROM documents d WHERE {scope}",
+            f"SELECT coalesce(d.display_name, d.filename) AS title FROM documents d WHERE {scope}",
             params,
         ).fetchone()
         if doc is None:
             return None
         subset = ""
         if ordinals is not None:
-            subset = " AND c.ordinal IN (" + ",".join("?" for _ in ordinals) + ")"
+            subset = " AND c.ordinal IN (" + ",".join("%s" for _ in ordinals) + ")"
         rows = db.execute(
             f"""SELECT {CITATION_FIELDS} FROM documents d JOIN chunks c ON d.id = c.document_id
                 WHERE {scope}{subset} ORDER BY c.ordinal""",
@@ -250,7 +248,7 @@ def read_source(
             if ordinals is None
             else attach_folder_paths(db, acl[0], rows)
         )
-        return doc[0], citations
+        return doc["title"], citations
 
 
 def prepare_checklist(document_id: str, rows: list[dict]) -> dict:
@@ -273,7 +271,7 @@ def prepare_checklist(document_id: str, rows: list[dict]) -> dict:
 
 
 def read_checklist(
-    database: Path, acl: tuple[str, str], stored: dict
+    database: str, acl: tuple[str, str], stored: dict
 ) -> tuple[dict, list[dict], dict]:
     """返回当前可见的清单。任一来源失效时隐藏所有原文和文档名称。"""
     document_id = stored["document_id"]

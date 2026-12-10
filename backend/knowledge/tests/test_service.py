@@ -1,16 +1,15 @@
 import io
-import sqlite3
+import psycopg
 import zipfile
 from uuid import uuid4
-
 import pytest
 from conftest import TOKEN
 from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
+from disposable_postgres import migrate
 from myproject_kb.api import create_app
-from myproject_kb.db import REVISION, migrate
 
 
 def claims(workspace="office", principal="alice", role="writer"):
@@ -302,17 +301,19 @@ def test_replace_rolls_back_then_reindexes_and_invalidates_old_references(client
     conflict_id = upload(client, "conflict.txt", new_text).json()["id"]
     assert replace().status_code == 409
     assert client.delete(f"/v1/documents/{conflict_id}", headers=claims()).status_code == 204
-    with sqlite3.connect(database) as db:
+    with psycopg.connect(database) as db:
         db.execute("""
+            CREATE FUNCTION fail_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'synthetic delete failure'; END $$;
             CREATE TRIGGER block_replacement_cleanup BEFORE DELETE ON documents
-            BEGIN SELECT RAISE(ABORT, 'synthetic delete failure'); END
+            FOR EACH ROW EXECUTE FUNCTION fail_delete()
         """)
     assert replace().status_code == 503
     assert ask(client, "扫码入库")["refused"]
     assert ask(client, "报销单")["citations"] == [old_ref]
     assert client.get("/readyz").status_code == 200
-    with sqlite3.connect(database) as db:
-        db.execute("DROP TRIGGER block_replacement_cleanup")
+    with psycopg.connect(database) as db:
+        db.execute("DROP TRIGGER block_replacement_cleanup ON documents")
 
     result = replace()
     assert result.status_code == 200
@@ -384,23 +385,24 @@ def pdf(*pages):
     return output.getvalue()
 
 
-def test_migration_is_repeatable_and_keeps_documents(client, database):
+def test_migration_is_repeatable_and_keeps_documents(client, database, database_options):
     document = upload(client, "manual.md", b"Travel approvals require manager signoff.")
     assert document.status_code == 200
-    migrate(database)
-    with sqlite3.connect(database) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(REVISION,)]
+    migrate(database_options)
+    migrate(database_options)
+    with psycopg.connect(database) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0010_workflow_storage",)]
         assert db.execute("SELECT COUNT(*) FROM documents").fetchone() == (1,)
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
-def test_server_requires_explicit_migration_and_token(tmp_path):
-    path = tmp_path / "missing.sqlite"
+def test_server_requires_explicit_migration_and_token(database):
     with pytest.raises(ValueError):
-        create_app(path, "")
-    with pytest.raises(sqlite3.OperationalError):
-        create_app(path, TOKEN)
-    assert not path.exists()
+        create_app(database, "")
+    with psycopg.connect(database) as db:
+        db.execute("UPDATE alembic_version SET version_num='0008_shared_trace'")
+    with pytest.raises(RuntimeError, match="managed database migrations"):
+        create_app(database, TOKEN)
 
 
 def test_service_auth_and_role_checks_precede_body(client):

@@ -1,9 +1,10 @@
-"""Write knowledge-service diagnostics to the local Robot trace database."""
+"""Write knowledge-service diagnostics to the managed Robot database."""
 
 import json
 import re
-import sqlite3
-from contextlib import closing
+import os
+
+import psycopg
 from contextvars import ContextVar
 from time import time_ns
 from uuid import uuid4
@@ -18,13 +19,6 @@ _URL = re.compile(r"""https?://[^\s"'<>\\]+""", re.I)
 
 def current_trace_id():
     return _request_id.get()
-
-
-def _connect(path):
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=0.1)
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("PRAGMA secure_delete=ON")
-    return db
 
 
 def _now():
@@ -55,17 +49,16 @@ def _safe_payload(value, secret):
 
 
 def _body_status(db, trace_id, event_id, content, size, capacity):
-    db.execute("BEGIN IMMEDIATE")
-    if db.execute("SELECT revoked FROM knowledge_trace WHERE id=?", (trace_id,)).fetchone() == (1,):
+    db.execute("SELECT pg_advisory_xact_lock(4411083)")
+    if db.execute("SELECT revoked FROM trace WHERE id=%s", (trace_id,)).fetchone()["revoked"]:
         status = "cleared"
     else:
-        used = db.execute("SELECT coalesce(sum(bytes),0) FROM body").fetchone()[0]
+        used = db.execute("SELECT coalesce(sum(bytes),0) AS used FROM body").fetchone()["used"]
         status = "over_limit"
         if used + size <= capacity:
-            db.execute("INSERT INTO body VALUES (?,?,?)", (event_id, content, size))
+            db.execute("INSERT INTO body VALUES (%s,%s,%s)", (event_id, content, size))
             status = "stored"
-    db.execute("UPDATE event SET body_status=? WHERE id=?", (status, event_id))
-    db.commit()
+    db.execute("UPDATE event SET body_status=%s WHERE id=%s", (status, event_id))
 
 
 def record(stage, status, *, payload=None, secret="", **detail):
@@ -82,22 +75,22 @@ def record(stage, status, *, payload=None, secret="", **detail):
             detail["originalBytes"] = len(json.dumps(payload, ensure_ascii=False).encode())
             detail["fields"] = [field for field in ("model", "messages", "choices") if field in payload]
         event_id = str(uuid4())
-        with closing(_connect(path)) as db:
-            db.execute("INSERT INTO event VALUES (?,?,?,?,?,NULL,?,?)",
+        with connect(path) as db:
+            db.execute("INSERT INTO event(id,trace_id,at,stage,status,detail,body_status) VALUES (%s,%s,%s,%s,%s,%s,%s)",
                        (event_id, trace_id, _now(), stage, status, json.dumps(detail), state))
             db.commit()
-            if state == "write_failed":
+        if state == "write_failed":
+            with connect(path) as db:
                 _body_status(db, trace_id, event_id, content, size, capacity)
-    except (sqlite3.Error, OSError, ValueError, TypeError, RecursionError):
+    except (psycopg.Error, OSError, ValueError, TypeError, RecursionError):
         return
 
 
-def _capacity(path):
+def _capacity():
     default = 64 * 1024 * 1024
     try:
-        settings = json.loads(path.with_name("settings.json").read_text(encoding="utf-8"))
-        return int(settings.get("agentTrace", {}).get("capacity", default))
-    except (OSError, ValueError, TypeError, AttributeError):
+        return int(os.getenv("MYPROJECT_KB_TRACE_CAPACITY", default))
+    except ValueError:
         return default
 
 
@@ -113,14 +106,15 @@ async def trace_request(path, parent, route, work):
 
 async def _trace_request(path, route, work, linked, trace_id):
     try:
-        with closing(_connect(path)) as db:
+        with connect(path) as db:
             if not linked:
-                db.execute("INSERT INTO trace VALUES (?,?,NULL,'knowledge','knowledge',NULL)", (trace_id, _now()))
-                db.execute("INSERT INTO knowledge_trace(id) VALUES (?)", (trace_id,))
-                db.commit()
-    except (sqlite3.Error, OSError, ValueError):
+                db.execute("INSERT INTO trace(id,started,platform,slot) VALUES (%s,%s,'knowledge','knowledge')", (trace_id, _now()))
+                db.execute("INSERT INTO knowledge_trace(id) VALUES (%s)", (trace_id,))
+            elif not db.execute("SELECT 1 FROM knowledge_trace WHERE id=%s", (trace_id,)).fetchone():
+                return await work()
+    except (psycopg.Error, OSError, ValueError):
         return await work()
-    token = _active.set((path, trace_id, _capacity(path)))
+    token = _active.set((path, trace_id, _capacity()))
     start = _now()
     try:
         response = await work()
@@ -133,48 +127,31 @@ async def _trace_request(path, route, work, linked, trace_id):
         _active.reset(token)
         if not linked:
             try:
-                with closing(_connect(path)) as db:
-                    db.execute("UPDATE trace SET ended=? WHERE id=?", (_now(), trace_id))
-                    db.commit()
-            except (sqlite3.Error, OSError, ValueError):
+                with connect(path) as db:
+                    db.execute("UPDATE trace SET ended=%s WHERE id=%s", (_now(), trace_id))
+            except (psycopg.Error, OSError, ValueError):
                 pass
 
 
 def enqueue_trace_cleanup(db):
-    db.execute("INSERT INTO trace_cleanup DEFAULT VALUES")
+    db.execute("INSERT INTO trace_cleanup(cutoff) VALUES (%s)", (_now(),))
 
 
 def drain_trace_cleanup(database):
-    """Retry committed document invalidations without changing their trace cutoff."""
+    """Revoke captured bodies in the same database as the document invalidation."""
     try:
-        with connect(database, readonly=True) as db:
+        with write_transaction(database) as db:
             if not db.execute("SELECT 1 FROM trace_cleanup LIMIT 1").fetchone():
                 return True
-        # Read the clock after taking the knowledge write lock. Every included
-        # document change has committed by then, including during startup recovery.
-        with write_transaction(database) as db:
-            db.execute("UPDATE trace_cleanup SET cutoff=? WHERE cutoff IS NULL", (_now(),))
-            last_id, cutoff = db.execute("SELECT max(id), max(cutoff) FROM trace_cleanup").fetchone()
-        if last_id is not None:
-            _clear_knowledge_traces(database.with_name("agent-trace.sqlite3"), cutoff)
-            with write_transaction(database) as db:
-                db.execute("DELETE FROM trace_cleanup WHERE id<=?", (last_id,))
+            db.execute("SELECT pg_advisory_xact_lock(4411083)")
+            cutoff = db.execute("SELECT max(cutoff) AS cutoff FROM trace_cleanup").fetchone()["cutoff"]
+            db.execute("""
+                UPDATE trace SET revoked=true WHERE started<=%s AND id IN (SELECT id FROM knowledge_trace)
+            """, (cutoff,))
+            selection = "SELECT id FROM event WHERE trace_id IN (SELECT id FROM trace WHERE revoked)"
+            db.execute(f"DELETE FROM body WHERE id IN ({selection})")
+            db.execute(f"UPDATE event SET body_status='cleared' WHERE body_status='stored' AND id IN ({selection})")
+            db.execute("DELETE FROM trace_cleanup")
         return True
-    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+    except (psycopg.Error, OSError, RuntimeError, ValueError):
         return False
-
-
-def _clear_knowledge_traces(path, cutoff):
-    try:
-        path.stat()
-    except FileNotFoundError:
-        return
-    with closing(_connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("""
-            UPDATE knowledge_trace SET revoked=1
-            WHERE id IN (SELECT id FROM trace WHERE started<=?)
-        """, (cutoff,))
-        selection = "SELECT id FROM event WHERE trace_id IN (SELECT id FROM knowledge_trace WHERE revoked=1)"
-        db.execute(f"DELETE FROM body WHERE id IN ({selection})")
-        db.execute(f"UPDATE event SET body_status='cleared' WHERE body_status='stored' AND id IN ({selection})")

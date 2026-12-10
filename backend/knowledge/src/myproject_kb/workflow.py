@@ -1,9 +1,8 @@
 import hashlib
 import json
 import re
-import sqlite3
+import psycopg
 from collections.abc import Callable
-from pathlib import Path
 from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -32,7 +31,7 @@ ACTION = re.compile(
 )
 MAX_STEPS = 8
 MAX_REFERENCES = 3
-TOOL_FAILURES = (OSError, RuntimeError, sqlite3.Error, ValueError)
+TOOL_FAILURES = (OSError, RuntimeError, psycopg.Error, ValueError)
 
 RunStatus = Literal["completed", "insufficient_evidence", "tool_error"]
 StepStatus = Literal["ok", "insufficient_evidence", "tool_error"]
@@ -55,7 +54,7 @@ class State(TypedDict, total=False):
 
 
 class WorkflowContext(TypedDict):
-    database: Path
+    database: str
     acl: tuple[str, str]
     record: Callable[[int, str, StepStatus], None]
 
@@ -73,13 +72,12 @@ def reference(row: dict) -> Reference:
 
 
 def visible_evidence(
-    database: Path, acl: tuple[str, str], references: list[Reference], folder_id: str | None = None
+    database: str, acl: tuple[str, str], references: list[Reference], folder_id: str | None = None
 ) -> list[dict] | None:
     """生成后复核所有送入模型的原文；任一文件移出所问分类时整份回答失效。"""
     if not references:
         return [] if references == [] else None
     with connect(database, readonly=True) as db:
-        db.execute("BEGIN")
         check_revision(db)
         visible, params = document_scope(acl, None, folder_id)
         rows = []
@@ -88,7 +86,7 @@ def visible_evidence(
                 f"""
                 SELECT {CITATION_FIELDS}
                 FROM documents d JOIN chunks c ON c.document_id = d.id
-                WHERE {visible} AND d.id = ? AND c.ordinal = ?
+                WHERE {visible} AND d.id = %s AND c.ordinal = %s
                 """,
                 (*params, item["document_id"], item["ordinal"]),
             ).fetchone()
@@ -106,7 +104,6 @@ def prepare(state: State, _runtime: Runtime[WorkflowContext]) -> State:
 def retrieve(state: State, runtime: Runtime[WorkflowContext]) -> State:
     try:
         with connect(runtime.context["database"], readonly=True) as db:
-            db.execute("BEGIN")
             check_revision(db)
             excerpts = [dict(row) for row in evidence(db, runtime.context["acl"], state["query"])]
     except TOOL_FAILURES:
@@ -230,7 +227,7 @@ def build_graph():
 GRAPH = build_graph()
 
 
-def run_workflow(request: str, database: Path, acl: tuple[str, str], record) -> State:
+def run_workflow(request: str, database: str, acl: tuple[str, str], record) -> State:
     with tracing_context(enabled=False, parent=False):
         return GRAPH.invoke(
             {"request": request}, context={"database": database, "acl": acl, "record": record}

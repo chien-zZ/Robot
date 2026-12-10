@@ -3,7 +3,6 @@
 import hashlib
 import json
 import math
-import sqlite3
 import struct
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -14,6 +13,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 from myproject_model_settings import ModelConfiguration
 
+from .db import Connection
 from .agent_trace import record
 
 BATCH_SIZE = 64
@@ -132,24 +132,28 @@ class EmbeddingClient:
         raise EmbeddingUnavailable("Embedding service unavailable") from None
 
 
-def check_dimensions(db: sqlite3.Connection, signature: str, dimensions: int) -> None:
-    existing = db.execute(
-        "SELECT dimensions FROM chunk_embeddings WHERE signature = ? LIMIT 1", (signature,)
-    ).fetchone()
-    if existing is not None and existing[0] != dimensions:
+def check_dimensions(db: Connection, signature: str, dimensions: int) -> None:
+    if db.execute(
+        "SELECT 1 FROM chunk_embeddings WHERE signature = %s AND dimensions <> %s LIMIT 1",
+        (signature, dimensions),
+    ).fetchone():
         raise EmbeddingUnavailable("Embedding model changed dimensions")
 
 
-def store_vector(db: sqlite3.Connection, chunk_id: int, signature: str, vector: Vector) -> None:
+def store_vector(db: Connection, chunk_id: int, signature: str, vector: Vector) -> int:
     """要求调用者已持有写事务并校验同一签名的维度。"""
-    db.execute(
+    return db.execute(
         """
         INSERT INTO chunk_embeddings (chunk_id, signature, dimensions, vector)
-        VALUES (?, ?, ?, ?) ON CONFLICT (chunk_id, signature) DO NOTHING
+        VALUES (%s, %s, %s, %s::vector) ON CONFLICT (chunk_id, signature) DO NOTHING
         """,
-        (chunk_id, signature, vector_dimensions(vector), vector),
-    )
+        (chunk_id, signature, vector_dimensions(vector), vector_literal(vector)),
+    ).rowcount
 
 
 def vector_dimensions(vector: Vector) -> int:
     return len(vector) // 4
+
+
+def vector_literal(vector: Vector) -> str:
+    return json.dumps(struct.unpack(f"<{vector_dimensions(vector)}f", vector), separators=(",", ":"))

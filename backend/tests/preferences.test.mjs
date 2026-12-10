@@ -1,7 +1,5 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { createHandler } from '../reply.mjs';
 import { preferenceIntent } from '../preferences.mjs';
@@ -10,8 +8,8 @@ const lists = { friends: ['a'], groups: ['a'] };
 const config = { qq: lists, wechat: lists, reply: { mode: 'model' } };
 const base = { platform: 'qq', account: 'bot', kind: 'friend', chat: 'a', sender: 'a', mentions: ['bot'] };
 
-test('档案跨重开和256轮裁剪；改口及遗忘清理关联问答，保留独立事实、其他档案和他人记录', async () => {
-  const database = join(mkdtempSync(join(tmpdir(), 'pref-')), 'history.sqlite3');
+test('档案跨重开和256轮裁剪；改口及遗忘清理关联问答，保留独立事实、其他档案和他人记录', async t => {
+  const database = await applicationPool(t);
   let context;
   const answer = async (question, current, history, instructions) => {
     assert.equal(instructions, undefined);
@@ -54,7 +52,7 @@ test('档案跨重开和256轮裁剪；改口及遗忘清理关联问答，保�
   assert.match(await say('查看我的偏好'), /没有保存/u);
 });
 
-test('只有本人原话可作档案值；明确转为长期的上一轮也随遗忘清除', async () => {
+test('只有本人原话可作档案值；明确转为长期的上一轮也随遗忘清除', async t => {
   const result = await preferenceIntent('以后都这样', [], () => ['这次喝热茶'], async () => '{"op":"set","topic":"饮品","value":"咖啡"}');
   assert.equal(result.op, 'clarify');
   const negative = await preferenceIntent('以后不要喝咖啡', [], () => [], async () => '{"op":"set","topic":"饮品","value":"咖啡"}');
@@ -62,7 +60,7 @@ test('只有本人原话可作档案值；明确转为长期的上一轮也随�
   const ambiguous = await preferenceIntent('换成咖啡', [], () => [], async () => assert.fail());
   assert.equal(ambiguous, null);
   let observed;
-  const handle = createHandler(config, ':memory:', async (text, current, history, instructions) => {
+  const handle = createHandler(config, await applicationPool(t), async (text, current, history, instructions) => {
     if (instructions) {
       assert.deepEqual(JSON.parse(text).本人最近发言, ['这次想喝热茶']);
       return '{"op":"set","topic":"饮品","value":"热茶"}';

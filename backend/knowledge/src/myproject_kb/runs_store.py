@@ -1,16 +1,12 @@
-import os
+import psycopg
 from uuid import uuid4
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.engine import Engine
 
 from .checklist import READABLE_FORMATS, TITLE
 
-RUN_DATABASE_ENV = "MYPROJECT_KB_RUN_DATABASE_URL"
-REVISION = "kb_runs_0001"
-TRAVEL_REVISION = "kb_runs_0002"
-VERSION_TABLE = "kb_runs_alembic_version"
 SCHEMA = "public"
 metadata = sa.MetaData(schema=SCHEMA)
 
@@ -87,34 +83,20 @@ class RunStoreUnavailable(RuntimeError):
     pass
 
 
-def run_engine() -> Engine:
-    value = os.environ.get(RUN_DATABASE_ENV, "").strip()
-    if not value:
-        raise RunStoreUnavailable("Workflow database is not configured")
-    try:
-        url = make_url(value)
-    except (sa.exc.ArgumentError, ValueError):
-        raise RunStoreUnavailable("Invalid workflow database configuration") from None
-    if url.drivername not in {"postgresql", "postgresql+psycopg"} or not url.database:
-        raise RunStoreUnavailable("Workflow storage requires a dedicated PostgreSQL database")
+def run_engine(database: str) -> Engine:
     return sa.create_engine(
-        url.set(drivername="postgresql+psycopg"),
-        connect_args={"connect_timeout": 3},
+        "postgresql+psycopg://",
+        creator=lambda: psycopg.connect(database, connect_timeout=3),
         hide_parameters=True,
         pool_pre_ping=True,
     )
 
 
-def require_revision(connection: sa.Connection, *, travel: bool = False) -> str:
-    revisions = (
-        connection.exec_driver_sql(f"SELECT version_num FROM {SCHEMA}.{VERSION_TABLE}")
-        .scalars()
-        .all()
-    )
-    supported = (TRAVEL_REVISION,) if travel else (REVISION, TRAVEL_REVISION)
-    if len(revisions) != 1 or revisions[0] not in supported:
-        raise RunStoreUnavailable("Apply workflow database migrations")
-    return revisions[0]
+def require_revision(connection: sa.Connection, *, travel: bool = False) -> None:
+    names = ("travel_drafts", "travel_sandbox_tickets", "travel_audit") if travel else ("runs", "run_steps")
+    for name in names:
+        if connection.execute(sa.text("SELECT to_regclass(:name)"), {"name": f"{SCHEMA}.{name}"}).scalar() is None:
+            raise RunStoreUnavailable("Apply the managed database migrations")
 
 
 class RunStore:

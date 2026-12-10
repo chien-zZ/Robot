@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { replyRuntime, responder } from '../reply.mjs';
@@ -34,7 +35,7 @@ function conversation(runtime, review, overrides = {}) {
 }
 
 test('私聊能按成功回执改期，隔了其他话题则确认同一条提醒', async t => {
-  const runtime = replyRuntime(':memory:');
+  const runtime = replyRuntime(await applicationPool(t));
   t.after(() => runtime.close());
   const original = '2099-05-01T12:00:00+08:00';
   scriptedModel(t, 'create_reminder', { text: '交材料', dueAt: original }, () => '已创建');
@@ -48,32 +49,32 @@ test('私聊能按成功回执改期，隔了其他话题则确认同一条提�
     await handler(request(id, text), async message => { reply = message; });
     return reply;
   };
-  const list = () => runtime.reminders.session(request('list', '')).run('list_reminders', {}).data.reminders;
+  const list = async () => (await runtime.reminders.session(request('list', '')).run('list_reminders', {})).data.reminders;
   await send(create, '1', '请在2099年5月1日中午12点提醒我交材料');
-  const [{ code }] = list();
+  const [{ code }] = await list();
   const extra = runtime.reminders.session(request('extra', ''));
-  extra.run('create_reminder', { text: '取件', dueAt: '2099-05-02T09:00:00+08:00' });
-  const other = extra.commit();
+  await extra.run('create_reminder', { text: '取件', dueAt: '2099-05-02T09:00:00+08:00' });
+  const other = await extra.commit();
   assert.match(await send(handle, '2a', '改到11点'), /已把「交材料」.*12:00.*11:00/u);
   assert.match(await send(handle, '2', '把刚才那条提醒改到十一点？'), /已把「交材料」.*11:00/u);
-  assert.equal(list().find(item => item.code === code).dueAt, '2099-05-01T03:00:00.000Z');
+  assert.equal((await list()).find(item => item.code === code).dueAt, '2099-05-01T03:00:00.000Z');
   await send(handle, '3', '你好');
   assert.match(await send(handle, '4', '改到10点'), /哪一条/u);
   const cancel = runtime.reminders.session(request('cancel', ''));
-  cancel.run('cancel_reminder', { code: other });
-  cancel.commit();
+  await cancel.run('cancel_reminder', { code: other });
+  await cancel.commit();
   assert.match(await send(handle, '5', '修改时间为10点'), /交材料.*11:00.*10:00.*吗/u);
-  assert.equal(list()[0].dueAt, '2099-05-01T03:00:00.000Z');
+  assert.equal((await list())[0].dueAt, '2099-05-01T03:00:00.000Z');
   auditAvailable = false;
   assert.doesNotMatch(await send(handle, '6a', '确认'), /已把/u);
-  assert.equal(list()[0].dueAt, '2099-05-01T03:00:00.000Z');
+  assert.equal((await list())[0].dueAt, '2099-05-01T03:00:00.000Z');
   auditAvailable = true;
   assert.match(await send(handle, '6', '确认'), /已把「交材料」.*10:00/u);
-  assert.deepEqual(list().map(item => [item.code, item.dueAt]), [[code, '2099-05-01T02:00:00.000Z']]);
+  assert.deepEqual((await list()).map(item => [item.code, item.dueAt]), [[code, '2099-05-01T02:00:00.000Z']]);
 });
 
 test('群聊、重复提醒和未指定时间的请求均不预约', async t => {
-  const handle = conversation(replyRuntime(':memory:'));
+  const handle = conversation(replyRuntime(await applicationPool(t)));
   t.mock.method(globalThis, 'fetch', () => assert.fail('本轮无需调用模型'));
   for (const [request, expected] of [
     [event('qq', '每天上午九点提醒我喝水'), /一次性/u],
@@ -89,7 +90,7 @@ test('群聊、重复提醒和未指定时间的请求均不预约', async t => 
 test('明确要求读网页时，模型跳过工具不能声称读完', async t => {
   const message = { type: 'message', content: [{ type: 'output_text', text: '已读完，报名截止日期为周五。' }] };
   t.mock.method(globalThis, 'fetch', () => Response.json({ status: 'completed', output: [message] }));
-  const handle = conversation(replyRuntime(':memory:'));
+  const handle = conversation(replyRuntime(await applicationPool(t)));
   const sent = [];
   await handle(event('qq', '总结 https://example.org/notice'), text => sent.push(text));
   assert.deepEqual(sent, ['本轮未能读取该网页。']);
@@ -113,7 +114,7 @@ for (const platform of ['qq', 'wechat']) {
       return '每人 ' + result.data.result + ' 元';
     });
     const sent = [];
-    const handle = conversation(replyRuntime(':memory:'));
+    const handle = conversation(replyRuntime(await applicationPool(t)));
     await handle(event(platform, '268 元打八五折，三人平摊到分是多少？'), text => sent.push(text));
     assert.deepEqual(sent, ['每人 75.93 元']);
   });
@@ -130,7 +131,7 @@ test('读取本轮给出的链接并保留实际读到的最终网址', async t 
     assert.equal(args.url, url);
     return { tool: 'read_url', ok: true, data: { title: '报名公告', url: finalUrl, text: '本周五截止报名。' }, error: null };
   };
-  const handle = conversation(replyRuntime(':memory:'), undefined, { readUrl });
+  const handle = conversation(replyRuntime(await applicationPool(t)), undefined, { readUrl });
   const sent = [];
   await handle(event('qq', '请读这份公告 ' + url), text => sent.push(text));
   assert.equal(sent.length, 1);
@@ -141,7 +142,7 @@ test('读取本轮给出的链接并保留实际读到的最终网址', async t 
 test('历史中同主机的链接须在本轮再次给出才能读取', async t => {
   let reads = 0;
   const previous = 'https://example.org/notice/private';
-  const runtime = replyRuntime(':memory:');
+  const runtime = replyRuntime(await applicationPool(t));
   const seed = runtime.handler(config, async () => '收到');
   await seed({ ...event('wechat', '之前的公告 ' + previous), id: 'earlier' }, () => true);
   scriptedModel(t, 'read_url', { url: previous }, result => {
@@ -168,11 +169,11 @@ for (const verdict of ['allow', 'reject', 'rewrite']) {
       if (verdict === 'rewrite') return { text: '请重新说明提醒内容。', rewritten: true };
       return null;
     };
-    const runtime = replyRuntime(':memory:');
+    const runtime = replyRuntime(await applicationPool(t));
     const handle = conversation(runtime, review);
     const sent = [];
     await handle(current, text => sent.push(text), async () => true);
-    const rows = runtime.reminders.session(current).run('list_reminders', {}).data.reminders;
+    const rows = (await runtime.reminders.session(current).run('list_reminders', {})).data.reminders;
     if (verdict === 'allow') {
       assert.equal(rows.length, 1);
       assert.equal(rows[0].text, '交作业');

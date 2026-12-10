@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { problem } from './http-errors.mjs';
 import { requestFields, requestOutcome, webHistory } from './web-history.mjs';
 import { webThreadActions } from './web-thread-actions.mjs';
+import { first, rows, withTransaction } from './storage-query.mjs';
 
 const uuid = value => typeof value === 'string'
   && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
@@ -22,48 +23,8 @@ export function topicTitle(question) {
   return words.length ? `${words.slice(0, 3).join('')}咨询` : '新话题';
 }
 
-function initializeRequests(db) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS web_thread_topics (
-      account_id TEXT NOT NULL, thread_id TEXT NOT NULL, title TEXT NOT NULL,
-      PRIMARY KEY (account_id, thread_id)
-    );
-    CREATE TABLE IF NOT EXISTS web_requests (
-      account_id TEXT NOT NULL, id TEXT NOT NULL, thread_id TEXT NOT NULL,
-      question TEXT NOT NULL, mode TEXT,
-      status TEXT NOT NULL CHECK(status IN ('running','completed','failed','cancelled','interrupted')),
-      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-      PRIMARY KEY (account_id, id)
-    );
-    CREATE TABLE IF NOT EXISTS web_request_deleted (
-      account_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (account_id, id)
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS web_request_running
-      ON web_requests(account_id, thread_id) WHERE status='running';
-  `);
-  addColumn('web_threads', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
-  addColumn('web_requests', 'display_reply', 'TEXT');
-  addColumn('web_requests', 'error', 'TEXT');
-  addColumn('web_requests', 'attempt', 'INTEGER NOT NULL DEFAULT 1');
-  addColumn('conversation_turns', 'web_request_id', 'TEXT');
-  function addColumn(table, column, declaration) {
-    const names = db.prepare(`PRAGMA table_info(${table})`).all();
-    if (!names.some(item => item.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${declaration}`);
-  }
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS web_turn_request ON conversation_turns(window, web_request_id) WHERE web_request_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS web_requests_thread ON web_requests(account_id, thread_id, created_at);
-  `);
-}
-
-function requestAdmission(db, { get, deleted, owned, running, touch, transaction, windowFor, order, reserve }) {
-  const insertThread = db.prepare('INSERT INTO web_threads(account_id,id,updated_at) VALUES (?,?,?)');
-  const insertTopic = db.prepare('INSERT OR IGNORE INTO web_thread_topics VALUES (?,?,?)');
-  const insert = db.prepare(`INSERT INTO web_requests (account_id,id,thread_id,question,mode,status,created_at,updated_at)
-    VALUES (?,?,?,?,?,'running',?,?)`);
-  const first = db.prepare('SELECT question FROM conversation_turns WHERE window=? ORDER BY turn LIMIT 1');
-
-  return function admit(accountId, { requestId, threadId, question, mode } = {}, guard = () => {}) {
+function requestAdmission({ lookup, owned, running, transaction, windowFor, reserve }) {
+  return async function admit(accountId, { requestId, threadId, question, mode } = {}, guard = () => {}, check = () => {}) {
     if (typeof accountId !== 'string' || !accountId || !uuid(requestId)
       || typeof question !== 'string' || !question.trim() || question.length > 500
       || (mode !== undefined && !['model', 'knowledge'].includes(mode))
@@ -73,190 +34,188 @@ function requestAdmission(db, { get, deleted, owned, running, touch, transaction
     const id = requestId.toLowerCase();
     const content = question.trim();
     const target = threadId?.toLowerCase();
-    return transaction(() => {
-      const existing = get.get(accountId, id);
+    return transaction(accountId, async db => {
+      const existing = await lookup(accountId, id, db);
       if (existing) {
         if (existing.question !== content || existing.mode !== (mode ?? null)
           || (target !== undefined && target !== existing.threadId)) throw problem(409, '请求编号已使用。');
         return { accepted: false, request: existing };
       }
-      if (deleted.get(accountId, id)) throw problem(409, '请求编号已使用。');
-      const idForThread = target ?? randomUUID();
+      if (await first(db, 'SELECT 1 FROM web_request_deleted WHERE account_id=$1 AND id=$2', [accountId, id])) {
+        throw problem(409, '请求编号已使用。');
+      }
+      const thread = target ?? randomUUID();
       const now = new Date().toISOString();
-      if (target !== undefined) owned(accountId, target);
-      if (running.get(accountId, idForThread)) throw problem(409, '上一条消息正在生成，请等待回答。');
-      guard(idForThread);
-      reserve(accountId, idForThread, id);
-      if (target === undefined) insertThread.run(accountId, idForThread, now);
-      const previous = first.get(windowFor(accountId, idForThread));
-      insertTopic.run(accountId, idForThread, previous ? legacyTitle(previous.question) : topicTitle(content));
-      insert.run(accountId, id, idForThread, content, mode ?? null, now, now);
-      order.admit(accountId, idForThread, id);
-      touch.run(now, accountId, idForThread);
-      return { accepted: true, request: get.get(accountId, id) };
+      if (target !== undefined) await owned(accountId, target, db);
+      if (await running(accountId, thread, db)) throw problem(409, '上一条消息正在生成，请等待回答。');
+      guard(thread);
+      await reserve(db, accountId, thread, id);
+      const prior = await first(db, 'SELECT question FROM conversation_turns WHERE window_key=$1 ORDER BY turn LIMIT 1',
+        [windowFor(accountId, thread)]);
+      const title = prior ? legacyTitle(prior.question) : topicTitle(content);
+      await db.query(`INSERT INTO web_threads(account_id,id,updated_at,title) VALUES ($1,$2,$3,$4)
+        ON CONFLICT(account_id,id) DO UPDATE SET updated_at=excluded.updated_at,title=COALESCE(web_threads.title,excluded.title)`,
+      [accountId, thread, now, title]);
+      await db.query(`INSERT INTO web_requests(account_id,id,thread_id,question,mode,status,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$5,'running',$6,$6)`, [accountId, id, thread, content, mode ?? null, now]);
+      const request = await lookup(accountId, id, db);
+      check();
+      return { accepted: true, request };
     });
   };
 }
 
-function requestStateChanges(db, { request, running, touch, transaction, windowFor, reserve, release }) {
-  const activeForAccount = db.prepare(`SELECT ${requestFields} FROM web_requests r WHERE r.account_id=? AND r.status='running'`);
-  const activeAll = db.prepare(`SELECT r.account_id AS accountId, ${requestFields} FROM web_requests r WHERE r.status='running'`);
-  const linkTurn = db.prepare('UPDATE conversation_turns SET web_request_id=? WHERE window=? AND turn=?');
-  const update = db.prepare(`UPDATE web_requests SET status=?, updated_at=?, error=?, display_reply=?
-    WHERE account_id=? AND id=? AND status='running'`);
-  const restart = db.prepare(`UPDATE web_requests SET status='running', updated_at=?, error=NULL, attempt=attempt+1
-    WHERE account_id=? AND id=?`);
+const touch = (db, account, thread, now) => db.query('UPDATE web_threads SET updated_at=$3 WHERE account_id=$1 AND id=$2',
+  [account, thread, now]);
+
+function update(db, account, id, status, now, error = null, answer = null) {
+  return db.query(`UPDATE web_requests SET status=$3, updated_at=$4, error=$5, display_reply=$6
+    WHERE account_id=$1 AND id=$2 AND status='running'`, [account, id, status, now, error, answer]);
+}
+
+function requestStateChanges(pool, { request, running, transaction, reserve, release }) {
   return {
-    start(accountId, requestId, attempt, guard) {
-      return transaction(() => {
-        const current = request(accountId, requestId);
+    start(account, id, attempt, guard, check) {
+      return transaction(account, async db => {
+        const current = await request(account, id, db);
         if (current.status === 'running') return { started: false, request: current };
         if (!retryable.has(current.status)) throw problem(409, '请求已完成。');
         if (current.attempt !== attempt) throw problem(409, '请求状态已变化，请刷新后重试。');
-        if (running.get(accountId, current.threadId)) throw problem(409, '上一条消息正在生成，请等待回答。');
+        if (await running(account, current.threadId, db)) throw problem(409, '上一条消息正在生成，请等待回答。');
         const now = new Date().toISOString();
         guard?.(current.threadId);
-        reserve(accountId, current.threadId, current.id);
-        restart.run(now, accountId, current.id);
-        touch.run(now, accountId, current.threadId);
-        return { started: true, request: request(accountId, requestId) };
+        await reserve(db, account, current.threadId, current.id);
+        await db.query(`UPDATE web_requests SET status='running', updated_at=$3, error=NULL, attempt=attempt+1
+          WHERE account_id=$1 AND id=$2`, [account, current.id, now]);
+        await touch(db, account, current.threadId, now);
+        const next = await request(account, id, db);
+        check?.();
+        return { started: true, request: next };
       });
     },
-    completeSaved(accountId, requestId, threadId, turn) {
+    async guardSave(account, id, attempt, db) {
+      await lockWebAccount(db, account);
+      const current = await request(account, id, db);
+      if (current.status !== 'running' || current.attempt !== attempt) throw problem(409, '请求已结束。');
+    },
+    async completeSaved(account, id, thread, turn, db) {
       const now = new Date().toISOString();
-      if (!linkTurn.run(requestId, windowFor(accountId, threadId), turn).changes
-        || !update.run('completed', now, null, null, accountId, requestId).changes) {
+      const saved = await first(db, 'SELECT web_request_id FROM conversation_turns WHERE turn=$1', [turn]);
+      if (saved?.web_request_id !== id || !(await update(db, account, id, 'completed', now)).rowCount) {
         throw problem(409, '请求已结束。');
       }
-      touch.run(now, accountId, threadId);
+      await touch(db, account, thread, now);
     },
-    finish(accountId, requestId, status, { error = null, answer = null } = {}) {
+    finish(account, id, status, { error = null, answer = null, attempt } = {}) {
       if (!terminal.has(status)) throw problem(422, '请求状态无效。');
-      return transaction(() => {
-        const current = request(accountId, requestId);
+      return transaction(account, async db => {
+        const current = await request(account, id, db);
+        if (attempt !== undefined && current.attempt !== attempt) return current;
         if (current.status !== 'running' && current.status !== status) throw problem(409, '请求已结束。');
         const now = new Date().toISOString();
-        if (update.run(status, now, error, answer, accountId, current.id).changes) {
-          if (status !== 'completed') release?.(accountId, current.threadId, current.id);
-          touch.run(now, accountId, current.threadId);
+        if ((await update(db, account, current.id, status, now, error, answer)).rowCount) {
+          if (status !== 'completed') await release?.(account, current.threadId, current.id, db);
+          await touch(db, account, current.threadId, now);
         }
-        return request(accountId, requestId);
+        return request(account, id, db);
       });
     },
-    interruptRunning(accountId) {
-      return transaction(() => {
-        const active = accountId === undefined
-          ? activeAll.all()
-          : activeForAccount.all(accountId);
-        const now = new Date().toISOString();
-        for (const item of active) {
-          const owner = item.accountId ?? accountId;
-          update.run('interrupted', now, null, null, owner, item.id);
-          touch.run(now, owner, item.threadId);
-          release?.(owner, item.threadId, item.id);
-        }
-        return accountId === undefined ? active : active.length;
-      });
+    async interruptRunning(accountId) {
+      const accounts = accountId === undefined
+        ? await rows(pool, "SELECT DISTINCT account_id FROM web_requests WHERE status='running'")
+        : [{ account_id: accountId }];
+      const interrupted = [];
+      for (const { account_id: account } of accounts) {
+        await transaction(account, async db => {
+          const active = await rows(db, `SELECT ${requestFields} FROM web_requests r WHERE account_id=$1 AND status='running' FOR UPDATE`,
+            [account]);
+          const now = new Date().toISOString();
+          for (const item of active) {
+            await update(db, account, item.id, 'interrupted', now);
+            await touch(db, account, item.threadId, now);
+            await release?.(account, item.threadId, item.id, db);
+            interrupted.push({ ...item, accountId: account });
+          }
+        });
+      }
+      return accountId === undefined ? interrupted : interrupted.length;
     },
   };
 }
 
-function threadQueries(db, windowFor) {
-  const thread = db.prepare('SELECT id, updated_at AS updatedAt, pinned FROM web_threads WHERE account_id=? AND id=?');
-  const legacy = db.prepare('SELECT 1 FROM conversation_turns WHERE window=? LIMIT 1');
-  const latest = db.prepare(`SELECT id,status FROM web_requests WHERE account_id=? AND thread_id=?
-    ORDER BY status='running' DESC, updated_at DESC, rowid DESC LIMIT 1`);
-  const topic = db.prepare('SELECT title FROM web_thread_topics WHERE account_id=? AND thread_id=?');
+function threadQueries(pool, windowFor) {
+  const thread = (account, id, db) => first(db, `SELECT id, updated_at AS "updatedAt", pinned, title
+    FROM web_threads WHERE account_id=$1 AND id=$2`, [account, id]);
+  const legacy = (account, id, db) => id === 'legacy'
+    && first(db, 'SELECT 1 FROM conversation_turns WHERE window_key=$1 LIMIT 1', [windowFor(account, id)]);
 
-  function owned(accountId, threadId) {
-    if (!thread.get(accountId, threadId)
-      && !(threadId === 'legacy' && legacy.get(windowFor(accountId, threadId)))) {
-      throw problem(404, '未找到会话。');
-    }
+  async function owned(account, id, db = pool) {
+    if (!await thread(account, id, db) && !await legacy(account, id, db)) throw problem(404, '未找到会话。');
   }
 
-  function metadata(accountId, threadId, pinned) {
-    const row = thread.get(accountId, threadId);
-    const legacyThread = threadId === 'legacy' && legacy.get(windowFor(accountId, threadId));
-    if (!row && !legacyThread) return undefined;
-    const current = latest.get(accountId, threadId);
-    return {
-      id: threadId,
-      title: topic.get(accountId, threadId)?.title ?? null,
-      updatedAt: row?.updatedAt ?? null,
-      pinned: pinned(accountId, threadId, row?.pinned),
-      status: current?.status ?? null,
-      requestId: current?.id ?? null,
-    };
+  async function metadata(account, id) {
+    const row = await thread(account, id, pool);
+    if (!row && !await legacy(account, id, pool)) return undefined;
+    const current = await first(pool, `SELECT id,status FROM web_requests WHERE account_id=$1 AND thread_id=$2
+      ORDER BY status='running' DESC, updated_at DESC, seq DESC LIMIT 1`, [account, id]);
+    return { id, title: row?.title ?? null, updatedAt: row?.updatedAt ?? null, pinned: row?.pinned ?? false,
+      status: current?.status ?? null, requestId: current?.id ?? null };
   }
 
-  return { owned, metadata, title: (accountId, threadId) => topic.get(accountId, threadId)?.title ?? null };
+  return { owned, metadata };
 }
 
-export function webRequests(db, windowFor, cleanup, claims) {
-  initializeRequests(db);
-  const select = `SELECT ${requestFields} FROM web_requests r`;
-  const get = db.prepare(`SELECT ${requestFields}, r.attempt FROM web_requests r WHERE r.account_id=? AND r.id=?`);
-  const history = db.prepare(`${select} WHERE r.account_id=? AND r.thread_id=? ORDER BY r.created_at,r.rowid`);
-  const outcome = db.prepare(`SELECT ${requestOutcome} FROM web_requests r WHERE r.account_id=? AND r.id=?`);
-  const running = db.prepare("SELECT 1 FROM web_requests WHERE account_id=? AND thread_id=? AND status='running'");
-  const touch = db.prepare('UPDATE web_threads SET updated_at=? WHERE account_id=? AND id=?');
-  const deleted = db.prepare('SELECT 1 FROM web_request_deleted WHERE account_id=? AND id=?');
-  const queries = threadQueries(db, windowFor);
-  const { owned } = queries;
-  const order = webHistory(db, windowFor, transaction);
-  const actions = webThreadActions(db, { owned, transaction, windowFor, cleanup, running });
-  const describe = (accountId, threadId) => queries.metadata(accountId, threadId, actions.pinned);
-  const admit = requestAdmission(db, { get, deleted, owned, running, touch, transaction, windowFor, order, reserve });
+export function webRequests(pool, windowFor, cleanup, claims) {
+  const lookup = (account, id, db = pool) => first(db,
+    `SELECT ${requestFields}, r.attempt FROM web_requests r WHERE r.account_id=$1 AND r.id=$2`, [account, id?.toLowerCase()]);
+  const running = async (account, thread, db = pool) => Boolean(await first(db,
+    "SELECT 1 FROM web_requests WHERE account_id=$1 AND thread_id=$2 AND status='running'", [account, thread]));
+  const { owned, metadata } = threadQueries(pool, windowFor);
+  const order = webHistory(pool, windowFor);
+  const transaction = (account, work) => withTransaction(pool, async db => {
+    await lockWebAccount(db, account);
+    return work(db);
+  });
+  const actions = webThreadActions({ owned, transaction, windowFor, cleanup, running });
+  const admit = requestAdmission({ lookup, owned, running, transaction, windowFor, reserve });
 
-  function reserve(accountId, threadId, id) {
-    if (claims && !claims.reserve(accountId, threadId, id)) throw problem(409, '此消息已提交。');
+  async function reserve(db, account, thread, id) {
+    if (claims && !await claims.reserve(account, thread, id, db)) throw problem(409, '此消息已提交。');
   }
 
-  function transaction(work) {
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = work();
-      db.exec('COMMIT');
-      return result;
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-  }
-
-  function request(accountId, requestId) {
-    const result = get.get(accountId, requestId?.toLowerCase());
+  async function request(account, id, db) {
+    const result = await lookup(account, id, db);
     if (!result) throw problem(404, '未找到请求。');
     return result;
   }
 
   return {
-    ...requestStateChanges(db, { request, running, touch, transaction, windowFor, reserve, release: claims?.release }),
-    admit,
+    ...requestStateChanges(pool, { request, running, transaction, reserve, release: claims?.release }),
+    admit, lookup, metadata, running,
     get: request,
-    lookup: (accountId, id) => get.get(accountId, id.toLowerCase()),
-    metadata: describe,
-    outcome(accountId, item) {
-      return outcome.get(windowFor(accountId, item.threadId), accountId, item.id);
+    outcome: (account, item) => first(pool, `SELECT ${requestOutcome} FROM web_requests r WHERE r.account_id=$2 AND r.id=$3`,
+      [windowFor(account, item.threadId), account, item.id]),
+    async history(account, thread) {
+      await owned(account, thread);
+      return rows(pool, `SELECT ${requestFields} FROM web_requests r WHERE r.account_id=$1 AND r.thread_id=$2 ORDER BY r.seq`,
+        [account, thread]);
     },
-    running: (accountId, threadId) => Boolean(running.get(accountId, threadId)),
-    history(accountId, threadId) {
-      owned(accountId, threadId);
-      return history.all(accountId, threadId);
+    async transcript(account, thread) {
+      await owned(account, thread);
+      return order.read(account, thread);
     },
-    transcript(accountId, threadId) {
-      owned(accountId, threadId);
-      return order.read(accountId, threadId);
+    async title(account, thread) {
+      await owned(account, thread);
+      return (await metadata(account, thread))?.title ?? null;
     },
-    title(accountId, threadId) {
-      owned(accountId, threadId);
-      return queries.title(accountId, threadId);
-    },
-    pin(accountId, threadId, pinned) {
-      actions.pin(accountId, threadId, pinned);
-      return describe(accountId, threadId);
+    async pin(account, thread, pinned) {
+      await actions.pin(account, thread, pinned);
+      return metadata(account, thread);
     },
     remove: actions.remove,
   };
+}
+
+export function lockWebAccount(db, account) {
+  return db.query('SELECT pg_advisory_xact_lock(4411081, hashtext($1))', [account]);
 }

@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -6,11 +7,10 @@ import { installTracing, openTraceStore, traceId } from '../agent-trace.mjs';
 import { consoleServer } from '../console-api.mjs';
 
 test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包含请求数据', async t => {
-  const tracing = openTraceStore(':memory:');
-  const stopTracing = installTracing(() => tracing);
+  const tracing = openTraceStore(await applicationPool(t));
+  const stopTracing = await installTracing(() => tracing);
   t.after(() => {
     stopTracing();
-    tracing.close();
   });
   const logs = [];
   t.mock.method(console, 'log', line => logs.push(line));
@@ -33,7 +33,7 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
   const { auth, users } = accountFixture();
   const other = { ...adminLogin, email: 'second@example.test' };
   users.set(other.email, { ...users.get(adminLogin.email), id: crypto.randomUUID(), email: other.email, role: 'user' });
-  const server = consoleServer({ store, includeChat: true, auth, tracePath: 'unused',
+  const server = consoleServer({ store, includeChat: true, auth, tracePool: {},
     fleet: { ids: ['private-slot'], qr: slot => ({ slot }) } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

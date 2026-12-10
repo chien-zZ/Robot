@@ -1,3 +1,4 @@
+import { openApplicationPool } from '../tests/application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { createHandler, responder } from '../reply.mjs';
 import { qqEvent } from '../qq.mjs';
@@ -6,7 +7,8 @@ import { wechatEvent } from '../wechat.mjs';
 const lists = { friends: ['101'], groups: ['101'] };
 const config = { qq: lists, wechat: lists, reply: { mode: 'model' } };
 const model = responder(config, process.env, 90000);
-const handle = createHandler(config, ':memory:', (text, current, history, instructions) =>
+const { pool, close } = await openApplicationPool();
+const handle = createHandler(config, pool, (text, current, history, instructions) =>
   text.includes('校对无关页码') ? '收到。' : model(text, history, instructions));
 let sequence = 0;
 let checks = 0;
@@ -56,5 +58,6 @@ async function run(platform, direct, room) {
   await check(platform, true, '私聊遗忘后群内仍有效', recall, room, ['地铁']);
 }
 
-await Promise.all([run('qq', '高铁', '大巴'), run('wechat', '轮渡', '火车')]);
+try { await Promise.all([run('qq', '高铁', '大巴'), run('wechat', '轮渡', '火车')]); }
+finally { await close(); }
 console.log('真实模型场景通过 ' + checks + '/22；每个窗口穿插 144 轮合成无关问答。');

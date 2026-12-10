@@ -1,6 +1,6 @@
 import { record, traced } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { first, rows } from './storage-query.mjs';
 import { ToolError, toolFailure, toolSuccess } from './tool-result.mjs';
 
 const code = { type: 'string', description: '查看提醒返回的 R- 开头提醒编号' };
@@ -26,30 +26,33 @@ function parseTime(value, now) {
   return ms;
 }
 
-const ownerWhere = 'slot=? AND platform=? AND account=? AND chat=?';
+const ownerWhere = 'slot=$1 AND platform=$2 AND account=$3 AND chat=$4';
 function summary(row) {
-  return { code: row.code, dueAt: new Date(row.due).toISOString(), text: row.text, status: row.state };
+  return { code: row.code, dueAt: new Date(Number(row.due)).toISOString(), text: row.text, status: row.state };
 }
 
 export class ReminderService {
-  constructor(database, { now = Date.now, interval = 5000 } = {}) {
-    this.ownsDatabase = typeof database === 'string';
-    this.db = this.ownsDatabase ? new DatabaseSync(database) : database;
+  constructor(pool, { now = Date.now, interval = 5000 } = {}) {
+    this.pool = pool;
     this.now = now;
     this.interval = interval;
-    this.db.exec(`PRAGMA busy_timeout=5000;
-      CREATE TABLE IF NOT EXISTS private_reminders (
-        code TEXT PRIMARY KEY, slot TEXT NOT NULL, platform TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL,
-        text TEXT NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', version INTEGER NOT NULL DEFAULT 1
-      );
-      CREATE INDEX IF NOT EXISTS private_reminder_due ON private_reminders(state,due);`);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS reminder_follow_up (
-      window TEXT NOT NULL, slot TEXT NOT NULL, context TEXT NOT NULL, PRIMARY KEY(window, slot)
-    )`);
-    this.takeContext = this.db.prepare('DELETE FROM reminder_follow_up WHERE window=? AND slot=? RETURNING context');
-    this.saveContext = this.db.prepare('INSERT OR REPLACE INTO reminder_follow_up(window,slot,context) VALUES (?,?,?)');
-    this.restoreContext = this.db.prepare('INSERT OR IGNORE INTO reminder_follow_up(window,slot,context) VALUES (?,?,?)');
-    this.clearContext = this.db.prepare('DELETE FROM reminder_follow_up WHERE window=?');
+  }
+
+  takeContext(window, slot) {
+    return first(this.pool, 'DELETE FROM reminder_follow_up WHERE window_key=$1 AND slot=$2 RETURNING context', [window, slot]);
+  }
+
+  saveContext(window, slot, context) {
+    return this.pool.query(`INSERT INTO reminder_follow_up VALUES ($1,$2,$3)
+      ON CONFLICT(window_key,slot) DO UPDATE SET context=excluded.context`, [window, slot, context]);
+  }
+
+  restoreContext(window, slot, context) {
+    return this.pool.query('INSERT INTO reminder_follow_up VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [window, slot, context]);
+  }
+
+  clearContext(window, db = this.pool) {
+    return db.query('DELETE FROM reminder_follow_up WHERE window_key=$1', [window]);
   }
 
   session(event, slot = '') {
@@ -62,15 +65,16 @@ export class ReminderService {
       get code() { return code; },
       get pending() { return Boolean(save); },
       now: this.now,
-      run: (name, args) => {
+      run: async (name, args) => {
         if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人私聊。');
         try {
           if (name === 'list_reminders') {
-            const rows = this.db.prepare(`SELECT * FROM private_reminders WHERE ${ownerWhere} AND state IN ('pending','unconfirmed') ORDER BY due`);
-            return toolSuccess(name, { reminders: rows.all(...owner).map(summary) });
+            const reminders = await rows(this.pool, `SELECT * FROM private_reminders WHERE ${ownerWhere}
+              AND state IN ('pending','unconfirmed') ORDER BY due,code`, owner);
+            return toolSuccess(name, { reminders: reminders.map(summary) });
           }
           if (save) return toolFailure(name, 'REMINDER_CHANGE_LIMIT', '每条消息只可变更一条提醒。');
-          const plan = this.plan(owner, name, args);
+          const plan = await this.plan(owner, name, args);
           save = plan.save;
           code = plan.row.code;
           operation = name;
@@ -80,68 +84,72 @@ export class ReminderService {
           return toolFailure(name, 'REMINDER_OPERATION_FAILED', '提醒操作失败，请重试。');
         }
       },
-      commit() {
+      async commit() {
         if (!save) return;
-        save();
+        await save();
         save = undefined;
         return operation === 'cancel_reminder' ? undefined : code;
       },
     };
   }
 
-  plan(owner, name, args) {
-    const db = this.db;
+  async plan(owner, name, args) {
     if (!['create_reminder', 'cancel_reminder', 'reschedule_reminder'].includes(name)) throw new ToolError('UNKNOWN_TOOL', '未知提醒操作。');
     const due = name === 'cancel_reminder' ? undefined : parseTime(args?.dueAt, this.now());
     if (name === 'create_reminder') {
       if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 500) throw new ToolError('INVALID_REMINDER_TEXT', '提醒内容应为 1 至 500 字。');
       const row = { code: 'R-' + randomUUID(), due, text: args.text.trim(), state: 'pending' };
-      return { row, save: () => {
+      return { row, save: async () => {
         if (due <= this.now()) throw Error('提醒时间已过，请重新设置。');
-        db.prepare('INSERT INTO private_reminders(code,slot,platform,account,chat,text,due) VALUES (?,?,?,?,?,?,?)')
-          .run(row.code, ...owner, row.text, due);
+        await this.pool.query('INSERT INTO private_reminders(code,slot,platform,account,chat,text,due) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+          [row.code, ...owner, row.text, due]);
       } };
     }
-    const row = db.prepare(`SELECT * FROM private_reminders WHERE ${ownerWhere} AND code=? AND state='pending'`).get(...owner, args?.code ?? '');
+    const row = await first(this.pool, `SELECT * FROM private_reminders WHERE ${ownerWhere} AND code=$5 AND state='pending'`,
+      [...owner, args?.code ?? '']);
     if (!row) throw new ToolError('REMINDER_NOT_FOUND', '本私聊中找不到这条待办提醒。');
     const updated = { ...row, due: due ?? row.due, state: due == null ? 'cancelled' : 'pending' };
-    return { row: updated, save: () => {
+    return { row: updated, save: async () => {
       if (due != null && due <= this.now()) throw Error('新的提醒时间已过，请重新设置。');
-      const statement = db.prepare("UPDATE private_reminders SET due=?,state=?,version=version+1 WHERE code=? AND state='pending' AND version=?");
-      if (!statement.run(updated.due, updated.state, row.code, row.version).changes) throw Error('提醒状态已变化，请重新查看。');
+      if (!await this.setState(row, updated.state, updated.due)) throw Error('提醒状态已变化，请重新查看。');
     } };
   }
 
-  revokeSlot(slot) {
-    this.db.prepare("UPDATE private_reminders SET state='revoked',version=version+1 WHERE slot=? AND state='pending'").run(slot);
+  async setState(row, state, due = row.due) {
+    const result = await this.pool.query(`UPDATE private_reminders SET due=$1,state=$2,version=version+1
+      WHERE code=$3 AND state='pending' AND version=$4`, [due, state, row.code, row.version]);
+    return result.rowCount > 0;
   }
 
-  delivered(slot, platform, account, chat) {
-    return this.db.prepare(`SELECT code, text FROM private_reminders WHERE ${ownerWhere}
-      AND state='sent' ORDER BY due DESC, code DESC LIMIT 100`).all(slot, platform, account, chat).reverse();
+  revokeSlot(slot) {
+    return this.pool.query("UPDATE private_reminders SET state='revoked',version=version+1 WHERE slot=$1 AND state='pending'", [slot]);
+  }
+
+  async delivered(slot, platform, account, chat) {
+    return (await rows(this.pool, `SELECT code,text FROM private_reminders WHERE ${ownerWhere}
+      AND state='sent' ORDER BY due DESC,code DESC LIMIT 100`, [slot, platform, account, chat])).reverse();
   }
 
   async deliverDue(prepare) {
-    const rows = this.db.prepare("SELECT * FROM private_reminders WHERE state='pending' AND due<=? ORDER BY due").all(this.now());
-    const claim = this.db.prepare("UPDATE private_reminders SET state=? WHERE code=? AND version=? AND state='pending'");
-    for (const row of rows) {
+    const due = await rows(this.pool, "SELECT * FROM private_reminders WHERE state='pending' AND due<=$1 ORDER BY due,code", [this.now()]);
+    for (const row of due) {
       const item = { ...summary(row), slot: row.slot, platform: row.platform, account: row.account, kind: 'friend', chat: row.chat, sender: row.chat };
-      await traced(item.platform, item.slot, null, () => this.deliverItem(item, row, claim, prepare), { capture: false });
+      await traced(item.platform, item.slot, null, () => this.deliverItem(item, row, prepare), { capture: false });
     }
   }
 
-  async deliverItem(item, row, claim, prepare) {
+  async deliverItem(item, row, prepare) {
     const detail = { code: item.code };
     let send;
     try { send = await prepare(item); }
     catch { record('reminder.delivery', 'prepare_failed', detail); return; }
-    if (send === false && claim.run('revoked', row.code, row.version).changes) record('reminder.delivery', 'revoked', detail);
-    if (typeof send !== 'function' || !claim.run('unconfirmed', row.code, row.version).changes) return;
-    // A disconnected client may already have accepted the send. Keep the claim across restarts.
+    if (send === false && await this.setState(row, 'revoked')) record('reminder.delivery', 'revoked', detail);
+    if (typeof send !== 'function' || !await this.setState(row, 'unconfirmed')) return;
+    // The recipient may have accepted the send even if its response was lost.
     try {
       record('reminder.delivery', 'submitting', detail);
       await send();
-      this.db.prepare("UPDATE private_reminders SET state='sent' WHERE code=?").run(row.code);
+      await this.pool.query("UPDATE private_reminders SET state='sent' WHERE code=$1 AND state='unconfirmed'", [row.code]);
       record('reminder.delivery', 'sent', detail);
     } catch {
       record('reminder.delivery', 'unconfirmed', detail);
@@ -164,6 +172,5 @@ export class ReminderService {
     clearInterval(this.timer);
     this.timer = undefined;
     await this.running;
-    if (this.ownsDatabase && this.db.isOpen) this.db.close();
   }
 }

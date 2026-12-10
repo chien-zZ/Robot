@@ -1,13 +1,9 @@
 """Versioned synthetic evaluation of the travel API and persisted delivery."""
 
 import json
-import os
-import sqlite3
-import subprocess
+import psycopg
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
 from functools import wraps
-from pathlib import Path
 from time import perf_counter
 
 import pytest
@@ -38,14 +34,10 @@ def auth(actor):
 
 @pytest.fixture
 def demo(database, monkeypatch):
-    url = os.getenv("MYPROJECT_KB_TRAVEL_TEST_DATABASE_URL")
-    if not url:
-        pytest.skip("Set MYPROJECT_KB_TRAVEL_TEST_DATABASE_URL to a migrated disposable PostgreSQL database")
-    monkeypatch.setenv("MYPROJECT_KB_RUN_DATABASE_URL", url)
     for actor in IDENTITIES:
         name = actor.upper().replace("-", "_")
         monkeypatch.setenv(f"MYPROJECT_KB_TRAVEL_{name}_TOKEN", auth(actor)["Authorization"].removeprefix("Bearer "))
-    engine = run_engine()
+    engine = run_engine(database)
     try:
         with engine.connect() as db:
             require_revision(db, travel=True)
@@ -194,7 +186,7 @@ def test_identity_and_evidence_revocation(demo, database):
         assert action(client, {**preview, "digest": other["digest"]}, "confirm").status_code == 409
         assert action(client, preview, "confirm").json()["status"] == "confirmed"
         with write_transaction(database) as db:
-            db.execute("UPDATE documents SET visibility='private', acl_scope='owner' WHERE id=?", (source,))
+            db.execute("UPDATE documents SET visibility='private', acl_scope='owner' WHERE id=%s", (source,))
         assert action(client, preview, "approve", "approver").json() == {"detail": "Travel draft unavailable"}
         revoked = client.get(path, headers=auth("employee-a"))
         assert revoked.status_code == 404 and revoked.headers["Cache-Control"] == "no-store"
@@ -211,11 +203,6 @@ def test_identity_and_evidence_revocation(demo, database):
 @evaluated("timeout-restart")
 def test_unknown_delivery_recovers_after_restart(demo, database, monkeypatch):
     connect, engine = demo
-    trace = database.with_name("agent-trace.sqlite3")
-    module = (Path(__file__).resolve().parents[2] / "agent-trace.mjs").as_uri()
-    subprocess.run(["node", "--input-type=module", "-e",
-                    f"import {{openTraceStore}} from '{module}'; openTraceStore(process.argv[1]).close();",
-                    str(trace)], check=True)
     original = Sandbox.deliver
 
     def lose_response(sandbox, row):
@@ -248,7 +235,7 @@ def test_unknown_delivery_recovers_after_restart(demo, database, monkeypatch):
     row, entries, events = persisted(engine, preview)
     assert row["status"] == "delivered" and len(entries) == 1
     recovery = next(event for event in events if event["outcome"] == "recovered")
-    with closing(sqlite3.connect(trace)) as db:
+    with psycopg.connect(database) as db:
         assert "arbitrary-sensitive-string" not in str(db.execute("SELECT detail FROM event").fetchall())
         diagnostics = db.execute(
             "SELECT trace_id,detail,body_status FROM event WHERE stage='travel.ticket' AND status='recovered'"
@@ -265,8 +252,8 @@ def test_unknown_delivery_recovers_after_restart(demo, database, monkeypatch):
 @evaluated("pending-read-only")
 def test_precommit_timeout_get_is_read_only(demo, monkeypatch):
     connect, engine = demo
-    monkeypatch.setattr("myproject_kb.api.run_engine", lambda: sa.create_engine(
-        engine.url, pool_size=1, max_overflow=0, pool_timeout=0.5,
+    monkeypatch.setattr("myproject_kb.api.run_engine", lambda dsn: sa.create_engine(
+        "postgresql+psycopg://", creator=lambda: psycopg.connect(dsn), pool_size=1, max_overflow=0, pool_timeout=0.5,
     ))
 
     def timeout(*_):
@@ -301,7 +288,7 @@ def test_revocation_between_approval_and_delivery(demo, database, monkeypatch):
 
         def revoke(sandbox, key):
             with write_transaction(database) as db:
-                db.execute("UPDATE documents SET visibility='private', acl_scope='owner' WHERE id=?", (source,))
+                db.execute("UPDATE documents SET visibility='private', acl_scope='owner' WHERE id=%s", (source,))
             return original(sandbox, key)
 
         monkeypatch.setattr(Sandbox, "lookup", revoke)
@@ -328,7 +315,7 @@ def test_employee_retry_revalidates_approver_evidence(demo, database, monkeypatc
             fault.setattr(Sandbox, "deliver", timeout)
             assert action(client, preview, "approve", "approver").json()["status"] == "pending"
         with write_transaction(database) as db:
-            db.execute("UPDATE documents SET visibility='private', acl_scope='owner', owner='employee-a' WHERE id=?", (source,))
+            db.execute("UPDATE documents SET visibility='private', acl_scope='owner', owner='employee-a' WHERE id=%s", (source,))
         path = f"{PREFIX}/{preview['draft_number']}"
         assert client.get(path, headers=auth("employee-a")).json()["status"] == "pending"
         assert action(client, preview, "confirm").json() == {"detail": "Travel draft unavailable"}

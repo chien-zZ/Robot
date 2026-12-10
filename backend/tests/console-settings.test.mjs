@@ -18,6 +18,7 @@ test('生产入口在开发模块缺失时仍能进入配置加载', () => {
       load(url, context, next) {
         if (url.endsWith('/console-settings.mjs')) return { format: 'module', shortCircuit: true,
           source: 'export function loadConsoleSettings() { throw Error("reached production settings"); }'
+            + 'export function databaseOptions() {}'
             + 'export function createConsolePool() { throw Error("unexpected database access"); }' };
         return next(url, context);
       },

@@ -7,7 +7,7 @@ stage=环境检查
 trap 'rc=$?; printf "启动失败（%s，退出码 %s）。修复后可重新执行 bash start.sh --deploy。\n" "$stage" "$rc" >&2; exit "$rc"' ERR
 
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || die '此部署入口需要 Linux x86_64。'
-for tool in docker systemctl curl python3 flock sha256sum; do
+for tool in docker systemctl curl python3 flock sha256sum uv; do
   command -v "$tool" >/dev/null || die "缺少 $tool，请先安装服务器运行环境。"
 done
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die '需要 Python 3.10+。'
@@ -28,6 +28,12 @@ docker info >/dev/null
 docker compose version >/dev/null
 if [[ -n "$existing_dir" && ! -f .qq-console/settings.json ]]; then
   die '已安装的管理台缺少 settings.json，请从备份恢复原配置后重试。'
+fi
+
+stage=准备PostgreSQL镜像
+database_image=$(python3 scripts/setup_console.py --database-image)
+if ! docker image inspect "$database_image" >/dev/null 2>&1; then
+  docker pull "$database_image"
 fi
 
 node_ready() {
@@ -77,8 +83,12 @@ npm --prefix frontend ci --include=dev
 npm --prefix frontend run build
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/console-db/requirements.txt
+stage=安装知识库运行环境
+uv sync --project backend/knowledge --locked --no-dev
 stage=迁移管理台数据库
 npm --prefix backend run db:upgrade -- --deploy
+stage=检查知识库数据库
+env -u MYPROJECT_KB_DATABASE_OPTIONS backend/knowledge/.venv/bin/python -m myproject_kb check
 
 stage=启动QQ实例
 start_other_services

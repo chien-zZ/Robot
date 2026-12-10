@@ -48,7 +48,6 @@ async function serveAnswer(res, signal, turn, emit, prepare) {
     if (!res.headersSent) throw failure;
     emit('error', { message: failure.message });
   }
-  res.end();
 }
 
 function ndjson(req) {
@@ -79,11 +78,11 @@ function logDisconnect(job) {
   logLifecycle('chat.transport', 'disconnected', { requestId: job.request.id, threadId: job.threadId }, job.traceId);
 }
 
-async function runJob(job, settings, { requests, channel, view, makeTurn, emit }) {
+async function runJob(job, settings, { requests, channel, view, makeTurn }) {
   const { accountId, request, threadId, signal } = job;
   const ids = { requestId: request.id, threadId };
   const window = JSON.stringify(conversationId(webConversation(accountId, threadId)));
-  await traced('web', 'web', traceScope(window), async () => {
+  return traced('web', 'web', traceScope(window), async () => {
     job.traceId = traceId() ?? null;
     recordJob('saved', ids);
     if (job.transportDisconnected) logDisconnect(job);
@@ -91,22 +90,20 @@ async function runJob(job, settings, { requests, channel, view, makeTurn, emit }
       signal.throwIfAborted();
       const answer = await channel.answer(accountId, request.id, request.question,
         { ...settings, mode: request.mode ?? settings.mode }, makeTurn(job), threadId);
-      if (requests.get(accountId, request.id).status === 'running') {
+      if ((await requests.get(accountId, request.id)).status === 'running') {
         signal.throwIfAborted();
-        requests.finish(accountId, request.id, 'completed', { answer });
+        await requests.finish(accountId, request.id, 'completed', { answer, attempt: request.attempt });
       }
     } catch (error) {
-      if (requests.get(accountId, request.id).status === 'running') {
+      if ((await requests.get(accountId, request.id)).status === 'running') {
         const failure = signal.aborted ? '已停止本次回答。' : failureFor(error).message;
-        requests.finish(accountId, request.id, signal.aborted ? 'cancelled' : 'failed', { error: failure });
+        await requests.finish(accountId, request.id, signal.aborted ? 'cancelled' : 'failed', { error: failure, attempt: request.attempt });
       }
     }
-    const persisted = requests.get(accountId, request.id);
+    const persisted = await requests.get(accountId, request.id);
     recordJob(persisted.status, ids);
     if (job.transportDisconnected) record('chat.transport', 'disconnected', ids);
-    const result = view(accountId, persisted);
-    if (result.status === 'completed') emit(job, 'done', { answer: result.answer });
-    else emit(job, 'error', { message: result.error, status: result.status });
+    return view(accountId, persisted);
   });
 }
 
@@ -159,6 +156,11 @@ function jobSubscribers() {
   return { attach, emit, endSubscribers };
 }
 
+function assertAdmissionLive(req, res, viewer) {
+  if (res.destroyed || req.aborted) throw problem(409, '连接已断开。');
+  viewer?.assertLive();
+}
+
 function jobStreams(channel, requests, view) {
   const jobs = new Map();
   const { attach, emit, endSubscribers } = jobSubscribers();
@@ -175,9 +177,13 @@ function jobStreams(channel, requests, view) {
         event('replace', { text: safetyNotice });
         throw problem(422, safetyNotice);
       },
-      completeSaved(row) {
+      async beforeSave(db) {
+        await requests.guardSave(job.accountId, job.request.id, job.request.attempt, db);
         job.signal.throwIfAborted();
-        requests.completeSaved(job.accountId, job.request.id, job.threadId, row);
+      },
+      completeSaved(row, db) {
+        job.signal.throwIfAborted();
+        return requests.completeSaved(job.accountId, job.request.id, job.threadId, row, db);
       },
     };
   }
@@ -188,11 +194,17 @@ function jobStreams(channel, requests, view) {
     const job = { accountId, request, threadId: request.threadId, controller, signal: controller.signal,
       subscribers: new Set(), transportDisconnected: false };
     jobs.set(key, job);
-    job.promise = Promise.resolve().then(() => runJob(job, settings, { requests, channel, view, makeTurn, emit })).catch(() => {
-      emit(job, 'error', { message: '后台暂时无法保存回答状态。' });
-    }).finally(() => {
-      jobs.delete(key);
-      endSubscribers(job);
+    job.promise = Promise.resolve().then(async () => {
+      try {
+        const result = await runJob(job, settings, { requests, channel, view, makeTurn });
+        if (result.status === 'completed') emit(job, 'done', { answer: result.answer });
+        else emit(job, 'error', { message: result.error, status: result.status });
+      } catch {
+        emit(job, 'error', { message: '后台暂时无法保存回答状态。' });
+      } finally {
+        jobs.delete(key);
+        endSubscribers(job);
+      }
     });
     return job;
   }
@@ -200,12 +212,12 @@ function jobStreams(channel, requests, view) {
   return { jobs, attach, startJob };
 }
 
-function admissionGuard(jobs, legacy) {
+function admissionGuard(jobs, pending) {
   let minute, total = 0;
   const attempts = new Map();
 
   function onThread(accountId, threadId) {
-    return legacy.has(jobKey(accountId, threadId))
+    return pending.has(jobKey(accountId, threadId))
       || [...jobs.values()].some(job => job.accountId === accountId && job.threadId === threadId);
   }
 
@@ -219,52 +231,73 @@ function admissionGuard(jobs, legacy) {
     }
     const address = req.socket.remoteAddress;
     const count = attempts.get(address) ?? 0;
-    if (jobs.size + legacy.size >= 4 || total >= 30 || count >= 10) throw problem(429, '请求较多，请稍后重试。');
+    if (jobs.size + pending.size >= 4 || total >= 30 || count >= 10) throw problem(429, '请求较多，请稍后重试。');
     total++;
     attempts.set(address, count + 1);
   }
 
-  function legacyPending(accountId, threadId, pending) {
+  function holdThread(accountId, threadId, held) {
     const key = jobKey(accountId, threadId);
-    if (pending) legacy.add(key);
-    else legacy.delete(key);
+    if (held) pending.add(key);
+    else pending.delete(key);
   }
 
-  return { onThread, guard, legacyPending };
+  return { onThread, guard, holdThread };
 }
 
 function recoverJobs(requests) {
-  let recovered = false;
-  return () => {
-    if (recovered) return;
-    const interrupted = requests.interruptRunning();
+  let recovery;
+  return () => recovery ??= recover().catch(error => {
+    recovery = undefined;
+    throw error;
+  });
+
+  async function recover() {
+    const interrupted = await requests.interruptRunning();
     for (const item of interrupted) {
       const window = JSON.stringify(conversationId(webConversation(item.accountId, item.threadId)));
       traced('web', 'web', traceScope(window), async () => {
         recordJob('interrupted', { requestId: item.id, threadId: item.threadId });
       }).catch(() => {});
     }
-    recovered = true;
-  };
+  }
 }
 
-function requestView(requests, accountId, { attempt, ...snapshot }) {
-  const { answer, error } = requests.outcome(accountId, snapshot);
+async function requestView(requests, accountId, { attempt, ...snapshot }) {
+  const { answer, error } = await requests.outcome(accountId, snapshot) ?? {};
   return { ...snapshot, answer, error };
+}
+
+function jobAdmission({ guard, holdThread, startJob }) {
+  return async (accountId, req, settings, persist) => {
+    let threadId, result;
+    try {
+      result = await persist(id => {
+        guard(accountId, id, req);
+        holdThread(accountId, id, true);
+        threadId = id;
+      });
+    } finally {
+      if (threadId !== undefined) holdThread(accountId, threadId, false);
+    }
+    if (result.accepted || result.started) startJob(accountId, result.request, settings);
+    return result;
+  };
 }
 
 function createLifecycle(store, channel) {
   const requests = channel.threads.requests;
-  const legacy = new Set();
+  const pending = new Set();
   const sessions = new Map();
   const recover = recoverJobs(requests);
   const view = (accountId, request) => requestView(requests, accountId, request);
   const { jobs, attach, startJob } = jobStreams(channel, requests, view);
-  const { onThread, guard, legacyPending } = admissionGuard(jobs, legacy);
+  const { onThread, guard, holdThread } = admissionGuard(jobs, pending);
+  const withAdmission = jobAdmission({ guard, holdThread, startJob });
 
-  function status(accountId, requestId) {
-    const request = view(accountId, requests.get(accountId, requestId));
-    const thread = channel.threads.describe(accountId, request.threadId);
+  async function status(accountId, requestId) {
+    const request = await view(accountId, await requests.get(accountId, requestId));
+    const thread = await channel.threads.describe(accountId, request.threadId);
     return { request, thread, retryable: retryStates.has(request.status) };
   }
 
@@ -285,42 +318,46 @@ function createLifecycle(store, channel) {
     status,
     onThread,
     guard,
-    legacyPending,
+    holdThread,
     sessions,
     history: requests.transcript,
-    remove(accountId, threadId, confirmed) {
+    async remove(accountId, threadId, confirmed) {
       if (onThread(accountId, threadId)) throw problem(409, '会话正在生成，请先停止回答。');
-      const result = requests.remove(accountId, threadId, confirmed);
-      sessions.delete(JSON.stringify(conversationId(webConversation(accountId, threadId))));
-      return result;
+      holdThread(accountId, threadId, true);
+      try {
+        const result = await requests.remove(accountId, threadId, confirmed);
+        sessions.delete(JSON.stringify(conversationId(webConversation(accountId, threadId))));
+        return result;
+      } finally { holdThread(accountId, threadId, false); }
     },
     async admit(accountId, input, req, res, viewer) {
-      const settings = requests.lookup(accountId, input.requestId) ? undefined : await model();
+      const settings = await requests.lookup(accountId, input.requestId) ? undefined : await model();
       if (res.destroyed || req.aborted) return;
-      viewer?.assertLive();
-      const { accepted, request } = requests.admit(accountId, input, id => guard(accountId, id, req));
-      if (accepted) startJob(accountId, request, settings);
+      const check = () => assertAdmissionLive(req, res, viewer);
+      check();
+      const { accepted, request } = await withAdmission(accountId, req, settings,
+        guard => requests.admit(accountId, input, guard, check));
       return respond(accountId, request, req, res, viewer, !accepted);
     },
-    resume(accountId, requestId, req, res, viewer) {
-      return respond(accountId, requests.get(accountId, requestId), req, res, viewer);
+    async resume(accountId, requestId, req, res, viewer) {
+      return respond(accountId, await requests.get(accountId, requestId), req, res, viewer);
     },
     async retry(accountId, requestId, req, res, viewer) {
-      let request = requests.get(accountId, requestId), started = false;
+      let request = await requests.get(accountId, requestId), started = false;
       if (request.status !== 'running') {
         if (!retryStates.has(request.status)) throw problem(409, '请求已完成。');
         const settings = await model();
         if (res.destroyed || req.aborted) return;
-        viewer?.assertLive();
-        const result = requests.start(accountId, requestId, request.attempt, id => guard(accountId, id, req));
-        request = result.request;
-        started = result.started;
-        if (started) startJob(accountId, request, settings);
+        const check = () => assertAdmissionLive(req, res, viewer);
+        check();
+        const result = await withAdmission(accountId, req, settings,
+          guard => requests.start(accountId, requestId, request.attempt, guard, check));
+        ({ request, started } = result);
       }
       return respond(accountId, request, req, res, viewer, !started);
     },
     async stop(accountId, requestId) {
-      const current = requests.get(accountId, requestId);
+      const current = await requests.get(accountId, requestId);
       const job = jobs.get(jobKey(accountId, current.id));
       if (current.status === 'running' && job) {
         job.controller.abort();
@@ -340,11 +377,17 @@ function legacyChat(store, channel, lifecycle) {
       throw problem(422, '请输入 1–500 字的消息，并使用支持的问答模式。');
     }
     if (requestId !== undefined && !isUuid(requestId)) throw problem(422, '请求编号无效。');
-    const thread = channel?.threads?.resolve(id, threadId);
+    const thread = await channel?.threads?.resolve(id, threadId);
     const window = JSON.stringify(conversationId(webConversation(id, thread)));
     const now = Date.now();
     for (const [key, session] of sessions) if (!session.pending && session.expires <= now) sessions.delete(key);
     let session = sessions.get(window);
+    // A legacy follow-up can wait for a disconnected stream to finish cleaning up.
+    if (session?.pending?.signal.aborted) {
+      await session.pending.finished;
+      session = sessions.get(window);
+    }
+    if (res.destroyed || req.aborted) return;
     if (session?.pending || budget.onThread(id, thread)) throw problem(409, '上一条消息正在生成，请等待回答。');
     if (!session || session.expires <= now) {
       if (sessions.size >= 300) throw problem(429, '网页会话已满，请稍后重试。');
@@ -357,30 +400,36 @@ function legacyChat(store, channel, lifecycle) {
     const messageId = requestId?.toLowerCase() ?? randomUUID();
     const previous = revises && session.latest;
     const { emit, turn } = streamTurn(res, signal, messageId, streaming, previous);
+    const cleanup = Promise.withResolvers();
     const release = () => {
-      if (session.pending !== controller) return;
-      session.pending = false;
-      budget.legacyPending(id, thread, false);
+      session.pending = undefined;
+      budget.holdThread(id, thread, false);
+      cleanup.resolve();
     };
     const close = () => controller.abort();
-    if (res.destroyed) { close(); return; }
     budget.guard(id, thread, req);
     sessions.set(window, session);
     if (streaming) res.once('close', close);
-    session.pending = controller;
-    budget.legacyPending(id, thread, true);
+    session.pending = { signal, finished: cleanup.promise };
+    budget.holdThread(id, thread, true);
     session.expires = now + 1800000;
-    return traced('web', 'web', traceScope(window), () => serve().finally(() => {
+    try {
+      const result = await traced('web', 'web', traceScope(window), () => serve().finally(release));
+      if (res.headersSent && !res.destroyed) res.end();
+      return result;
+    } finally {
       res.off('close', close);
-      release();
-    }));
+    }
 
     async function serve() {
       return serveAnswer(res, signal, turn, emit, async () => {
         const settings = await store.model();
         signal.throwIfAborted();
         if (settings.mode === 'fixed') throw problem(503, '网页问答需要管理员先启用大模型。');
-        if (channel?.reserve && !channel.reserve(id, thread, messageId)) throw problem(409, '此消息已提交。');
+        if (threadId !== undefined) await channel?.threads?.resolve(id, threadId);
+        signal.throwIfAborted();
+        if (channel?.reserve && !await channel.reserve(id, thread, messageId)) throw problem(409, '此消息已提交。');
+        signal.throwIfAborted();
         session.latest = turn ? turn.memory : undefined;
         return () => answer({ ...settings, mode: mode ?? settings.mode }, question.trim());
       });
@@ -408,7 +457,7 @@ export function webChat(store, channel) {
   if (lifecycle && !lifecycleStates.has(channel)) lifecycleStates.set(channel, lifecycle);
   const legacy = legacyChat(store, channel, lifecycle);
   const handler = async (req, res, id, data = {}, viewer) => {
-    if (req.method === 'GET') return { reminders: channel.reminders(id) };
+    if (req.method === 'GET') return { reminders: await channel.reminders(id) };
     if (data.lifecycle !== 'durable') return legacy(req, res, id, data);
     if (!lifecycle) throw problem(503, '网页任务暂不可用。');
     if (!isUuid(data.requestId)) throw problem(422, '持久任务需要请求编号。');
@@ -417,7 +466,7 @@ export function webChat(store, channel) {
       || (data.mode !== undefined && !['model', 'knowledge'].includes(data.mode))) {
       throw problem(422, '请输入 1–500 字的消息，并使用支持的问答模式。');
     }
-    const threadId = data.threadId === undefined ? undefined : channel.threads.resolve(id, data.threadId);
+    const threadId = data.threadId === undefined ? undefined : await channel.threads.resolve(id, data.threadId);
     return lifecycle.admit(id, { requestId: data.requestId, threadId, question: data.question, mode: data.mode }, req, res, viewer);
   };
   handler.jobs = lifecycle;

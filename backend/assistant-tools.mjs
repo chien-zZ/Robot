@@ -81,7 +81,7 @@ export function turnTools(question, options) {
           return toolFailure(name, 'CURRENT_TIME_REQUIRED', '请先调用 get_current_time 核对当前日期时间。');
         }
         if (name === 'cancel_reminder' || name === 'reschedule_reminder') {
-          const list = session.run('list_reminders', {});
+          const list = await session.run('list_reminders', {});
           if (!list.ok) return toolFailure(name, list.error.code, list.error.message);
           const rows = list.data.reminders;
           const pending = rows.filter(row => row.status === 'pending');

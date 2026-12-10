@@ -16,6 +16,11 @@ def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
     setup.prepare()
     initial = json.loads((setup.STATE / "settings.json").read_text(encoding="utf-8"))["slots"]
     assert initial == []
+    compose_path = setup.STATE / "compose.json"
+    deployed = json.loads(compose_path.read_text(encoding="utf-8"))
+    assert deployed["services"]["database"]["image"] == "pgvector/pgvector:0.8.2-pg16-bookworm"
+    deployed["services"]["database"]["image"] = "postgres:16-alpine"
+    setup.save(compose_path, deployed)
     setup.prepare(3)
     setup.prepare()
 
@@ -27,6 +32,7 @@ def test_remove_middle_then_all_and_allocate_new_slot(tmp_path):
     setup.prepare(removing=middle["id"])
     compose = json.loads((setup.STATE / "compose.json").read_text(encoding="utf-8"))
     assert middle["id"] not in compose["services"]
+    assert compose["services"]["database"]["image"] == "postgres:16-alpine"
     assert settings()["slots"][1]["removing"]
     setup.prepare(removing=middle["id"])
     setup.prepare(forget=middle["id"])

@@ -1,8 +1,8 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
-import { mkdtemp, rmdir, unlink } from 'node:fs/promises';
+import { mkdtemp, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { turnTools } from '../assistant-tools.mjs';
 import { makeFleet } from '../console-fleet.mjs';
@@ -16,6 +16,7 @@ test('多实例私聊创建的提醒按原实例投递，到期撤权或换号�
   const deliveries = [];
   const allowed = new Set(['first/A', 'first/B', 'second/C']);
   const store = {
+    pool: await applicationPool(t),
     allowed: (slot, event) => allowed.has(slot + '/' + event.chat),
     model: () => ({ mode: 'model' }),
     async answer(_config, question, _history, instructions, options) {
@@ -36,13 +37,8 @@ test('多实例私聊创建的提醒按原实例投递，到期撤权或换号�
   }
   const slots = Object.keys(accounts).map(id => ({ id, token: id }));
   const fleet = makeFleet(slots, directory, store, connect);
-  const database = join(directory, 'messages.sqlite3');
-  const db = new DatabaseSync(database, { readOnly: true });
-  t.after(async () => {
-    db.close();
-    await unlink(database);
-    await rmdir(directory);
-  });
+  const db = store.pool;
+  t.after(() => rmdir(directory));
   try {
     for (const key of allowed) {
       const [slot, chat] = key.split('/');
@@ -51,7 +47,7 @@ test('多实例私聊创建的提醒按原实例投递，到期撤权或换号�
       await handlers[slot](event, reply => replies.push(reply));
       assert.match(replies[0], /已创建提醒/u);
     }
-    assert.equal(db.prepare("SELECT count(*) AS count FROM private_reminders WHERE state='pending'").get().count, 3);
+    assert.equal((await db.query("SELECT count(*)::int FROM private_reminders WHERE state='pending'")).rows[0].count, 3);
     allowed.delete('first/B');
     accounts.second = '999';
     t.mock.timers.tick(5000);
@@ -59,6 +55,6 @@ test('多实例私聊创建的提醒按原实例投递，到期撤权或换号�
     await fleet.close();
   }
   assert.deepEqual(deliveries, [['first', 'first', '101', 'A', '交材料']]);
-  const rows = db.prepare('SELECT chat,state FROM private_reminders ORDER BY chat').all();
+  const { rows } = await db.query('SELECT chat,state FROM private_reminders ORDER BY chat');
   assert.deepEqual(rows.map(row => [row.chat, row.state]), [['A', 'sent'], ['B', 'revoked'], ['C', 'revoked']]);
 });

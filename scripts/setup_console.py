@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".qq-console"
 PROJECT = "qq-console-local"
 DATABASE_VOLUME = f"{PROJECT}_database"
+DATABASE_IMAGE = "pgvector/pgvector:0.8.2-pg16-bookworm"
 
 
 def database_name():
@@ -90,9 +91,18 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
     print(f"管理实例 {slots} 个。启动配置已写入 .qq-console/compose.json。")
 
 
+def database_image():
+    compose_path = STATE / "compose.json"
+    if not compose_path.is_file():
+        return DATABASE_IMAGE
+    # Keep the image associated with an existing data directory.
+    deployed = json.loads(compose_path.read_text(encoding="utf-8"))
+    return deployed["services"]["database"]["image"]
+
+
 def write_compose(settings):
     services = {"database": {
-        "image": "postgres:16-alpine", "restart": "unless-stopped",
+        "image": database_image(), "restart": "unless-stopped",
         "environment": {"POSTGRES_DB": database_name(), "POSTGRES_PASSWORD": settings["databasePassword"]},
         "ports": [f"127.0.0.1:{settings['databasePort']}:5432"], "volumes": ["database:/var/lib/postgresql/data"],
     }}
@@ -132,6 +142,7 @@ if __name__ == "__main__":
     operation.add_argument("--enable-wechat", action="store_true")
     operation.add_argument("--deploy-database", action="store_true")
     operation.add_argument("--database-name", action="store_true")
+    operation.add_argument("--database-image", action="store_true")
     args = parser.parse_args()
     if args.deploy_database:
         from setup_console_upgrade import upgrade_console
@@ -139,5 +150,7 @@ if __name__ == "__main__":
         upgrade_console()
     elif args.database_name:
         print(database_name())
+    elif args.database_image:
+        print(database_image())
     else:
         prepare(args.slots, args.mark_removing, args.forget, args.enable_wechat)

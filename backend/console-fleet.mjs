@@ -15,7 +15,7 @@ function webChannel(replies, store) {
     reserve: (id, thread, messageId) => replies.reserve(webConversation(id, thread), messageId),
     async answer(id, messageId, text, settings, turn, thread) {
       let answer;
-      const saved = row => turn?.completeSaved ? turn.completeSaved(row) : replies.threads.note(id, thread);
+      const saved = (row, db) => turn?.completeSaved ? turn.completeSaved(row, db) : replies.threads.note(id, thread, db);
       // Durable requests release their claim in the same transaction as the terminal status.
       const release = turn?.completeSaved ? undefined : () => replies.release(webConversation(id, thread), messageId);
       const event = { ...webConversation(id, thread), sender: id, id: messageId, text, settings, turn, saved, release, webReserved: true };
@@ -151,7 +151,7 @@ function wechatLifecycle(start, revokeReminders) {
     async remove() {
       state.removing = true;
       await state.stop();
-      revokeReminders(state.adapter.slot);
+      await revokeReminders(state.adapter.slot);
       await state.adapter.logout();
     },
     forget() {
@@ -164,10 +164,9 @@ function wechatLifecycle(start, revokeReminders) {
 
 export function makeFleet(slots, directory, store, connect = connectQQ, wechat, wechatRemoving = false) {
   const clients = new Map();
-  const database = join(directory, 'messages.sqlite3');
   const isWechat = slot => Boolean(wx.adapter && slot === wx.adapter.slot);
   const accountKey = (slot, account) => isWechat(slot) ? 'wechat:' + account : account;
-  const replies = replyRuntime(database);
+  const replies = replyRuntime(store.pool);
   const context = { replies, store, current, accountKey };
   function add(slot) {
     if (clients.has(slot.id)) return;
@@ -179,7 +178,7 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat, 
     clients.set(slot.id, client);
   }
   const wx = wechatLifecycle(
-    adapter => startWechat(managedHandler(adapter.slot, 'wechat', context), { database, request: adapter.request }),
+    adapter => startWechat(managedHandler(adapter.slot, 'wechat', context), { pool: store.pool, request: adapter.request }),
     slot => replies.reminders.revokeSlot(slot),
   );
   slots.forEach(add);

@@ -4,17 +4,17 @@ import asyncio
 import json
 import os
 import sys
-from pathlib import Path
 
 import httpx
 
 from .api import create_app
+from .db import configured_database
 
 
 async def main() -> None:
     request = json.loads(sys.stdin.buffer.readline())
     body = sys.stdin.buffer.read()
-    app = create_app(Path(sys.argv[1]), os.environ["MYPROJECT_KB_SERVICE_TOKEN"])
+    app = create_app(configured_database(), os.environ["MYPROJECT_KB_SERVICE_TOKEN"])
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://robot.internal") as client:

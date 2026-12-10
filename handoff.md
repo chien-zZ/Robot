@@ -3081,3 +3081,14 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/qa-web-chat/review-dec10/local-db-readonly.txt、account-role-check.txt。python scripts/check_quality.py（退出 0，零新增违规）。
 - 影响：本地工作区；隔离测试服务已关闭。git apply --reverse --check tmp/qa-web-chat/integration-dec10/delivery.patch 已通过；交接与计划独立。未发布或重启正在使用的业务后端。
 - 遗留：旧版已中断且未落库的首问无法还原；服务端重启后需手动重试。合并后的总补丁超过 P04；既有 React 聊天外壳缩短后仍超过 P02 的 80 行。验收使用合成模型。
+
+## 2026-12-10 · 应用数据统一到 PostgreSQL
+- 时间：2026-12-10 17:03（北京时间）。分支：main。基线：93d139ae766b34943872eb8fb32e39becbd013e2。
+- 目标：将网页对话、账号、渠道状态、提醒、追踪、知识库及差旅工单统一到 PostgreSQL。
+- 关键决策：复用管理台 Alembic、Node 连接池和现有备份机制；固定 PostgreSQL 16 与 pgvector 0.8.2。向量查询先做权限、模型和维度过滤，再按精确余弦距离排序。旧聊天、知识和独立工单历史不导入。
+- 结果：统一初始化到 `0010_workflow_storage`；隔离实例重复初始化、整库备份恢复、管理台与网页监听、合成 QQ、未配置微信启动、知识 API/CLI、追踪 CLI 和网页请求恢复锁通过。新启动无 SQLite 文件。
+- 改动文件：`backend/`、`scripts/setup_console*.py`、`scripts/prepare_console.sh`、`README.md`、`docs/`、`frontend/src/showcase-data.js`、`AGENTS.md`、`_bmad-output/plan-unified-postgresql.md` 与本记录。
+- 证据：`cd backend && ..\.venv\Scripts\python -m pytest` 退出 0，6 项含 Node，`tmp/delegate/20261210-170223-host-backend.log`；`cd backend/knowledge && uv run --locked --extra dev pytest` 退出 0，183 项，`tmp/delegate/20261210-164825-host-knowledge.log`。Windows 命名管道限制通过宿主机预建隔离测试库处理。
+- 证据：`cd frontend && npm run build && npm test` 退出 0，108 项，`tmp/delegate/20261210-163653-host-frontend.log`。设置 `PYTHONPATH=D:/Robot/.venv/Lib/site-packages` 后在根目录执行 `python backend/tests/console_database_cutover.py`，退出 0，`tmp/console-pgvector-slice/host-cutover-verified.log`。Linux 启动流程见同目录 `host-linux-final.log`。
+- 影响：改造仅保留在工作区，未提交或推送，未操作现有数据库、SQLite 文件、登录卷或 `.env`。按相反顺序应用 `tmp/delegate/` 中 `20261210-165245-backend.patch`、`20261210-163712-backend.patch`、`20261210-163624-frontend.patch`、`20261210-143753-backend.patch`、`20261210-142157-backend.patch` 的反向补丁可撤销产品改动，治理和记录另行处理。
+- 遗留：未在目标服务器上线，未以真实 QQ/微信账号或真实模型验收；上线前按部署指南备份，尤其保管部署密钥和登录卷。

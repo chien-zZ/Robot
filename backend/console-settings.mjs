@@ -31,13 +31,16 @@ export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
   return { settings, adminPort, webChatPort };
 }
 
-export function createConsolePool(settings) {
-  return new pg.Pool({
+export function databaseOptions(settings) {
+  return {
     host: '127.0.0.1',
     port: settings.databasePort,
     user: 'postgres',
     database: databaseName,
     password: settings.databasePassword,
-    connectionTimeoutMillis: 3500,
-  });
+  };
+}
+
+export function createConsolePool(settings) {
+  return new pg.Pool({ ...databaseOptions(settings), connectionTimeoutMillis: 3500 });
 }

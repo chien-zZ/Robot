@@ -1,10 +1,10 @@
+import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { consoleServer } from '../console-api.mjs';
 import { makeFleet } from '../console-fleet.mjs';
@@ -22,17 +22,16 @@ test('管理接口仅清理已确认的当前账号会话，包括群内各成�
   } };
   const wechat = { slot: 'wx', current: async () => ({ account: event.account }), directoryList: async () => [{ id: event.chat }],
     request: async () => ({ authenticated: false }) };
-  const fleet = makeFleet([{ id: 'qq' }], dir, { grants: () => new Set() }, () => client, wechat);
+  const db = await applicationPool(t);
+  const fleet = makeFleet([{ id: 'qq' }], dir, { pool: db, grants: () => new Set() }, () => client, wechat);
   t.after(() => fleet.close());
-  const db = new DatabaseSync(join(dir, 'messages.sqlite3'));
-  t.after(() => db.close());
   const memory = conversationMemory(db);
   const windows = [key({}), key({ kind: 'group' }), key({ platform: 'wechat' }), key({ account: '789' }), key({ chat: 'other' })];
   for (const window of windows) {
     for (const member of ['a', 'b']) {
       const pref = { op: 'set', topic: '饮品', value: '茶' };
-      memory.applyPreference(window, member, '', 'source', [], pref);
-      memory.remember(window, '旧问题' + windows.indexOf(window) + member, '旧回答', member, [pref]);
+      await memory.applyPreference(window, member, '', 'source', pref);
+      await memory.remember(window, '旧问题' + windows.indexOf(window) + member, '旧回答', member, [pref]);
     }
   }
   const server = consoleServer({ fleet, auth: accountFixture().auth }).listen(0, '127.0.0.1');
@@ -60,7 +59,7 @@ test('管理接口仅清理已确认的当前账号会话，包括群内各成�
     const result = await history(slot, { kind });
     assert.deepEqual(await result.json(), ['a', 'b'].map(member => ({ question: '旧问题' + index + member, reply: '旧回答' })));
   }
-  assert.equal(db.prepare('SELECT count(*) AS n FROM conversation_turns').get().n, 10);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM conversation_turns')).rows[0].n, 10);
   assert.equal((await clear('qq')).status, 200);
   assert.deepEqual(await (await history('qq')).json(), []);
   assert.equal((await clear('qq')).status, 200);
@@ -68,14 +67,14 @@ test('管理接口仅清理已确认的当前账号会话，包括群内各成�
   for (const window of windows) {
     const remaining = [windows[1], windows[2]].includes(window) ? 0 : 2;
     for (const table of ['conversation_turns', 'preferences']) {
-      assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table + ' WHERE window=?').get(window).n, remaining);
+      assert.equal((await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE window_key=$1`, [window])).rows[0].n, remaining);
     }
   }
-  assert.equal(db.prepare('SELECT count(*) AS n FROM preference_turns').get().n, 6);
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM preference_turns')).rows[0].n, 6);
 });
 
-test('清理与在途回复顺序执行，下一条从空记忆开始，重投旧消息仍去重', async () => {
-  const runtime = replyRuntime(':memory:');
+test('清理与在途回复顺序执行，下一条从空记忆开始，重投旧消息仍去重', async t => {
+  const runtime = replyRuntime(await applicationPool(t));
   const config = { qq: { friends: [event.chat] }, reply: { mode: 'model' } };
   const seen = [];
   const started = Promise.withResolvers();

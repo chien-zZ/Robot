@@ -1,3 +1,4 @@
+import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -11,9 +12,9 @@ import { startWechat } from '../wechat.mjs';
 
 test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和发件箱', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'robot-wx-'));
-  const database = join(dir, 'test.sqlite3');
+  const pool = await applicationPool(t);
   const config = { wechat: { groups: ['room'], friends: ['alice'] }, reply: { mode: 'model' } };
-  const handle = createHandler(config, ':memory:', async () => '（该消息为机器人自动回复）\n# 收到\n\n```js\n  a * b\n```');
+  const handle = createHandler(config, pool, async () => '（该消息为机器人自动回复）\n# 收到\n\n```js\n  a * b\n```');
   const events = [], messages = new Map(), sent = [];
   let drained = '0', failOnce = true;
   function add(chat, mentions, extra = {}, origin = 'live') {
@@ -56,7 +57,7 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   });
   const credential = join(dir, 'console.env');
   await writeFile(credential, 'AGENT_WECHAT_TOKEN=test');
-  const options = { database, request: hubRequest(credential, '127.0.0.1:' + server.address().port), interval: 20 };
+  const options = { pool, request: hubRequest(credential, '127.0.0.1:' + server.address().port), interval: 20 };
   const self = { state: 'known', self: true, all: false };
   stop = await startWechat(handle, options);
   add('alice');
@@ -70,6 +71,8 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   add('alice');
   stop = await startWechat(handle, options);
   await t.waitFor(() => assert.equal(drained, '7'), { timeout: 4000 });
+  const { rows } = await pool.query('SELECT cursor::text FROM wx_progress');
+  assert.deepEqual(rows, [{ cursor: '7' }]);
   const expected = '（该消息为机器人自动回复）\n收到\n\n  a * b';
   assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', expected], ['room', expected], ['alice', expected]]);
   assert.equal(new Set(sent.map(x => x.key)).size, 3);

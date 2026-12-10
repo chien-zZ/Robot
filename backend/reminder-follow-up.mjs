@@ -28,19 +28,19 @@ function requestedTime(match) {
   return [hour, minute].map(value => String(value).padStart(2, '0')).join(':');
 }
 
-function reschedule(session, item, dueAt) {
-  const change = session.run('reschedule_reminder', { code: item.code, dueAt });
+async function reschedule(session, item, dueAt) {
+  const change = await session.run('reschedule_reminder', { code: item.code, dueAt });
   if (!change.ok) return { reply: change.error.message };
   const next = beijing.format(new Date(dueAt));
   return { reply: `已把「${item.text}」从北京时间 ${beijing.format(new Date(item.dueAt))} 改到 ${next}。\n编号 ${item.code}` };
 }
 
-export function reminderFollowUp(session, text, previous) {
+export async function reminderFollowUp(session, text, previous) {
   if (!session) return;
   const match = text.match(clock);
   const proposal = confirm.test(text) ? previous?.proposal : undefined;
   if (!match && !proposal) return;
-  const result = session.run('list_reminders', {});
+  const result = await session.run('list_reminders', {});
   if (!result.ok) return { reply: result.error.message };
   const pending = result.data.reminders.filter(item => item.status === 'pending');
   if (proposal) {

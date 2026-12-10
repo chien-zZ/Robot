@@ -1,28 +1,26 @@
-import sqlite3
-from pathlib import Path
 
 from fastapi import HTTPException
 
-from .db import check_revision, connect, write_transaction
+from .db import Connection, Row, check_revision, connect, write_transaction
 from .http_contract import Caller
 
 
 def folder_ancestors(
-    db: sqlite3.Connection, workspace: str, folder_ids: set[str]
+    db: Connection, workspace: str, folder_ids: set[str]
 ) -> dict[str, list[dict]]:
     """在当前读快照中批量读取指定目录的祖先，按从顶层到直接父级的顺序排列。"""
     if not folder_ids:
         return {}
-    placeholders = ", ".join("?" for _ in folder_ids)
+    placeholders = ", ".join("%s" for _ in folder_ids)
     rows = db.execute(
         f"""
         WITH RECURSIVE ancestors(leaf, id, name, parent_id, depth) AS (
             SELECT id, id, name, parent_id, 0 FROM folders
-            WHERE workspace = ? AND id IN ({placeholders})
+            WHERE workspace = %s AND id IN ({placeholders})
             UNION ALL
             SELECT a.leaf, f.id, f.name, f.parent_id, a.depth + 1
             FROM folders f JOIN ancestors a ON a.parent_id = f.id
-            WHERE f.workspace = ?
+            WHERE f.workspace = %s
         )
         SELECT leaf, id, name, parent_id FROM ancestors ORDER BY leaf, depth DESC
         """,
@@ -36,7 +34,7 @@ def folder_ancestors(
 
 
 def attach_folder_paths(
-    db: sqlite3.Connection, workspace: str, rows: list[sqlite3.Row]
+    db: Connection, workspace: str, rows: list[Row]
 ) -> list[dict]:
     """只为已通过文档读权限检查的引用读取当前分类，同目录的片段共用路径。"""
     paths = folder_ancestors(
@@ -52,50 +50,49 @@ def attach_folder_paths(
     return citations
 
 
-def list_folders(path: Path, caller: Caller) -> list[dict]:
+def list_folders(path: str, caller: Caller) -> list[dict]:
     """返回工作区内所有文件夹，供目录选择器按层级渲染。"""
     with connect(path, readonly=True) as db:
-        db.execute("BEGIN")
         check_revision(db)
         rows = db.execute(
-            "SELECT id, name, parent_id FROM folders WHERE workspace = ? ORDER BY name, id",
+            "SELECT id, name, parent_id FROM folders WHERE workspace = %s ORDER BY name, id",
             (caller.workspace,),
         ).fetchall()
     return [dict(row) for row in rows]
 
 
-def rename_folder(path: Path, caller: Caller, folder_id: str, name: str) -> dict:
+def rename_folder(path: str, caller: Caller, folder_id: str, name: str) -> dict:
     """重命名目录，保持同一父目录下的名称唯一。"""
     with write_transaction(path) as db:
         row = db.execute(
-            "SELECT id, name, parent_id FROM folders WHERE id = ? AND workspace = ?",
+            "SELECT id, name, parent_id FROM folders WHERE id = %s AND workspace = %s",
             (folder_id, caller.workspace),
         ).fetchone()
         if row is None:
             raise HTTPException(404, "Folder not found")
         if row["name"] != name and db.execute(
-            "SELECT 1 FROM folders WHERE workspace = ? AND parent_id IS ? AND name = ? AND id != ?",
+            "SELECT 1 FROM folders WHERE workspace = %s AND parent_id IS NOT DISTINCT FROM %s AND name = %s AND id != %s",
             (caller.workspace, row["parent_id"], name, folder_id),
         ).fetchone():
             raise HTTPException(409, "Folder name already exists in this location")
         db.execute(
-            "UPDATE folders SET name = ? WHERE id = ? AND workspace = ?",
+            "UPDATE folders SET name = %s WHERE id = %s AND workspace = %s",
             (name, folder_id, caller.workspace),
         )
         return {"id": folder_id, "name": name, "parent_id": row["parent_id"]}
 
 
-def folder_subtree(db: sqlite3.Connection, workspace: str, folder_id: str) -> list[sqlite3.Row]:
+def folder_subtree(db: Connection, workspace: str, folder_id: str) -> list[Row]:
     """按深度从浅到深返回目标目录及其全部后代目录。"""
     rows = db.execute(
         """
         WITH RECURSIVE subtree(id, name, parent_id, depth) AS (
             SELECT id, name, parent_id, 0 FROM folders
-            WHERE workspace = ? AND id = ?
+            WHERE workspace = %s AND id = %s
             UNION ALL
             SELECT f.id, f.name, f.parent_id, s.depth + 1
             FROM folders f JOIN subtree s ON f.parent_id = s.id
-            WHERE f.workspace = ?
+            WHERE f.workspace = %s
         )
         SELECT id, name, parent_id, depth FROM subtree ORDER BY depth ASC, name ASC, id ASC
         """,
@@ -106,10 +103,9 @@ def folder_subtree(db: sqlite3.Connection, workspace: str, folder_id: str) -> li
     return rows
 
 
-def folder_delete_preview(path: Path, caller: Caller, folder_id: str) -> dict:
+def folder_delete_preview(path: str, caller: Caller, folder_id: str) -> dict:
     """汇总删除目录时会同步删除的子目录和文档清单，供二次确认弹窗展示。"""
     with connect(path, readonly=True) as db:
-        db.execute("BEGIN")
         check_revision(db)
         nodes = folder_subtree(db, caller.workspace, folder_id)
         root = dict(nodes[0])
@@ -121,11 +117,11 @@ def folder_delete_preview(path: Path, caller: Caller, folder_id: str) -> dict:
             rel_paths[node["id"]] = rel
             subfolders.append({"id": node["id"], "name": node["name"], "path": rel})
         folder_ids = [node["id"] for node in nodes]
-        placeholders = ", ".join("?" for _ in folder_ids)
+        placeholders = ", ".join("%s" for _ in folder_ids)
         docs = db.execute(
             f"""
             SELECT id, filename, display_name, folder_id, owner FROM documents
-            WHERE workspace = ? AND folder_id IN ({placeholders})
+            WHERE workspace = %s AND folder_id IN ({placeholders})
             ORDER BY coalesce(display_name, filename), id
             """,
             (caller.workspace, *folder_ids),
@@ -153,14 +149,14 @@ def folder_delete_preview(path: Path, caller: Caller, folder_id: str) -> dict:
     }
 
 
-def delete_folder_tree(path: Path, caller: Caller, folder_id: str, remove_doc) -> int:
+def delete_folder_tree(path: str, caller: Caller, folder_id: str, remove_doc) -> int:
     """在同一写事务中级联删除目录下的所有文档和子目录。"""
     with write_transaction(path) as db:
         nodes = folder_subtree(db, caller.workspace, folder_id)
         folder_ids = [node["id"] for node in nodes]
-        placeholders = ", ".join("?" for _ in folder_ids)
+        placeholders = ", ".join("%s" for _ in folder_ids)
         docs = db.execute(
-            f"SELECT id, owner FROM documents WHERE workspace = ? AND folder_id IN ({placeholders})",
+            f"SELECT id, owner FROM documents WHERE workspace = %s AND folder_id IN ({placeholders})",
             (caller.workspace, *folder_ids),
         ).fetchall()
         if any(doc["owner"] != caller.principal for doc in docs):
@@ -168,5 +164,5 @@ def delete_folder_tree(path: Path, caller: Caller, folder_id: str, remove_doc) -
         for doc in docs:
             remove_doc(db, doc["id"])
         for node in reversed(nodes):
-            db.execute("DELETE FROM folders WHERE id = ? AND workspace = ?", (node["id"], caller.workspace))
+            db.execute("DELETE FROM folders WHERE id = %s AND workspace = %s", (node["id"], caller.workspace))
         return len(docs)

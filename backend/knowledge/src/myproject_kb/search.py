@@ -1,13 +1,10 @@
 import json
 import re
-import sqlite3
-import struct
 from heapq import nlargest
-from math import fsum, sqrt
-from pathlib import Path
+from math import sqrt
 
-from .db import connect
-from .embedding import EmbeddingClient, EmbeddingUnavailable, Vector, vector_dimensions
+from .db import Connection, Row, connect
+from .embedding import EmbeddingClient, Vector, vector_dimensions, vector_literal
 from .folders import attach_folder_paths
 from .vector_v1 import features, terms
 
@@ -17,7 +14,7 @@ CITATION_FIELDS = """
     d.id AS document_id, d.filename, c.ordinal, c.page, c.line_start, c.line_end, c.text,
     d.folder_id, c.section_path
 """
-VISIBLE = "d.workspace = ? AND (d.visibility = 'workspace' OR d.owner = ?)"
+VISIBLE = "d.workspace = %s AND (d.visibility = 'workspace' OR d.owner = %s)"
 LIMIT = 5
 RRF_OFFSET = 60
 DENSE_MIN_COSINE = 0.65
@@ -37,18 +34,18 @@ def document_scope(
     if chunk_ordinal is not None:
         if document_id is None or folder_id is not None:
             raise ValueError("Chunk scope requires a document")
-        return VISIBLE + " AND d.id = ? AND c.ordinal = ?", (*acl, document_id, chunk_ordinal)
+        return VISIBLE + " AND d.id = %s AND c.ordinal = %s", (*acl, document_id, chunk_ordinal)
     if document_id is not None:
-        return VISIBLE + " AND d.id = ?", (*acl, document_id)
+        return VISIBLE + " AND d.id = %s", (*acl, document_id)
     if folder_id == "root":
         return VISIBLE + " AND d.folder_id IS NULL", acl
     if folder_id is not None:
-        return VISIBLE + " AND d.folder_id = ?", (*acl, folder_id)
+        return VISIBLE + " AND d.folder_id = %s", (*acl, folder_id)
     return VISIBLE, acl
 
 
 def retrieve(
-    path: Path,
+    path: str,
     acl: tuple[str, str],
     question: str,
     embedding: EmbeddingClient | None = None,
@@ -56,11 +53,11 @@ def retrieve(
     folder_id: str | None = None,
     chunk_ordinal: int | None = None,
 ) -> list[dict]:
-    """仅可见片段已有索引时发送问题，外部请求期间不保留 SQLite 读事务。"""
+    """仅可见片段已有索引时发送问题，外部请求期间不保留 PostgreSQL 读事务。"""
     visible, params = document_scope(acl, document_id, folder_id, chunk_ordinal)
 
-    def require_chunk(db: sqlite3.Connection) -> None:
-        """区分有效片段缺少依据与片段不可访问，并避免绑定超出 SQLite 范围的整数。"""
+    def require_chunk(db: Connection) -> None:
+        """区分有效片段缺少依据与片段不可访问，并避免绑定超出 PostgreSQL 范围的整数。"""
         if chunk_ordinal is None:
             return
         if (
@@ -77,77 +74,57 @@ def retrieve(
     if embedding is not None:
         signature = embedding.signature
         with connect(path, readonly=True) as db:
-            db.execute("BEGIN")
             require_chunk(db)
             indexed = db.execute(
                 f"""
                 SELECT 1 FROM chunk_embeddings e JOIN chunks c ON c.id = e.chunk_id
                 JOIN documents d ON d.id = c.document_id
-                WHERE {visible} AND e.signature = ? LIMIT 1
+                WHERE {visible} AND e.signature = %s LIMIT 1
                 """,
                 (*params, signature),
             ).fetchone()
         if indexed:
             dense_query = (signature, embedding.vectors([question], timeout=4)[0])
     with connect(path, readonly=True) as db:
-        db.execute("BEGIN")
         require_chunk(db)
         rows = evidence(db, acl, question, dense_query, document_id, folder_id, chunk_ordinal)
         return attach_folder_paths(db, acl[0], rows)
 
 
 def dense_candidates(
-    db: sqlite3.Connection,
+    db: Connection,
     visible: str,
     params: tuple[str | int, ...],
     signature: str,
     query: Vector,
-) -> list[sqlite3.Row]:
+) -> list[Row]:
     """只将同一模型的可读向量送去比较，返回候选时只保留引用字段。"""
-    dimensions = vector_dimensions(query)
-    decode = struct.Struct(f"<{dimensions}f")
-    query_values = decode.unpack(query)
-    rows = db.execute(
+    return db.execute(
         f"""
-        SELECT c.id AS chunk_id, e.dimensions, e.vector
-        FROM chunk_embeddings e JOIN chunks c ON c.id = e.chunk_id
-        JOIN documents d ON d.id = c.document_id
-        WHERE {visible} AND e.signature = ?
+        WITH eligible AS MATERIALIZED (
+            SELECT c.id AS chunk_id, {CITATION_FIELDS}, e.vector
+            FROM chunk_embeddings e JOIN chunks c ON c.id = e.chunk_id
+            JOIN documents d ON d.id = c.document_id
+            WHERE {visible} AND e.signature = %s AND e.dimensions = %s
+        ), scored AS (
+            SELECT eligible.*, vector <=> %s::vector AS distance FROM eligible
+        )
+        SELECT chunk_id, document_id, filename, ordinal, page, line_start, line_end, text, folder_id, section_path
+        FROM scored WHERE distance <= %s ORDER BY distance, chunk_id LIMIT %s
         """,
-        (*params, signature),
-    )
-
-    def candidates():
-        for row in rows:
-            if row["dimensions"] != dimensions:
-                raise EmbeddingUnavailable("Embedding model changed dimensions")
-            vector = decode.unpack(row["vector"])
-            cosine = fsum(left * right for left, right in zip(query_values, vector, strict=True))
-            if cosine >= DENSE_MIN_COSINE:
-                yield cosine, -row["chunk_id"]
-
-    return [
-        db.execute(
-            f"""
-            SELECT c.id AS chunk_id, {CITATION_FIELDS}
-            FROM chunks c JOIN documents d ON d.id = c.document_id
-            WHERE c.id = ? AND {visible}
-            """,
-            (-negative_id, *params),
-        ).fetchone()
-        for _, negative_id in nlargest(LIMIT, candidates())
-    ]
+        (*params, signature, vector_dimensions(query), vector_literal(query), 1 - DENSE_MIN_COSINE, LIMIT),
+    ).fetchall()
 
 
 def evidence(
-    db: sqlite3.Connection,
+    db: Connection,
     acl: tuple[str, str],
     question: str,
     dense_query: tuple[str, Vector] | None = None,
     document_id: str | None = None,
     folder_id: str | None = None,
     chunk_ordinal: int | None = None,
-) -> list[sqlite3.Row]:
+) -> list[Row]:
     """在同一次读事务中按授权范围合并关键词、规则向量和模型向量的结果。"""
     visible, params = document_scope(acl, document_id, folder_id, chunk_ordinal)
     dense = dense_candidates(db, visible, params, *dense_query) if dense_query else []
@@ -155,17 +132,16 @@ def evidence(
     keys = set(terms(query))
     if not keys or len(keys) > 64:
         return dense
-    match = " AND ".join(f'"{key}"' for key in sorted(keys))
     exact = db.execute(
         f"""
         SELECT c.id AS chunk_id, {CITATION_FIELDS}
-        FROM chunk_index JOIN chunks c ON c.id = chunk_index.rowid
+        FROM chunks c
         JOIN documents d ON d.id = c.document_id
-        WHERE {visible} AND chunk_index MATCH ?
+        WHERE {visible} AND c.terms @> %s::text[]
         ORDER BY length(c.text), c.id
-        LIMIT ?
+        LIMIT %s
         """,
-        (*params, match, LIMIT),
+        (*params, sorted(keys), LIMIT),
     ).fetchall()
 
     query_features = features(query)
@@ -189,7 +165,7 @@ def evidence(
 
     vectors = [row for _, _, row in nlargest(LIMIT, candidates())]
     scores: dict[int, float] = {}
-    rows: dict[int, sqlite3.Row] = {}
+    rows: dict[int, Row] = {}
     for weight, ranked in ((2, exact), (1, vectors), (1, dense)):
         for rank, row in enumerate(ranked, 1):
             chunk_id = row["chunk_id"]

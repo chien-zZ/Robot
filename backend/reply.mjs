@@ -9,7 +9,6 @@ import {
   traceScope,
   TraceCleanupUnavailable,
 } from './agent-trace.mjs';
-import { DatabaseSync } from 'node:sqlite';
 import { conversationId, conversationMemory, speakerPrefix, userText } from './conversation.mjs';
 import { webThreads } from './web-threads.mjs';
 import { preferenceIntent } from './preferences.mjs';
@@ -52,41 +51,39 @@ function replyRules(reply, outputFormat) {
   return [rules, reply.systemPrompt, replyFormatRule(outputFormat)].filter(Boolean).join('\n\n');
 }
 
-export function createHandler(config, database, answer, review) {
-  return replyRuntime(database).handler(config, answer, review);
+export function createHandler(config, pool, answer, review) {
+  return replyRuntime(pool).handler(config, answer, review);
 }
 
 const dedupKey = (conversation, id) => JSON.stringify([...conversation, id]);
 
-export function replyRuntime(database) {
-  const db = new DatabaseSync(database);
-  db.exec('PRAGMA busy_timeout=5000');
-  db.exec('CREATE TABLE IF NOT EXISTS handled (key TEXT PRIMARY KEY)');
-  const claim = db.prepare('INSERT OR IGNORE INTO handled VALUES (?)');
-  const release = db.prepare('DELETE FROM handled WHERE key=?');
-  const reserve = (event, id) => Boolean(claim.run(dedupKey(conversationId(event), id)).changes);
-  const unreserve = (event, id) => release.run(dedupKey(conversationId(event), id));
-  const memory = conversationMemory(db);
-  const reminders = new ReminderService(db);
-  const threads = webThreads(db, window => {
-    reminders.clearContext.run(window);
-    clearTraceScope(traceScope(window));
+export function replyRuntime(pool) {
+  const claim = async (key, db = pool) => Boolean((await db.query('INSERT INTO handled VALUES ($1) ON CONFLICT DO NOTHING', [key])).rowCount);
+  const release = (key, db = pool) => db.query('DELETE FROM handled WHERE key=$1', [key]);
+  const reserve = (event, id, db) => claim(dedupKey(conversationId(event), id), db);
+  const unreserve = (event, id, db) => release(dedupKey(conversationId(event), id), db);
+  const memory = conversationMemory(pool);
+  const reminders = new ReminderService(pool);
+  const threads = webThreads(pool, async (window, db) => {
+    await reminders.clearContext(window, db);
+    await clearTraceScope(traceScope(window), db);
   }, { reserve, release: unreserve });
   return {
     reminders,
     threads,
     reserve,
     release: unreserve,
-    async close() { await reminders.stop(); await memory.drain(); if (db.isOpen) db.close(); },
+    async close() { await reminders.stop(); await memory.drain(); },
     handler: (config, answer, review, slot = '') => replyHandler({ claim, release, memory, reminders, slot }, config, answer, review),
     transcript: event => memory.transcript(JSON.stringify(conversationId(event))),
     clearMemory(event, checkTarget) {
       const window = JSON.stringify(conversationId(event));
       return memory.inOrder(window, async () => {
         await checkTarget();
-        clearTraceScope(traceScope(window));
-        memory.clear(window);
-        reminders.clearContext.run(window);
+        await memory.clear(window, async db => {
+          await clearTraceScope(traceScope(window), db);
+          await reminders.clearContext(window, db);
+        });
       });
     },
   };
@@ -98,17 +95,17 @@ function eligible(whitelist, event) {
     : event.kind === 'friend' && whitelist.friends.includes(event.sender);
 }
 
-function admitReply(current, event, claim, key) {
+async function admitReply(current, event, claim, key) {
   if (!current) { record('routing', 'not_authorized'); return false; }
   if (!eligible(current[event.platform], event)) { record('routing', 'not_eligible'); return false; }
-  if (!event.webReserved && !claim.run(key).changes) { record('routing', 'duplicate'); return false; }
+  if (!event.webReserved && !await claim(key)) { record('routing', 'duplicate'); return false; }
   record('routing', current.reply?.mode ?? 'unknown');
   return true;
 }
 
-function commitReminder(session) {
+async function commitReminder(session) {
   try {
-    const code = session.commit();
+    const code = await session.commit();
     record('reminder', 'committed', { code: session.code });
     return { code };
   } catch {
@@ -136,7 +133,7 @@ async function commitActions(authorized, preference, reminder, signal) {
     return { blocked: true };
   }
   signal.throwIfAborted();
-  preference?.();
+  await preference?.();
   return reminder ? commitReminder(reminder) : {};
 }
 
@@ -150,16 +147,16 @@ async function preparePreference(event, window, memory, complete, authorized) {
   const prefix = speakerPrefix(event, window);
   const text = (event.text ?? '').trim();
   const input = prefix ? text.replace(/^@\S+\s+/u, '') : text;
-  const prefs = memory.profiles.list(window, event.sender);
+  const prefs = await memory.profiles.list(window, event.sender);
   const action = await preferenceIntent(input, prefs, () => memory.ownRecent(window, prefix, event.turn?.previous?.row),
     (data, instructions) => complete(data, instructions, 'preference'));
   if (!action) return { selected: memory.profiles.select(prefs, input) };
-  const apply = () => memory.applyPreference(window, event.sender, prefix, event.id, prefs, action);
+  const apply = () => memory.applyPreference(window, event.sender, prefix, event.id, action);
   if (action.op === 'set') return { action, pendingPreference: apply };
   if (action.op === 'forget' || action.op === 'clear') {
     if (authorized && !await authorized()) return { blocked: true };
-    clearTraceScope(traceScope(window));
-    apply();
+    await clearTraceScope(traceScope(window));
+    await apply();
   }
   return { action };
 }
@@ -201,20 +198,21 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
   async function finish(send, reply, window, context, turn) {
     // An interrupted send may already have reached the recipient. Keep the claim.
     if (await deliver(send, reply) === false) return;
-    if (context) reminders.saveContext.run(window, slot, JSON.stringify(context));
+    if (context) await reminders.saveContext(window, slot, JSON.stringify(context));
     if (turn) {
-      const row = memory.remember(window, turn.question, reply, turn.sender, turn.selected, {
-        replaced: turn.web?.previous?.row, saved: turn.saved,
+      const row = await memory.remember(window, turn.question, reply, turn.sender, turn.selected, {
+        replaced: turn.web?.previous?.row, beforeSave: turn.web?.beforeSave,
+        saved: turn.saved, requestId: turn.web?.completeSaved ? turn.web.memory.id : undefined,
       });
       if (turn.web) turn.web.memory.row = row;
     }
   }
 
-  function rejected(reason, web, send, authorized, session, pendingReminder, previous, window) {
+  async function rejected(reason, web, send, authorized, session, pendingReminder, previous, window) {
     if (web && reason === 'service') throw Error('审核服务暂时不可用');
     if (web && reason === 'policy') web.block();
     if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
-    if (previous && reason === 'service') reminders.restoreContext.run(window, slot, previous.context);
+    if (previous && reason === 'service') await reminders.restoreContext(window, slot, previous.context);
     if (web) {
       const notice = '更正：' + (replyFallback[reason] ?? replyFallback.facts);
       if (web.completeSaved) throw problem(422, notice);
@@ -228,7 +226,7 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     if (web) signal.throwIfAborted();
     if (web?.previous?.row != null) web.memory.row = web.previous.row;
     const current = typeof config === 'function' ? await config(event) : config;
-    if (!admitReply(current, event, claim, key)) return;
+    if (!await admitReply(current, event, claim, key)) return;
     const model = ['model', 'knowledge'].includes(current.reply?.mode);
     const question = model ? userText(event, window) : event.text;
     const modelSession = createModelSession();
@@ -238,9 +236,9 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       if (model && review) signal.throwIfAborted();
       const raw = (event.text ?? '').trim().replace(/^@\S+\s+/u, '');
       const ownChat = event.kind === 'friend' && event.chat === event.sender;
-      previous = ownChat ? reminders.takeContext.get(window, slot) : undefined;
+      previous = ownChat ? await reminders.takeContext(window, slot) : undefined;
       const session = model && ownChat ? reminders.session(event, slot) : undefined;
-      const followUp = reminderFollowUp(session, raw, previous && JSON.parse(previous.context));
+      const followUp = await reminderFollowUp(session, raw, previous && JSON.parse(previous.context));
       const knowledge = model && !followUp && knowledgeQuestion(current.reply.mode, raw) !== undefined;
       let evidence;
       let history = [];
@@ -250,7 +248,7 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
           if (preference.blocked) return;
           ({ action, pendingPreference, selected = [] } = preference);
         }
-        history = model && !action ? memory.history(window, question, event.sender, selected, web?.previous?.row) : [];
+        history = model && !action ? await memory.history(window, question, event.sender, selected, web?.previous?.row) : [];
         const opt = answerOptions(model, review, web, raw, event, session, signal, budget, modelSession);
         evidence = opt.evidence;
         reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, opt.options);
@@ -293,9 +291,9 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
       if (!web && model && review && (signal.aborted || error.name === 'TimeoutError')) {
         return deliverFallback(send, authorized, 'service', signal.aborted);
       }
-      if (event.webReserved) event.release?.();
-      else release.run(key);
-      if (previous) reminders.restoreContext.run(window, slot, previous.context);
+      if (event.webReserved) await event.release?.();
+      else await release(key);
+      if (previous) await reminders.restoreContext(window, slot, previous.context);
       throw error;
     }
     const turn = model && !action ? { question, sender: event.sender, selected, web, saved: event.saved } : undefined;
@@ -308,8 +306,8 @@ function replyHandler({ claim, release, memory, reminders, slot }, config, answe
     const window = JSON.stringify(id);
     const timeout = AbortSignal.timeout(modelTimeout);
     const signal = event.platform === 'web' && event.turn ? AbortSignal.any([timeout, event.turn.signal]) : timeout;
-    return traced(event.platform, slot, traceScope(window), () =>
-      memory.inOrder(window, () => respond(event, send, window, dedupKey(id, event.id), authorized, signal, modelBudget())));
+    return memory.inOrder(window, () => traced(event.platform, slot, traceScope(window), () =>
+      respond(event, send, window, dedupKey(id, event.id), authorized, signal, modelBudget())));
   };
 }
 

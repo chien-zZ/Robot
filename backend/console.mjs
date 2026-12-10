@@ -14,7 +14,7 @@ import { accountNavigation, chatServer, consoleServer } from './console-api.mjs'
 import { knowledgeRuntime } from './knowledge-runtime.mjs';
 import { hasWechatRuntime, openWechatRuntime } from './console-wechat.mjs';
 import { host, listenFixed, shellLog } from './console-listener.mjs';
-import { createConsolePool, loadConsoleSettings } from './console-settings.mjs';
+import { createConsolePool, databaseOptions, loadConsoleSettings } from './console-settings.mjs';
 
 const localDev = process.argv.length === 3 && process.argv[2] === '--local-dev';
 if (process.argv.length > 2 && !localDev) throw Error('管理台启动命令为 npm start，账号和名单在管理页面配置。');
@@ -38,10 +38,18 @@ try {
   process.exit(1);
 }
 const pool = createConsolePool(settings);
+// Recovery treats running jobs as interrupted only after the previous worker has left.
+const worker = await pool.connect();
+worker.on('error', () => {
+  shellLog('ERROR', '后端', '数据库工作进程锁连接已断开');
+  process.exit(1);
+});
+if (!(await worker.query('SELECT pg_try_advisory_lock(4411085) AS acquired')).rows[0].acquired) {
+  throw Error('同一数据库已由另一个管理台进程使用。');
+}
 await pool.query('SELECT revision, smtp_secret FROM console_model');
 await pool.query('SELECT credential_version, display_name, avatar, avatar_version FROM console_accounts LIMIT 0');
-const tracePath = resolve(directory, 'agent-trace.sqlite3');
-installTracing(() => openTraceStore(tracePath, settings.agentTrace));
+await installTracing(() => openTraceStore(pool, settings.agentTrace));
 const priorEnv = resolve(root, '.qq-runtime/compose.env');
 const priorFile = resolve(root, 'bot.local.json');
 let legacy;
@@ -51,11 +59,12 @@ if (existsSync(priorEnv) && existsSync(priorFile)) {
   if (account) legacy = { account, ...JSON.parse(readFileSync(priorFile, 'utf8')),
     environment: existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {} };
 }
-const knowledge = knowledgeRuntime({ database: resolve(directory, 'knowledge.sqlite3') });
+const { database, ...connection } = databaseOptions(settings);
+const knowledge = knowledgeRuntime({ connection: { ...connection, dbname: database }, traceCapacity: settings.agentTrace?.capacity });
 const store = new ConsoleStore(pool, Buffer.from(settings.key, 'hex'), legacy, knowledge);
 await store.initialize(settings.slots.find(slot => slot.id === 'qq-01' && !slot.removing)?.id);
 const wechatRuntime = resolve(root, '.wechat-runtime');
-const openWechat = setup => openWechatRuntime(root, wechatRuntime, resolve(directory, 'messages.sqlite3'), setup);
+const openWechat = setup => openWechatRuntime(root, wechatRuntime, pool, setup);
 const wechatEnabled = settings.wechat === undefined ? hasWechatRuntime(wechatRuntime) : Boolean(settings.wechat);
 const fleet = makeFleet(settings.slots, directory, store, undefined, wechatEnabled ? await openWechat() : undefined,
   settings.wechat === 'removing');
@@ -65,7 +74,7 @@ const auth = accountAuth(accounts, smtp.sendCode);
 const provision = provisioner(root, directory, fleet, store, undefined, openWechat);
 const assets = resolve(root, 'frontend/dist');
 server.off('request', starting);
-consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePath, server, includeChat: localDev, knowledge, navigation });
+consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePool: pool, server, includeChat: localDev, knowledge, navigation });
 if (chat) {
   chat.off('request', starting);
   chatServer({ store, assets, server: chat, channel: fleet.web, auth, navigation });

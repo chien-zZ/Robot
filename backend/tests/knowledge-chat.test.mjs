@@ -1,6 +1,6 @@
+import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chatServer, consoleServer } from '../console-api.mjs';
-import { knowledgePython, knowledgeRuntime } from '../knowledge-runtime.mjs';
+import { knowledgeRuntime } from '../knowledge-runtime.mjs';
 import { createHandler, responder } from '../reply.mjs';
 
 async function listen(t, server) {
@@ -63,11 +63,12 @@ test('共享后端端口的账号聊天和管理台保留各自的访问规则',
 
 test('QQ、微信和网页复用知识库检索，缺少证据时跳过模型', async t => {
   const directory = mkdtempSync(fileURLToPath(new URL('../.knowledge-test-', import.meta.url)));
-  const database = join(directory, 'knowledge.sqlite3');
+  const pool = await applicationPool(t);
+  const { user, database, host, port, password } = pool.options;
+  const connection = { user, dbname: database, host, port, password };
   const environment = {
     MYPROJECT_KB_MODEL_ENV_FILE: join(directory, 'model.env'),
     MYPROJECT_KB_EMBEDDING_ENABLED: 'false',
-    MYPROJECT_KB_RUN_DATABASE_URL: '',
   };
   const previous = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   Object.assign(process.env, environment);
@@ -78,10 +79,9 @@ test('QQ、微信和网页复用知识库检索，缺少证据时跳过模型', 
     }
     rmSync(directory, { recursive: true, force: true });
   });
-  execFileSync(knowledgePython, ['-m', 'myproject_kb', '--database', database, 'migrate']);
   const serviceToken = 'synthetic-service-token-for-tests';
-  const knowledge = knowledgeRuntime({ database, serviceToken: '' });
-  const adminRuntime = knowledgeRuntime({ database, serviceToken });
+  const knowledge = knowledgeRuntime({ connection, serviceToken: '' });
+  const adminRuntime = knowledgeRuntime({ connection, serviceToken });
   const calls = [];
   const upstream = await listen(t, createServer(async (req, res) => {
     const body = JSON.parse(await Array.fromAsync(req).then(parts => Buffer.concat(parts)));
@@ -116,7 +116,7 @@ test('QQ、微信和网页复用知识库检索，缺少证据时跳过模型', 
   assert.equal((await upload('私人审批.md', 'private', '# 审批期限\n\n审批需一百天。')).status, 200);
   for (const [platform, mode, text] of [['qq', 'knowledge', '审批期限'], ['wechat', 'model', '查知识库：审批期限']]) {
     const reply = { mode };
-    const handle = createHandler({ [platform]: { friends: ['alice'], groups: [] }, reply }, ':memory:', answer);
+    const handle = createHandler({ [platform]: { friends: ['alice'], groups: [] }, reply }, pool, answer);
     await handle({ platform, kind: 'friend', account: 'bot', sender: 'alice', chat: 'alice', id: '1', text }, value => {
       assert.match(value, /七个工作日.*\[1\][\s\S]+审批手册/);
       assert.doesNotMatch(value, /\*\*/);
