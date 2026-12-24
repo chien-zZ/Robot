@@ -1,17 +1,42 @@
 import { api, button, element as el, scrollRegion } from './ui.js';
 import { enhanceSelect, icon } from './select.js';
+import { formatTraceEventDetails, renderTraceExecution } from './trace-execution-view.js';
+import {
+  AUDIT_VERDICT_LABELS,
+  KNOWLEDGE_STATUS_LABELS,
+  MCP_STATUS_LABELS,
+  TOOL_STATUS_LABELS,
+} from './execution-format.js';
 
 const platforms = { qq: 'QQ', wechat: '微信', web: '网页', console: '管理台', knowledge: '知识库' };
 const statuses = {
+  ...MCP_STATUS_LABELS,
+  ...AUDIT_VERDICT_LABELS,
   confirmed: '平台已确认', rejected: '平台拒绝', unconfirmed: '送达未确认', accepted: '微信服务已受理',
   queued: '已进入发送队列', submitting: '正在提交发送', http_response: '已返回网页响应',
   authorization_changed: '授权已变更', not_authorized: '未获回复授权', not_eligible: '不符合触发条件',
-  duplicate: '重复事件', blocked: '审核未通过', invalid_verdict: '审核判定无效', ROLE_CHANGE: '角色变更',
-  POLICY_VIOLATION: '违反回复规则', ALLOW: '审核通过', timeout: '模型超时', network_error: '模型网络错误',
+  duplicate: '重复事件', blocked: '审核未通过', timeout: '模型超时', network_error: '模型网络错误',
   http_error: 'HTTP 请求失败', invalid_json: '模型响应格式错误', running: '处理中', ended: '处理结束',
   failed: '处理失败', sent: '提醒已发送', revoked: '已撤销', prepare_failed: '发送准备失败',
   attempt_failed: '候选尝试失败', switched: '已切换备选模型',
+  submitted: '已派发', received: '已接收', partial: '部分返回', refused: '模型拒答', completed: '已完成',
+  cancelled: '已取消', interrupted: '已中断', saved: '已落库', disconnected: '连接已断开',
+  unavailable: '暂不可用', provider_error: '上游错误', unsupported: '上游不支持', mismatch: '与请求不一致',
+  unknown: '未知状态',
 };
+
+function eventStatusLabel(event) {
+  if (event.stage === 'mcp.attempt') {
+    if (event.status === 'timeout' && event.detail?.mcp?.queueTimeout === true) return '本地排队超时';
+    return label(MCP_STATUS_LABELS, event.status);
+  }
+  if (event.stage === 'tool.result') return label(TOOL_STATUS_LABELS, event.status);
+  if (event.stage === 'audit') return label(AUDIT_VERDICT_LABELS, event.status);
+  if (['knowledge.retrieval', 'knowledge.retrieval.timing', 'knowledge.validation'].includes(event.stage)) {
+    return label(KNOWLEDGE_STATUS_LABELS, event.status);
+  }
+  return label(statuses, event.status);
+}
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' });
 const label = (labels, key) => Object.hasOwn(labels, key) ? labels[key] : key;
 const link = (text, params) => {
@@ -104,9 +129,7 @@ function traceTable(rows, query) {
       el('td', label(statuses, row.outcome)));
     tr.insertCell().append(link(row.id, params));
   }
-  const content = el('div', null, 'panel trace-results');
-  content.setAttribute('role', 'region');
-  content.setAttribute('aria-label', '请求追踪结果');
+  const content = scrollRegion('请求追踪结果', 'panel trace-results');
   content.append(table);
   return content;
 }
@@ -177,7 +200,7 @@ function eventBody(traceId, event, fresh) {
   return section;
 }
 
-async function timeline({ view, fresh }, query, id) {
+async function timeline({ view, fresh, isDemoAdmin = false }, query, id) {
   const back = new URLSearchParams(query);
   back.delete('trace');
   const backLink = link('返回请求列表', back);
@@ -192,37 +215,45 @@ async function timeline({ view, fresh }, query, id) {
   const panel = el('section', null, 'panel trace-results trace-detail');
   panel.append(el('h2', label(statuses, request.outcome)), el('p', request.id, 'mono'),
     el('p', [date.format(request.started), label(platforms, request.platform), request.slot].filter(Boolean).join(' · ')));
+  if (isDemoAdmin) {
+    panel.append(el('p', '演示管理员仅可查看本人追踪记录与执行汇总，原始请求与响应正文已隐藏。', 'demo-trace-note'));
+  }
+  panel.append(renderTraceExecution(request));
   const events = el('ol', null, 'trace-events');
   for (const event of request.events) {
     const row = el('li');
-    row.append(el('time', date.format(event.at)), el('strong', event.stage + ' · ' + label(statuses, event.status)));
-    const details = Object.entries(event.detail).map(([key, value]) => `${key} ${value}`);
-    if (event.tool) details.unshift(event.tool);
+    const statusText = eventStatusLabel(event);
+    row.append(el('time', date.format(event.at)), el('strong', event.stage + ' · ' + statusText));
+    const details = formatTraceEventDetails(event);
     if (details.length) row.append(el('small', details.join(' · ')));
-    if (event.bodyStatus === 'stored' || ['model.request', 'model.response'].includes(event.stage)) {
+    if (isDemoAdmin) {
+      if (event.bodyStatus === 'stored') row.append(el('small', '演示管理员不可查看原始正文。'));
+    } else if (event.bodyStatus === 'stored' || ['model.request', 'model.response'].includes(event.stage)) {
       row.append(eventBody(id, event, fresh));
     }
     events.append(row);
   }
   if (request.events.length) {
-    const contents = el('div', null, 'trace-timeline');
-    contents.setAttribute('role', 'region');
-    contents.setAttribute('aria-label', '请求阶段时间线');
+    panel.append(el('h3', '事件时间线', 'trace-timeline-heading'));
+    const contents = scrollRegion('请求阶段时间线', 'trace-timeline');
     contents.append(events);
     panel.append(contents);
   } else {
     panel.append(el('p', '该请求尚无阶段记录。'));
   }
-  if (request.truncated) panel.append(el('p', '此处显示前 500 个阶段。'));
+  if (request.truncated) panel.append(el('p', '此处显示前 500 个阶段，上方执行汇总已统计全部计量事件。'));
   view.append(panel);
 }
 
 export async function traces(ui, query) {
-  const { view, fresh, fail } = ui;
+  const { view, fresh, fail, isDemoAdmin = false } = ui;
   if (query.has('trace')) {
     try { await timeline(ui, query, query.get('trace')); }
     catch (error) { if (fresh()) { view.querySelector('[role=status]')?.remove(); fail(error); } }
     return;
+  }
+  if (isDemoAdmin) {
+    view.append(el('p', '当前仅展示本人临时访问产生的请求追踪；候选标识与原始正文已脱敏隐藏。', 'demo-trace-note'));
   }
   view.append(filterForm(query));
   const state = el('p', '正在查询请求…');

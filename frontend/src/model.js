@@ -1,33 +1,47 @@
 import { api, button, element as el } from './ui.js';
 import { enhanceSelect } from './select.js';
+import { normalizeReasoningEffort } from './execution-format.js';
+import { renderCandidateCard, syncCardStatus } from './model-card.js';
+import { createAgentPolicySection } from './model-agent-policy.js';
 import {
   CANDIDATE_FIELDS, applySaveValidationError, clearSaveValidationErrors,
 } from './model-validation.js';
 
 const MAX_POOL = 10;
+const GENERATED_DEFAULT_LABEL = /^(?:主模型|备选模型 [1-9])$/u;
 let draftSequence = 0;
 
 function nextId() {
   return `cand_${Date.now().toString(36)}_${(++draftSequence).toString(36)}`;
 }
 
+function normalizeInitialLabel(label, model = '') {
+  const value = typeof label === 'string' ? label.trim() : '';
+  const fallback = typeof model === 'string' ? model.trim().slice(0, 60) : '';
+  if (!value || GENERATED_DEFAULT_LABEL.test(value) || (fallback && value === fallback)) return '';
+  return value;
+}
+
 function initialCandidates(current) {
   if (Array.isArray(current.pool)) {
     return current.pool.map(item => ({
       id: item.id || nextId(),
-      label: item.label || item.model || '',
+      label: normalizeInitialLabel(item.label, item.model),
       base: item.base || '',
       model: item.model || '',
       apiKey: '',
       hasKey: Boolean(item.hasKey),
       protocol: item.protocol === 'responses' ? 'responses' : 'chat',
+      reasoningEffort: normalizeReasoningEffort(item.reasoningEffort),
       webSearch: item.protocol === 'responses' && Boolean(item.webSearch),
       enabled: item.enabled !== false,
       ttftTimeoutMs: item.ttftTimeoutMs ? String(item.ttftTimeoutMs) : '',
       testing: false,
+      testToken: 0,
       statusText: '',
       statusTone: '',
       statusSource: '',
+      testReport: null,
       invalidField: '',
     }));
   }
@@ -35,63 +49,49 @@ function initialCandidates(current) {
     const protocol = current.protocol === 'responses' ? 'responses' : 'chat';
     return [{
       id: 'primary',
-      label: '主模型',
+      label: '',
       base: current.base || '',
       model: current.model || '',
       apiKey: '',
       hasKey: Boolean(current.hasKey),
       protocol,
+      reasoningEffort: normalizeReasoningEffort(current.reasoningEffort),
       webSearch: protocol === 'responses' && Boolean(current.webSearch),
       enabled: true,
       ttftTimeoutMs: '',
       testing: false,
+      testToken: 0,
       statusText: '',
       statusTone: '',
       statusSource: '',
+      testReport: null,
       invalidField: '',
     }];
   }
   return [];
 }
 
-function blankCandidate(index) {
+function blankCandidate() {
   return {
     id: nextId(),
-    label: index === 0 ? '主模型' : `备选模型 ${index}`,
+    label: '',
     base: '',
     model: '',
     apiKey: '',
     hasKey: false,
     protocol: 'chat',
+    reasoningEffort: 'none',
     webSearch: false,
     enabled: true,
     ttftTimeoutMs: '',
     testing: false,
+    testToken: 0,
     statusText: '',
     statusTone: '',
     statusSource: '',
+    testReport: null,
     invalidField: '',
   };
-}
-
-function makeInput(type, value, placeholder = '') {
-  const node = el('input');
-  node.type = type;
-  node.value = value ?? '';
-  if (placeholder) node.placeholder = placeholder;
-  return node;
-}
-
-function makeSwitch(labelText, checked, onChange, ariaLabel) {
-  const wrap = el('label', null, 'switch');
-  const box = el('input');
-  box.type = 'checkbox';
-  box.setAttribute('role', 'switch');
-  box.checked = Boolean(checked);
-  if (ariaLabel) box.setAttribute('aria-label', ariaLabel);
-  box.onchange = () => onChange(box.checked, box);
-  wrap.append(box, el('span', labelText));
-  return { wrap, box };
 }
 
 function serializeCandidate(item) {
@@ -104,6 +104,7 @@ function serializeCandidate(item) {
     model: item.model.trim(),
     apiKey: item.apiKey,
     protocol: item.protocol,
+    reasoningEffort: item.reasoningEffort,
     webSearch: item.protocol === 'responses' && item.webSearch,
     enabled: item.enabled,
     ...(timeout ? { ttftTimeoutMs: Number.isFinite(parsed) ? parsed : timeout } : {}),
@@ -123,175 +124,6 @@ function promptField(container, current) {
   wrapper.append(prompt, hint);
   container.append(wrapper);
   return prompt;
-}
-
-function renderCardHeader(item, index, total, primaryId, handlers) {
-  const head = el('div', null, 'pool-card-head');
-  const titleWrap = el('div', null, 'pool-card-title');
-  const isPrimary = item.id === primaryId;
-  const rank = el('span', isPrimary ? `#${index + 1} 主用` : `#${index + 1}`, 'pool-rank');
-  if (isPrimary) rank.dataset.primary = 'true';
-  const nameText = el('span', item.label.trim() || item.model.trim() || `候选 ${index + 1}`, 'pool-card-name');
-  titleWrap.append(rank, nameText);
-
-  const controls = el('div', null, 'pool-card-controls');
-  const stateGroup = el('div', null, 'pool-card-state');
-  const orderGroup = el('div', null, 'pool-card-order');
-  const enabledSwitch = makeSwitch('启用', item.enabled, checked => {
-    item.enabled = checked;
-    handlers.render();
-  }, `启用候选 ${index + 1}`);
-  const upBtn = button('上移', () => handlers.move(index, -1), 'quiet');
-  upBtn.setAttribute('aria-label', `上移候选 ${index + 1}`);
-  upBtn.disabled = index === 0;
-  const downBtn = button('下移', () => handlers.move(index, 1), 'quiet');
-  downBtn.setAttribute('aria-label', `下移候选 ${index + 1}`);
-  downBtn.disabled = index === total - 1;
-  orderGroup.append(upBtn, downBtn);
-  stateGroup.append(enabledSwitch.wrap, orderGroup);
-
-  const actionGroup = el('div', null, 'pool-card-actions');
-  const testBtn = button(item.testing ? '测试中…' : '测试连接', () => handlers.test(item), 'secondary');
-  testBtn.dataset.action = 'test';
-  testBtn.disabled = item.testing;
-  const delBtn = button('删除', () => handlers.remove(index), 'quiet destructive');
-  delBtn.setAttribute('aria-label', `删除候选 ${index + 1}`);
-  actionGroup.append(testBtn, delBtn);
-
-  controls.append(stateGroup, actionGroup);
-  head.append(titleWrap, controls);
-  return { head, nameText };
-}
-
-function renderCardBody(item, index, nameText, onFieldEdit) {
-  const grid = el('div', null, 'pool-grid');
-  const addField = (labelText, inputNode, fieldName, spanClass = 'pool-span-3') => {
-    inputNode.dataset.field = fieldName;
-    const wrap = el('label', labelText, spanClass);
-    wrap.append(inputNode);
-    grid.append(wrap);
-    return inputNode;
-  };
-  const labelInput = addField('备注名称', makeInput('text', item.label, '例如 主用 OpenAI / DeepSeek 备选'), 'label');
-  labelInput.maxLength = 60;
-  labelInput.oninput = () => {
-    item.label = labelInput.value;
-    nameText.textContent = item.label.trim() || item.model.trim() || `候选 ${index + 1}`;
-    onFieldEdit(item, 'label');
-  };
-  const protoSelect = el('select');
-  protoSelect.setAttribute('aria-label', `候选 ${index + 1} 接口协议`);
-  for (const [val, text] of [['chat', 'Chat Completions'], ['responses', 'Responses API']]) {
-    const opt = el('option', text);
-    opt.value = val;
-    protoSelect.append(opt);
-  }
-  protoSelect.value = item.protocol;
-  addField('接口协议', protoSelect, 'protocol');
-  enhanceSelect(protoSelect);
-  const baseInput = addField('Base URL', makeInput('url', item.base, 'https://api.example.com/v1'), 'base', 'pool-span-4');
-  baseInput.oninput = () => {
-    item.base = baseInput.value;
-    onFieldEdit(item, 'base');
-  };
-  const ttftInput = addField('首字超时（毫秒，选填）', makeInput('number', item.ttftTimeoutMs, '默认 15000'), 'ttftTimeoutMs', 'pool-span-2');
-  ttftInput.min = '3000';
-  ttftInput.max = '120000';
-  ttftInput.step = '1';
-  ttftInput.oninput = () => {
-    item.ttftTimeoutMs = ttftInput.value;
-    onFieldEdit(item, 'ttftTimeoutMs');
-  };
-  const modelInput = addField('模型名称', makeInput('text', item.model, '例如 gpt-4.1 / deepseek-chat'), 'model');
-  modelInput.maxLength = 160;
-  modelInput.oninput = () => {
-    item.model = modelInput.value;
-    if (!item.label.trim()) nameText.textContent = item.model.trim() || `候选 ${index + 1}`;
-    onFieldEdit(item, 'model');
-  };
-  const keyInput = addField('API Key', makeInput('password', item.apiKey,
-    item.hasKey ? '已配置 · 留空沿用当前密钥' : '按模型服务要求填写'), 'apiKey');
-  keyInput.autocomplete = 'new-password';
-  keyInput.oninput = () => {
-    item.apiKey = keyInput.value;
-    onFieldEdit(item, 'apiKey');
-  };
-  return { grid, protoSelect };
-}
-
-function renderCandidateCard(item, index, total, primaryId, handlers) {
-  const card = el('article', null, 'pool-card');
-  card.dataset.id = item.id;
-  card.dataset.enabled = String(item.enabled);
-  const { head, nameText } = renderCardHeader(item, index, total, primaryId, handlers);
-  const { grid, protoSelect } = renderCardBody(item, index, nameText, handlers.clearFieldError);
-
-  const capability = el('div', null, 'pool-capability');
-  const searchSwitch = makeSwitch('支持内置联网搜索（web_search）', item.webSearch, checked => {
-    item.webSearch = checked;
-  }, `候选 ${index + 1} 内置联网搜索`);
-  const searchHint = el('small');
-  const syncProtocol = () => {
-    const isResponses = item.protocol === 'responses';
-    if (!isResponses) {
-      item.webSearch = false;
-      searchSwitch.box.checked = false;
-    }
-    searchSwitch.box.disabled = !isResponses;
-    searchHint.textContent = isResponses
-      ? '开启后将通过 Responses API 调用上游 web_search；本地工具在两种协议下均可用。'
-      : '仅 Responses API 支持内置联网搜索；取时、读网页、计算和提醒工具仍可用。';
-  };
-  protoSelect.onchange = () => {
-    item.protocol = protoSelect.value;
-    syncProtocol();
-    handlers.clearFieldError(item, 'protocol');
-  };
-  syncProtocol();
-  capability.append(searchSwitch.wrap, searchHint);
-
-  const statusLine = el('p', item.statusText, 'pool-card-status');
-  statusLine.id = `pool-status-${item.id}`;
-  statusLine.setAttribute('role', 'status');
-  if (item.statusTone) statusLine.dataset.tone = item.statusTone;
-  if (item.invalidField) {
-    const raw = grid.querySelector(`[data-field="${item.invalidField}"]`);
-    const target = raw?.tagName === 'SELECT' ? (raw.parentElement?.querySelector('.select-trigger') ?? raw) : raw;
-    target?.setAttribute('aria-invalid', 'true');
-    target?.setAttribute('aria-describedby', statusLine.id);
-  }
-
-  card.append(head, grid, capability, statusLine);
-  return card;
-}
-
-function syncCardStatus(poolList, item) {
-  const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === item.id);
-  if (!card) return;
-  const testBtn = card.querySelector('button[data-action=test]');
-  if (testBtn) {
-    testBtn.disabled = item.testing;
-    testBtn.textContent = item.testing ? '测试中…' : '测试连接';
-  }
-  const statusLine = card.querySelector('.pool-card-status');
-  if (statusLine) {
-    statusLine.textContent = item.statusText;
-    if (item.statusTone) statusLine.dataset.tone = item.statusTone;
-    else delete statusLine.dataset.tone;
-  }
-  for (const field of card.querySelectorAll('[data-field]')) {
-    const target = field.tagName === 'SELECT'
-      ? (field.parentElement?.querySelector('.select-trigger') ?? field)
-      : field;
-    const isBad = Boolean(item.invalidField) && field.dataset.field === item.invalidField;
-    if (isBad) {
-      target.setAttribute('aria-invalid', 'true');
-      if (statusLine?.id) target.setAttribute('aria-describedby', statusLine.id);
-    } else {
-      target.removeAttribute('aria-invalid');
-      target.removeAttribute('aria-describedby');
-    }
-  }
 }
 
 function buildGeneralSection(current) {
@@ -325,7 +157,7 @@ function buildPoolSection(onAdd) {
   const poolCopy = el('div', null, 'model-section-copy');
   poolCopy.append(
     el('h3', '候选模型池'),
-    el('p', '按列表顺序优先调用；仅在回合起手连不上时自动切换至下一个已启用候选。保存仅校验格式与密钥，不探测连通性。'),
+    el('p', '按列表顺序优先调用；仅在回合起手连不上时自动切换至下一个已启用候选。每个候选可独立配置推理强度，保存仅校验格式与密钥。'),
   );
   const addBtn = button('添加候选模型', onAdd, 'secondary');
   poolHead.append(poolCopy, addBtn);
@@ -367,37 +199,81 @@ function renderUndoBar(undoBar, state, renderPool, poolList) {
   return undoBtn;
 }
 
+function buildTestReport(payload) {
+  const execution = payload?.execution && typeof payload.execution === 'object' ? payload.execution : null;
+  const warnings = Array.isArray(payload?.warnings) ? payload.warnings.filter(Boolean) : [];
+  return execution || warnings.length ? { execution, warnings } : null;
+}
+
+const TEST_INVALIDATING_FIELDS = new Set([
+  'base', 'protocol', 'model', 'apiKey', 'reasoningEffort', 'webSearch', 'ttftTimeoutMs',
+]);
+
+function invalidateCandidateTest(item) {
+  item.testToken = (item.testToken ?? 0) + 1;
+  const hadTest = item.testing || item.statusSource === 'test' || Boolean(item.testReport);
+  item.testing = false;
+  item.testReport = null;
+  if (item.statusSource === 'test') {
+    item.statusText = '';
+    item.statusTone = '';
+    item.statusSource = '';
+  }
+  return hadTest;
+}
+
 function createPoolActions(state, poolList, undoBar, ui, renderPool) {
   return {
     render: renderPool,
     clearFieldError(item, fieldName) {
-      if (item.invalidField !== fieldName && !(fieldName === 'base' && item.invalidField === 'apiKey')) return;
-      item.invalidField = '';
-      if (item.statusSource === 'validation') {
-        item.statusText = '';
-        item.statusTone = '';
-        item.statusSource = '';
+      let changed = false;
+      if (TEST_INVALIDATING_FIELDS.has(fieldName) && invalidateCandidateTest(item)) {
+        changed = true;
       }
-      syncCardStatus(poolList, item);
+      if (item.invalidField === fieldName || (fieldName === 'base' && item.invalidField === 'apiKey')) {
+        item.invalidField = '';
+        if (item.statusSource === 'validation') {
+          item.statusText = '';
+          item.statusTone = '';
+          item.statusSource = '';
+        }
+        changed = true;
+      }
+      if (changed) syncCardStatus(poolList, item);
     },
     move(index, delta) {
       const target = index + delta;
       if (target < 0 || target >= state.candidates.length) return;
       const list = state.candidates;
+      const moved = list[index];
       [list[index], list[target]] = [list[target], list[index]];
       renderPool();
+      const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === moved.id);
+      const preferred = card?.querySelector(`button[data-move="${delta < 0 ? 'up' : 'down'}"]`);
+      const fallback = card?.querySelector(`button[data-move="${delta < 0 ? 'down' : 'up'}"]`);
+      (preferred && !preferred.disabled ? preferred : fallback)?.focus();
     },
     remove(index) {
       const [removed] = state.candidates.splice(index, 1);
       if (!removed) return;
+      invalidateCandidateTest(removed);
       state.lastDeleted = { item: removed, index };
       renderPool();
       undoBar.querySelector('button')?.focus();
     },
     async test(item) {
       if (item.testing) return;
+      const candidateId = item.id;
+      const token = (item.testToken = (item.testToken ?? 0) + 1);
+      const promptVersion = state.promptVersion;
+      const isCurrent = () => ui.fresh()
+        && state.candidates.includes(item)
+        && item.id === candidateId
+        && item.testToken === token
+        && state.promptVersion === promptVersion;
       item.testing = true;
       item.invalidField = '';
+      item.testReport = null;
       item.statusTone = 'busy';
       item.statusSource = 'test';
       item.statusText = '正在测试该候选模型的连接…';
@@ -408,14 +284,17 @@ function createPoolActions(state, poolList, undoBar, ui, renderPool) {
           candidate: serializeCandidate(item),
           ...(!state.prompt.disabled && { systemPrompt: state.prompt.value }),
         });
-        if (!ui.fresh() || !state.candidates.includes(item)) return;
-        item.statusTone = 'success';
+        if (!isCurrent()) return;
+        const report = buildTestReport(result);
+        item.testReport = report;
+        item.statusTone = report?.warnings?.length ? 'warn' : 'success';
         item.statusSource = 'test';
         item.statusText = result.latencyMs != null
           ? `连接成功（${result.latencyMs} ms），模型已返回测试回复。`
           : '连接成功，模型已返回测试回复。';
       } catch (error) {
-        if (!ui.fresh() || !state.candidates.includes(item)) return;
+        if (!isCurrent()) return;
+        item.testReport = buildTestReport(error);
         item.statusTone = 'error';
         item.statusSource = 'test';
         item.statusText = error.message;
@@ -428,8 +307,10 @@ function createPoolActions(state, poolList, undoBar, ui, renderPool) {
         }
         if (error.status === 401) ui.fail(error);
       } finally {
-        item.testing = false;
-        if (ui.fresh() && state.candidates.includes(item)) syncCardStatus(poolList, item);
+        if (isCurrent()) {
+          item.testing = false;
+          syncCardStatus(poolList, item);
+        }
       }
     },
   };
@@ -446,7 +327,7 @@ function renderPoolList(poolList, addBtn, state, handlers) {
       el('h3', '还没有配置候选模型'),
       el('p', '添加至少一个 OpenAI 兼容模型即可启用自动回复；添加多个可按顺序故障切换。'),
       button('添加第一个候选模型', () => {
-        state.candidates.push(blankCandidate(0));
+        state.candidates.push(blankCandidate());
         handlers.render();
       }, 'secondary'),
     );
@@ -459,8 +340,31 @@ function renderPoolList(poolList, addBtn, state, handlers) {
   });
 }
 
-async function submitPoolSave({ state, poolList, mode, text, prompt, save, feedback, ui, renderPool }) {
-  clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCardStatus);
+function setFeedbackError(feedback, message, onReload = null) {
+  feedback.dataset.tone = 'error';
+  feedback.replaceChildren(el('span', message));
+  if (onReload) feedback.append(button('重新加载', onReload, 'secondary'));
+}
+
+async function submitPoolSave({
+  state, poolList, mode, text, prompt, policyCtrl, save, feedback, ui, renderPool,
+}) {
+  clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCardStatus, policyCtrl);
+  const includePolicy = policyCtrl.available && !policyCtrl.section.hidden;
+  let agentPolicyPayload;
+  if (includePolicy) {
+    const parsedPolicy = policyCtrl.read();
+    if (parsedPolicy.error) {
+      feedback.dataset.tone = 'error';
+      applySaveValidationError({
+        state, poolList, mode, text, prompt, policyCtrl, feedback,
+        error: { message: parsedPolicy.error, field: parsedPolicy.field },
+        syncCard: syncCardStatus,
+      });
+      return;
+    }
+    agentPolicyPayload = parsedPolicy.value;
+  }
   save.disabled = true;
   feedback.dataset.tone = 'busy';
   feedback.textContent = '正在保存设置…';
@@ -471,11 +375,13 @@ async function submitPoolSave({ state, poolList, mode, text, prompt, save, feedb
       text: text.value,
       ...(!prompt.disabled && { systemPrompt: prompt.value }),
       ...(mode.value !== 'fixed' && { pool: state.candidates.map(serializeCandidate) }),
+      ...(includePolicy && { agentPolicy: agentPolicyPayload }),
     });
     if (!ui.fresh()) return;
     state.current = result;
     state.candidates = initialCandidates(result);
     state.lastDeleted = null;
+    policyCtrl.sync(result);
     renderPool();
     feedback.dataset.tone = 'success';
     feedback.textContent = '设置已保存，下一条符合条件的消息将使用新配置（已清空旧冷却状态）。';
@@ -484,8 +390,10 @@ async function submitPoolSave({ state, poolList, mode, text, prompt, save, feedb
     feedback.dataset.tone = 'error';
     if (error.status === 422) {
       applySaveValidationError({
-        state, poolList, mode, text, prompt, feedback, error, syncCard: syncCardStatus,
+        state, poolList, mode, text, prompt, policyCtrl, feedback, error, syncCard: syncCardStatus,
       });
+    } else if (error.status === 409) {
+      setFeedbackError(feedback, error.message, ui.reload ? () => ui.reload() : null);
     } else {
       feedback.textContent = error.message;
     }
@@ -516,28 +424,42 @@ export async function model(ui) {
   const loading = renderLoadingState();
   ui.view.replaceChildren(loading);
   let initial;
+  let policyCtrl;
   try {
     initial = await api('model');
+    if (!ui.fresh()) return;
+    policyCtrl = createAgentPolicySection(initial);
   } catch (error) {
     if (ui.fresh()) loading.remove();
     throw error;
   }
-  if (!ui.fresh()) return;
   const form = el('form', null, 'panel model');
   form.noValidate = true;
   form.append(el('h2', 'QQ、微信和网页共用的回复方式'));
 
   const { general, mode, text, textWrap, prompt } = buildGeneralSection(initial);
   text.oninput = () => text.removeAttribute('aria-invalid');
-  prompt.oninput = () => prompt.removeAttribute('aria-invalid');
-  const state = { current: initial, candidates: initialCandidates(initial), lastDeleted: null, prompt };
+  const state = {
+    current: initial,
+    candidates: initialCandidates(initial),
+    lastDeleted: null,
+    prompt,
+    promptVersion: 0,
+  };
   const { poolSection, addBtn, undoBar, poolList } = buildPoolSection(() => {
     if (state.candidates.length >= MAX_POOL) return;
-    state.candidates.push(blankCandidate(state.candidates.length));
+    state.candidates.push(blankCandidate());
     renderPool();
   });
+  prompt.oninput = () => {
+    prompt.removeAttribute('aria-invalid');
+    state.promptVersion += 1;
+    for (const item of state.candidates) {
+      if (invalidateCandidateTest(item)) syncCardStatus(poolList, item);
+    }
+  };
 
-  const feedback = el('p');
+  const feedback = el('p', null, 'model-feedback');
   feedback.setAttribute('role', 'status');
   const actions = el('footer', null, 'actions form-actions');
   const save = el('button', '保存设置', 'primary');
@@ -553,6 +475,7 @@ export async function model(ui) {
   function showMode() {
     const fixed = mode.value === 'fixed';
     poolSection.hidden = fixed;
+    policyCtrl.section.hidden = fixed || !policyCtrl.available;
     prompt.parentElement.hidden = fixed || !Object.hasOwn(state.current, 'systemPrompt');
     prompt.disabled = prompt.parentElement.hidden;
     textWrap.hidden = !fixed;
@@ -560,13 +483,13 @@ export async function model(ui) {
 
   form.onsubmit = event => {
     event.preventDefault();
-    submitPoolSave({ state, poolList, mode, text, prompt, save, feedback, ui, renderPool });
+    submitPoolSave({ state, poolList, mode, text, prompt, policyCtrl, save, feedback, ui, renderPool });
   };
   mode.onchange = () => {
     mode.parentElement?.querySelector('.select-trigger')?.removeAttribute('aria-invalid');
     showMode();
   };
-  form.append(general, poolSection, actions, feedback);
+  form.append(general, poolSection, policyCtrl.section, actions, feedback);
   ui.view.replaceChildren(form);
   renderPool();
   showMode();

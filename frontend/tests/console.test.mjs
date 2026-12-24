@@ -587,3 +587,64 @@ test('自定义下拉框同步选项、支持键盘与点击选择，并跳过�
   await tick();
   assert.equal(modeTrigger.disabled, true);
 });
+
+test('回复名单、机器人实例列表与请求追踪列表/时间线使用可聚焦有界滚动区，上方工具与筛选保持独立', async t => {
+  const ui = setup(t);
+  globalThis.fetch = async path => {
+    if (path.includes('/directory?')) {
+      return response(Array.from({ length: 40 }, (_, i) => ({ id: String(1000 + i), name: `好友 ${i + 1}`, enabled: i % 2 === 0 })));
+    }
+    if (path.startsWith('/api/traces/')) {
+      return response({
+        id: 'trace-1', platform: 'qq', slot: 'qq-01', started: 1234567890000, outcome: 'ended',
+        events: Array.from({ length: 30 }, (_, i) => ({
+          id: `trace-1:${i + 1}`, at: 1234567890000 + i * 1000, stage: `step.${i + 1}`, status: 'ended', detail: {},
+        })),
+      });
+    }
+    if (path.startsWith('/api/traces?')) {
+      return response({
+        rows: Array.from({ length: 30 }, (_, i) => ({
+          id: `trace-${i + 1}`, platform: 'qq', slot: 'qq-01', started: 1234567890000 - i * 1000, outcome: 'ended',
+        })),
+        next: 'cursor-2',
+      });
+    }
+    return response({ ok: true });
+  };
+
+  // Directory
+  await directory(ui, { kind: 'friends', term: '' });
+  const dirItems = ui.view.querySelector('.directory-items');
+  assert.ok(dirItems.classList.contains('bounded-scroll'));
+  assert.equal(dirItems.getAttribute('role'), 'region');
+  assert.equal(dirItems.tabIndex, 0);
+  assert.equal(dirItems.contains(ui.view.querySelector('.directory-toolbar')), false);
+
+  // Robots
+  ui.view.replaceChildren();
+  robots(ui);
+  const robotRows = ui.view.querySelector('.account-rows');
+  assert.ok(robotRows.classList.contains('bounded-scroll'));
+  assert.equal(robotRows.getAttribute('role'), 'region');
+  assert.equal(robotRows.tabIndex, 0);
+  assert.equal(robotRows.contains(ui.view.querySelector('.section-label')), false);
+
+  // Traces list
+  ui.view.replaceChildren();
+  await traces(ui, new URLSearchParams());
+  const traceResults = ui.view.querySelector('.trace-results');
+  assert.ok(traceResults.classList.contains('bounded-scroll'));
+  assert.equal(traceResults.getAttribute('role'), 'region');
+  assert.equal(traceResults.tabIndex, 0);
+  assert.equal(traceResults.contains(ui.view.querySelector('.trace-filters')), false);
+
+  // Trace timeline
+  ui.view.replaceChildren();
+  await traces(ui, new URLSearchParams({ trace: 'trace-1' }));
+  const timeline = ui.view.querySelector('.trace-timeline');
+  assert.ok(timeline.classList.contains('bounded-scroll'));
+  assert.equal(timeline.getAttribute('role'), 'region');
+  assert.equal(timeline.tabIndex, 0);
+  assert.equal(timeline.contains(ui.view.querySelector('.back-link')), false);
+});
