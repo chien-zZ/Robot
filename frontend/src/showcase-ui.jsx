@@ -268,6 +268,23 @@ function CaseDetail({ item, index, total, images, onSelectIndex }) {
   );
 }
 
+function revealActiveRailItem(rail, activeEl) {
+  if (!rail || !activeEl) return;
+  const railRect = rail.getBoundingClientRect?.();
+  const itemRect = activeEl.getBoundingClientRect?.();
+  if (!railRect || !itemRect || (!railRect.width && !railRect.height)) {
+    activeEl.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    return;
+  }
+  if (rail.scrollWidth > rail.clientWidth) {
+    const centered = rail.scrollLeft + (itemRect.left - railRect.left) - (railRect.width - itemRect.width) / 2;
+    rail.scrollLeft = Math.max(0, Math.min(rail.scrollWidth - rail.clientWidth, centered));
+  } else if (rail.scrollHeight > rail.clientHeight) {
+    if (itemRect.top < railRect.top) rail.scrollTop += itemRect.top - railRect.top;
+    else if (itemRect.bottom > railRect.bottom) rail.scrollTop += itemRect.bottom - railRect.bottom;
+  }
+}
+
 function CaseShowcase({ activeCaseId, onSelectCase, images, bodyRef }) {
   const index = Math.max(0, CASES.findIndex(c => c.id === activeCaseId));
   const current = CASES[index] || CASES[0];
@@ -275,10 +292,15 @@ function CaseShowcase({ activeCaseId, onSelectCase, images, bodyRef }) {
   const detailPaneRef = React.useRef(null);
 
   React.useEffect(() => {
-    const activeEl = railRef.current?.querySelector('.case-rail-item.is-active');
-    activeEl?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    const rail = railRef.current;
+    const alignRail = () => revealActiveRailItem(rail, rail?.querySelector('.case-rail-item.is-active'));
+    alignRail();
     if (detailPaneRef.current) detailPaneRef.current.scrollTop = 0;
     if (bodyRef?.current) bodyRef.current.scrollTop = 0;
+    if (!rail || typeof ResizeObserver !== 'function') return undefined;
+    const observer = new ResizeObserver(alignRail);
+    observer.observe(rail);
+    return () => observer.disconnect();
   }, [activeCaseId, bodyRef]);
 
   return (

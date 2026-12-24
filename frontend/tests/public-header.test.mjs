@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { CASES, FEATURES, HISTORY_MILESTONES } from '../src/showcase-data.js';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
@@ -79,10 +80,10 @@ test('管理端与对话端在会话检查完成前及鉴权 503 报错时均支
 
     findBtn(document, '功能介绍').click();
     await tick();
-    assert.equal(document.querySelectorAll('.feature-card').length, 10, `${entry.name}: features open while auth pending`);
-    assert.equal(document.querySelector('#tab-features .showcase-tab-count')?.textContent.trim(), '10');
-    assert.equal(document.querySelector('#tab-cases .showcase-tab-count')?.textContent.trim(), '3');
-    assert.equal(document.querySelector('#tab-history .showcase-tab-count')?.textContent.trim(), '9');
+    assert.equal(document.querySelectorAll('.feature-card').length, FEATURES.length, `${entry.name}: features open while auth pending`);
+    assert.equal(document.querySelector('#tab-features .showcase-tab-count')?.textContent.trim(), String(FEATURES.length));
+    assert.equal(document.querySelector('#tab-cases .showcase-tab-count')?.textContent.trim(), String(CASES.length));
+    assert.equal(document.querySelector('#tab-history .showcase-tab-count')?.textContent.trim(), String(HISTORY_MILESTONES.length));
     findBtn(document, '返回登录').click();
     await tick();
     assert.equal(document.querySelector('.showcase-surface'), null);
@@ -93,11 +94,14 @@ test('管理端与对话端在会话检查完成前及鉴权 503 报错时均支
     assert.match(document.querySelector('#login-title').textContent, /无法验证登录状态/);
     findBtn(document, '对话测试案例').click();
     await tick();
-    assert.equal(document.querySelectorAll('.case-rail-item').length, 3, `${entry.name}: audited cases open on auth 503 error`);
+    assert.equal(document.querySelectorAll('.case-rail-item').length, CASES.length, `${entry.name}: audited cases open on auth 503 error`);
+    assert.equal(document.querySelector('.compare-shot'), null);
+    findBtn(document, 'C2').click();
+    await tick();
     assert.match(document.querySelector('.compare-shot img').getAttribute('src'), /^blob:/);
     document.querySelector('#tab-history').click();
     await tick();
-    assert.equal(document.querySelectorAll('.history-item').length, 9, `${entry.name}: history opens on auth 503 error`);
+    assert.equal(document.querySelectorAll('.history-item').length, HISTORY_MILESTONES.length, `${entry.name}: history opens on auth 503 error`);
     findBtn(document, '返回登录').click();
     await tick();
     assert.match(document.querySelector('#login-title').textContent, /无法验证登录状态/);
@@ -274,7 +278,7 @@ test('管理端已登录顶栏支持公共展示、个人资料/头像/改密操
   // Signed-in admin showcase opens and returns to 管理台
   findBtn(document, '功能介绍').click();
   await tick();
-  assert.equal(document.querySelectorAll('.feature-card').length, 10);
+  assert.equal(document.querySelectorAll('.feature-card').length, FEATURES.length);
   findBtn(document, '返回管理台').click();
   await tick();
   assert.equal(document.querySelector('.showcase-surface'), null);
