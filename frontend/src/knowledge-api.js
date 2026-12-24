@@ -61,14 +61,6 @@ export function renameFolder(folderId, name) {
   });
 }
 
-export function folderDeletePreview(folderId) {
-  return request(`folders/${encodeURIComponent(folderId)}/delete-preview`);
-}
-
-export function deleteFolder(folderId) {
-  return request(`folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' });
-}
-
 export function uploadDocument(file, folderId) {
   const params = new URLSearchParams({ filename: file.name, visibility: 'workspace' });
   if (folderId) params.set('folder_id', folderId);
@@ -156,4 +148,68 @@ export function loadChunkPage(documentId, cursor) {
 
 export function sourceDownloadUrl(documentId) {
   return `${base}documents/${encodeURIComponent(documentId)}/source`;
+}
+
+const HEX_32 = /^[0-9a-f]{32}$/;
+const HEX_64 = /^[0-9a-f]{64}$/;
+const BATCH_KINDS = new Set(['folder', 'document']);
+
+function normalizeBatchItem(item, index) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw Error(`所选项目 #${index + 1} 格式无效。`);
+  }
+  const { kind, id, parent_id = null } = item;
+  if (!BATCH_KINDS.has(kind)) throw Error(`所选项目 #${index + 1} 的类型无效。`);
+  if (typeof id !== 'string' || !HEX_32.test(id)) throw Error(`所选项目 #${index + 1} 的标识无效。`);
+  if (parent_id !== null && (typeof parent_id !== 'string' || !HEX_32.test(parent_id))) {
+    throw Error(`所选项目 #${index + 1} 的父目录标识无效。`);
+  }
+  return { kind, id, parent_id };
+}
+
+function normalizeBatchItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw Error('请至少选择一个文件夹或文档。');
+  }
+  const seen = new Set();
+  return items.map((entry, index) => {
+    const normalized = normalizeBatchItem(entry, index);
+    const key = `${normalized.kind}:${normalized.id}`;
+    if (seen.has(key)) throw Error(`所选项目包含重复项（${key}）。`);
+    seen.add(key);
+    return normalized;
+  });
+}
+
+export async function moveLibraryItems(items, targetFolderId = null) {
+  const normalized = normalizeBatchItems(items);
+  if (targetFolderId !== null && (typeof targetFolderId !== 'string' || !HEX_32.test(targetFolderId))) {
+    throw Error('目标文件夹标识无效。');
+  }
+  return request('library/batch/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: normalized, target_folder_id: targetFolderId }),
+  });
+}
+
+export async function previewDeleteLibraryItems(items) {
+  const normalized = normalizeBatchItems(items);
+  return request('library/batch/delete-preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: normalized }),
+  });
+}
+
+export async function deleteLibraryItems(items, token) {
+  const normalized = normalizeBatchItems(items);
+  if (typeof token !== 'string' || !HEX_64.test(token)) {
+    throw Error('删除确认令牌无效，请重新获取删除预览。');
+  }
+  return request('library/batch/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: normalized, token }),
+  });
 }

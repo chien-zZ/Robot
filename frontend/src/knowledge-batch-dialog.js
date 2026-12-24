@@ -110,8 +110,45 @@ function formatSummary(ctx) {
   return `预览：新增 ${c} · 覆盖 ${r} · 跳过 ${p.items.length - c - r} · 待处理目录 ${dirs}`;
 }
 
+export function classifyBatchOutcome(summary, stopped = false) {
+  if (!summary) return { tone: 'info', statusText: '' };
+  const failedTotal = (summary.failed || 0) + (summary.failedDirs || 0);
+  const cancelledTotal = (summary.cancelled || 0) + (summary.cancelledDirs || 0);
+  const writtenTotal = (summary.succeeded || 0) + (summary.replaced || 0) + (summary.deduplicated || 0) + (summary.createdDirs || 0);
+  const skippedTotal = summary.skipped || 0;
+  if (summary.fatalError?.status === 403) return { tone: 'error', statusText: '' };
+  if (failedTotal > 0 && writtenTotal === 0) {
+    return {
+      tone: 'error',
+      statusText: stopped ? '已停止剩余导入；已处理项目均失败，请查看下方原因。' : '本批导入未能完成，请查看下方原因。',
+    };
+  }
+  if (stopped || cancelledTotal > 0) {
+    return {
+      tone: 'warning',
+      statusText: failedTotal ? '已停止剩余导入；部分项目失败，可重试失败项。' : '已停止剩余导入；已完成的写入已保留。',
+    };
+  }
+  if (failedTotal > 0) return { tone: 'warning', statusText: '部分目录或文件未能完成，请查看下方原因。' };
+  if (skippedTotal > 0) {
+    return {
+      tone: 'info',
+      statusText: writtenTotal > 0 ? '本批导入已处理完成，部分文件已跳过。' : '本批导入已处理完成，所有文件均已跳过。',
+    };
+  }
+  if (writtenTotal > 0) return { tone: 'success', statusText: '本批导入已处理完成。' };
+  return { tone: 'info', statusText: '本批导入已处理完成。' };
+}
+
+function setTone(node, tone) {
+  if (tone) node.dataset.tone = tone;
+  else delete node.dataset.tone;
+}
+
 function syncControls(ctx) {
   ctx.summaryBox.textContent = formatSummary(ctx);
+  setTone(ctx.summaryBox, ctx.lastSummary ? ctx.lastTone : '');
+  setTone(ctx.statusBox, ctx.lastSummary ? ctx.lastTone : '');
   ctx.pickFilesBtn.disabled = ctx.pickFolderBtn.disabled = ctx.closeBtn.disabled = ctx.running;
   ctx.dropzone.classList.toggle('disabled', ctx.running);
   ctx.closeBtn.textContent = !ctx.running && ctx.hasChanges ? '完成' : '关闭';
@@ -142,7 +179,7 @@ async function runBatch(ui, ctx, retryFailed = false) {
   if (retryFailed && !hasRetryableFailures(ctx)) return;
   const fromAction = document.activeElement === ctx.confirmBtn || document.activeElement === ctx.retryBtn;
   const abortController = new AbortController();
-  Object.assign(ctx, { running: true, committed: true, stopping: false, abortController, lastSummary: null });
+  Object.assign(ctx, { running: true, committed: true, stopping: false, abortController, lastSummary: null, lastTone: '' });
   ctx.errorBox.replaceChildren();
   ctx.statusBox.textContent = retryFailed ? '正在重新核验并重试失败项…' : '正在核验最新状态并导入…';
   syncControls(ctx);
@@ -155,7 +192,8 @@ async function runBatch(ui, ctx, retryFailed = false) {
   });
   const wasStopBtn = document.activeElement === ctx.stopBtn;
   const stopped = abortController.signal.aborted;
-  Object.assign(ctx, { running: false, stopping: false, abortController: null, lastSummary: summary });
+  const outcome = classifyBatchOutcome(summary, stopped);
+  Object.assign(ctx, { running: false, stopping: false, abortController: null, lastSummary: summary, lastTone: outcome.tone });
   if (summary.hasChanges) ctx.hasChanges = true;
   if (summary.fatalError?.status === 401) {
     ctx.suppressRefresh = true;
@@ -166,16 +204,10 @@ async function runBatch(ui, ctx, retryFailed = false) {
   if (summary.fatalError?.status === 403) {
     ctx.statusBox.textContent = '';
     ctx.errorBox.replaceChildren(el('p', '当前会话无权执行知识库批量导入。', 'kb-dialog-error'));
-  } else if (stopped) {
-    ctx.statusBox.textContent = (summary.failed || summary.failedDirs)
-      ? '已停止剩余导入；部分项目失败，可重试失败项。'
-      : '已停止剩余导入；已完成的写入已保留。';
   } else {
-    ctx.statusBox.textContent = (summary.failed || summary.failedDirs)
-      ? '部分目录或文件未能完成，请查看下方原因。'
-      : '本批导入已处理完成。';
+    ctx.statusBox.textContent = outcome.statusText;
   }
-  ctx.summaryNotice = formatSummary(ctx);
+  ctx.summaryNotice = { text: formatSummary(ctx), tone: outcome.tone };
   renderTree(ctx);
   syncControls(ctx);
   if (wasStopBtn && ctx.dialog.open) (!ctx.retryBtn.hidden ? ctx.retryBtn : ctx.closeBtn).focus();
@@ -184,7 +216,7 @@ async function runBatch(ui, ctx, retryFailed = false) {
 async function loadPreview(ui, ctx, inputs, retryScan = null) {
   if (ctx.running) return;
   const token = ++ctx.token;
-  Object.assign(ctx, { preview: null, committed: false, lastSummary: null, stopping: false, abortController: null });
+  Object.assign(ctx, { preview: null, committed: false, lastSummary: null, lastTone: '', stopping: false, abortController: null });
   if (!retryScan) {
     ctx.scan = null;
     ctx.treeWrap.replaceChildren();
@@ -238,8 +270,8 @@ async function loadPreview(ui, ctx, inputs, retryScan = null) {
 function resetBatchDialog(ctx, heading, filesInput, folderInput, folderId, folderLabel) {
   Object.assign(ctx, {
     folderId: folderId || null, label: folderLabel || '根目录', scan: null, preview: null,
-    running: false, stopping: false, abortController: null, committed: false, lastSummary: null,
-    hasChanges: false, suppressRefresh: false, summaryNotice: '',
+    running: false, stopping: false, abortController: null, committed: false, lastSummary: null, lastTone: '',
+    hasChanges: false, suppressRefresh: false, summaryNotice: null,
   });
   ctx.token++;
   heading.textContent = `批量导入到「${ctx.label}」`;
@@ -315,7 +347,9 @@ export function batchUploadDialog(ui, onDone) {
   };
   dialog.oncancel = event => { if (ctx.running) event.preventDefault(); else ctx.token++; };
   dialog.onclose = () => {
-    if (ctx.hasChanges && !ctx.suppressRefresh && ui.fresh()) onDone?.(ctx.summaryNotice || '批量导入已完成');
+    if (ctx.hasChanges && !ctx.suppressRefresh && ui.fresh()) {
+      onDone?.(ctx.summaryNotice || { text: '批量导入已完成', tone: 'success' });
+    }
   };
   return { dialog, open: (folderId, folderLabel) => resetBatchDialog(ctx, heading, filesInput, folderInput, folderId, folderLabel) };
 }

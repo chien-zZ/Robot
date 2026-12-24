@@ -1,0 +1,222 @@
+/* MCP Create / Edit Form & Draft Review */
+.mcp-form-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--space-md);
+}
+
+.mcp-form-grid > label {
+  display: grid;
+  gap: .375rem;
+  align-content: start;
+  font-size: .875rem;
+  font-weight: 600;
+}
+
+.mcp-form-grid input,
+.mcp-form-grid textarea,
+.mcp-form-grid .select-box {
+  width: 100%;
+  font-weight: 400;
+}
+
+.mcp-form-grid small {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.mcp-span-2 { grid-column: span 2; }
+.mcp-span-3 { grid-column: span 3; }
+.mcp-span-6 { grid-column: 1 / -1; }
+
+.mcp-form input[aria-invalid="true"],
+.mcp-form textarea[aria-invalid="true"],
+.mcp-form .select-trigger[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.mcp-advanced {
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+}
+
+.mcp-advanced > summary {
+  cursor: pointer;
+  font-size: .9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.mcp-advanced-body {
+  display: grid;
+  gap: var(--space-md);
+  margin-block-start: var(--space-md);
+  padding-block-start: var(--space-md);
+  border-block-start: 1px solid var(--separator);
+}
+
+.mcp-kv-group {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.mcp-kv-list {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.mcp-kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto;
+  gap: var(--space-xs);
+  align-items: center;
+}
+
+.mcp-kv-empty {
+  color: var(--text-tertiary);
+}
+
+.mcp-override-section {
+  display: grid;
+  gap: var(--space-sm);
+  padding-block: var(--space-sm);
+  border-block: 1px solid var(--separator);
+}
+
+.mcp-override-head {
+  display: grid;
+  gap: .2rem;
+}
+
+.mcp-override-head strong {
+  font-size: .875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-override-head small {
+  color: var(--text-secondary);
+}
+
+.mcp-override-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm) var(--space-md);
+}
+
+.mcp-override-card {
+  display: grid;
+  align-content: start;
+  gap: var(--space-xs);
+  padding: .75rem .875rem;
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+}
+
+.mcp-override-card > label {
+  display: grid;
+  gap: .375rem;
+  font-size: .84rem;
+  font-weight: 600;
+}
+
+.mcp-override-card input,
+.mcp-override-card .select-box {
+  width: 100%;
+  font-weight: 400;
+}
+
+.mcp-override-effective {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.mcp-override-effective[data-tone="warn"] {
+  padding: .4rem .6rem;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.mcp-draft-panel {
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--surface-tint);
+}
+
+.mcp-draft-head {
+  display: grid;
+  gap: .25rem;
+}
+
+.mcp-draft-summary {
+  margin: 0;
+  font-size: .875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-draft-stale {
+  margin: 0;
+  padding: .625rem .75rem;
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: .84rem;
+  font-weight: 600;
+}
+
+.mcp-draft-empty {
+  margin: 0;
+  font-size: .875rem;
+  color: var(--text-secondary);
+}
+
+.mcp-enable-after {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .75rem .875rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  font-size: .875rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mcp-form-actions {
+  margin-block-start: 0;
+}
+
+@media (max-width: 48rem) {
+  .mcp-form-grid,
+  .mcp-override-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mcp-span-2,
+  .mcp-span-3,
+  .mcp-span-6 {
+    grid-column: 1 / -1;
+  }
+
+  .mcp-kv-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mcp-form-actions {
+    width: 100%;
+  }
+
+  .mcp-form-actions button {
+    flex: 1 1 auto;
+    min-height: max(2.75rem, 44px);
+  }
+}
