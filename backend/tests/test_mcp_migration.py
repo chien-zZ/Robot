@@ -1,0 +1,59 @@
+import psycopg
+import pytest
+
+from disposable_postgres import isolated_database, migrate, uri
+
+
+def test_mcp_catalog_and_call_invariants(pg_options):
+    with psycopg.connect(uri(pg_options), autocommit=True) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0023_temporary_access",)
+        server, enabled, revision, execution, cadence = db.execute("""
+            INSERT INTO mcp_servers(name, endpoint) VALUES ('weather', 'https://weather.example.org/mcp')
+            RETURNING id, enabled, revision, execution_revision, health_interval_seconds
+        """).fetchone()
+        assert (enabled, revision, execution, cadence) == (False, 1, 1, None)
+        tool, state = db.execute("""
+            INSERT INTO mcp_tools(server_id, remote_name, definition, fingerprint)
+            VALUES (%s, 'lookup', '{}', 'fixture') RETURNING id, state
+        """, [server]).fetchone()
+        assert state == "off"
+        with pytest.raises(psycopg.errors.CheckViolation):
+            db.execute("UPDATE mcp_servers SET auth_mode = 'bearer' WHERE id = %s", [server])
+        with pytest.raises(psycopg.errors.CheckViolation):
+            db.execute("INSERT INTO mcp_health(server_id, lease_id) VALUES (%s, gen_random_uuid())", [server])
+        record = """
+            INSERT INTO mcp_calls(server_id, tool_id, server_revision, kind, turn_id, call_key)
+            VALUES (%s, %s, 1, 'tool', '0346130c-502e-4ab1-852a-9a08bd489cac', 'fixture')
+        """
+        db.execute(record, [server, tool])
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            db.execute(record, [server, tool])
+        assert db.execute("SELECT COUNT(*) FROM mcp_calls WHERE server_id = %s", [server]).fetchone() == (1,)
+
+
+def test_upgrade_inherits_three_and_keeps_existing_overrides(pg_cluster):
+    with isolated_database(pg_cluster, "template0") as options:
+        migrate(options, "0020_web_progress")
+        with psycopg.connect(uri(options), autocommit=True) as db:
+            db.execute("""
+                INSERT INTO mcp_servers(name,endpoint,calls_per_turn,daily_limit,enabled) VALUES
+                    ('exa','https://exa.example.test/mcp',1,24,false),
+                    ('weather','https://weather.example.test/mcp',3,40,true),
+                    ('other','https://other.example.test/mcp',2,42,true)
+            """)
+            db.execute("""
+                INSERT INTO mcp_tools(server_id,remote_name,definition,fingerprint,state)
+                SELECT id,'forecast','{"readOnly":"declared"}','fixture','approved' FROM mcp_servers WHERE name='weather'
+            """)
+            db.execute("""UPDATE console_model SET settings=settings || '{"systemPrompt":"fixture"}'::jsonb,revision=7""")
+            migrate(options)
+            migrate(options)
+            assert db.execute("""
+                SELECT name,calls_per_turn,consecutive_failures,daily_limit,enabled,revision FROM mcp_servers ORDER BY name
+            """).fetchall() == [
+                ("exa", 1, None, 24, False, 1),
+                ("other", 2, None, 42, True, 1),
+                ("weather", None, None, 40, True, 2),
+            ]
+            assert db.execute("SELECT state,fingerprint FROM mcp_tools").fetchall() == [("approved", "fixture")]
+            assert db.execute("SELECT settings->>'systemPrompt',revision FROM console_model").fetchone() == ("fixture", 7)

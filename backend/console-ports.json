@@ -1,0 +1,4 @@
+{
+  "defaultAdminPort": 8888,
+  "legacyAdminPort": 8080
+}
