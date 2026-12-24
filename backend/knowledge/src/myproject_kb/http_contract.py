@@ -113,6 +113,33 @@ class EditDocument(BaseModel):
     folder_id: str | None = Field(default=None, max_length=128)
 
 
+class BatchItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["folder", "document"]
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    parent_id: str | None = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class BatchSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[BatchItem] = Field(min_length=1)
+
+    @field_validator("items")
+    @classmethod
+    def unique_items(cls, items: list[BatchItem]) -> list[BatchItem]:
+        if len({(item.kind, item.id) for item in items}) != len(items):
+            raise ValueError("Duplicate library item")
+        return items
+
+
+class BatchMove(BatchSelection):
+    target_folder_id: str | None = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class BatchDelete(BatchSelection):
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 async def read_body(request: Request, limit: int) -> bytes:
     data = bytearray()
     try:

@@ -4,7 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+from psycopg.errors import SerializationFailure
 from test_service import claims, upload
+
+from myproject_kb import library_routes
 
 DATASETS = Path(__file__).resolve().parent / "datasets"
 CASES = json.loads((DATASETS / "knowledge-scope-evaluation.json").read_text(encoding="utf-8"))
@@ -30,7 +33,7 @@ def test_scope_evaluation(client, case):
         response = upload(
             client, sample["filename"], content.encode(), visibility=visibility, folder_id=location
         )
-        assert response.status_code == 200
+        assert response.status_code == 200, f"scope upload {key}: {response.json().get('detail')}"
         docs[key] = response.json()["id"]
 
     scope = dict(case["scope"])
@@ -54,3 +57,15 @@ def test_scope_evaluation(client, case):
         assert result["answer"] == "\n\n".join(item["text"] for item in citations)
     else:
         assert result["answer"] == "这段原文中未找到依据"
+
+
+def test_upload_503_keeps_safe_database_diagnostics(client, monkeypatch, caplog):
+    def fail(*args):
+        raise SerializationFailure("synthetic private payload")
+
+    monkeypatch.setattr(library_routes, "ingest", fail)
+    response = upload(client, "scope.md", b"synthetic private payload")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Knowledge base unavailable"}
+    assert "category=SerializationFailure sqlstate=40001" in caplog.text
+    assert "synthetic private payload" not in caplog.text

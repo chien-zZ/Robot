@@ -1,13 +1,15 @@
 
-from .db import Row, connect
+from .db import Connection, Row, connect
 from .folders import attach_folder_paths
-from .search import CITATION_FIELDS, document_scope
+from .search import CITATION_FIELDS, document_scope, question_scope
 
 """从可读制度原文回答常见的差旅报销办理问题。"""
 
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import PurePath
 
 from .policy_receipts import (
     BOARDING_PASS_LOSS,
@@ -57,6 +59,13 @@ HOTEL_DETAILS = re.compile(
     r"(?:住宿费|住宿)发票(?:应|须|需)[^。！？]*[。]"
     r"(?:如|若)[^。！？]*(?:住宿流水单|结算清单)[^。！？]*[。]?"
 )
+DEPENDENT_ITEMS = ("发票复印件", "书面情况说明", "支付凭证", "付款记录", "订票记录", "登机证明")
+DEPENDENT_REFERENCE = re.compile(
+    rf"(?P<item>{'|'.join(DEPENDENT_ITEMS)})"
+    r"(?:的)?(?:具体)?要求(?:另)?(?:参)?见《(?P<title>[^《》]+)》"
+)
+POLICY_POINTER = re.compile(r"(?:具体)?要求(?:另)?(?:参)?见|详见|另见|参见|见附[件表录]|另行规定")
+RECEIPT_DENIAL = re.compile(r"(?:遗失|丢失|灭失)(?:的|后)?[，,：:\s]*(?:一律)?不(?:予|得)报销")
 
 
 @dataclass(frozen=True)
@@ -324,6 +333,68 @@ def render_policy_answer(
     return lines + missing, rows
 
 
+def linked_requirement(rows: list[Row], item: str) -> Passage | None:
+    matching: dict[str, Passage] = {}
+    for paragraph, ordinals in source_passages(rows):
+        for sentence in policy_sentences(paragraph):
+            if sentence.startswith(item):
+                matching.setdefault(sentence, Passage(sentence, ordinals))
+    if len(matching) != 1:
+        return None
+    passage = next(iter(matching.values()))
+    requirement = passage.sentence.removeprefix(item)
+    if (
+        "《" in requirement
+        or POLICY_POINTER.search(requirement)
+        or not re.match(r"(?:应当|应|须|需|必须|由)[^。！？]", requirement)
+    ):
+        return None
+    return passage
+
+
+def render_travel_checklist(
+    question: str, focus: QuestionFocus, documents: dict[str, list[Row]]
+) -> tuple[list[str], list[Row]] | None:
+    if len(focus.subjects) != 1 or focus.subjects[0] not in RECEIPT_TOPICS:
+        return None
+    rules = {}
+    for rows in documents.values():
+        found = evidence_by_topic(rows)
+        for passage in found.get(focus.subjects[0], ()):
+            rules.setdefault(passage.sentence, (found, rows))
+    if len(rules) != 1:
+        return None
+    sentence, (found, rows) = next(iter(rules.items()))
+    if RECEIPT_DENIAL.search(sentence):
+        return None
+    lines, used = render_policy_answer(question, focus, found, rows)
+    if "《" not in sentence and not POLICY_POINTER.search(sentence):
+        return lines, used
+
+    link = DEPENDENT_REFERENCE.search(sentence)
+    if (
+        link is None
+        or sentence.count("《") != 1
+        or POLICY_POINTER.search(sentence, 0, link.start())
+        or POLICY_POINTER.search(sentence, link.end())
+    ):
+        return None
+    sources = [rows for rows in documents.values() if PurePath(rows[0]["filename"]).stem == link["title"]]
+    if len(sources) != 1 or (requirement := linked_requirement(sources[0], link["item"])) is None:
+        return None
+    numbers = {(row["document_id"], row["ordinal"]): index for index, row in enumerate(used, 1)}
+    references = []
+    for row in sources[0]:
+        if row["ordinal"] in requirement.ordinals:
+            key = row["document_id"], row["ordinal"]
+            if key not in numbers:
+                used.append(row)
+                numbers[key] = len(used)
+            references.append(f"[{numbers[key]}]")
+    lines.append(f"{requirement.sentence} {' '.join(references)}")
+    return lines, used
+
+
 def answer_policy_question(
     path: str,
     acl: tuple[str, str],
@@ -333,16 +404,22 @@ def answer_policy_question(
     chunk_ordinal: int | None,
     *,
     require_receipt_rule: bool = False,
+    resolve_dependencies: bool = False,
+    selected_receipt: str | None = None,
+    transaction: Connection | None = None,
 ) -> tuple[str, list[dict]] | None:
-    """在同一可读文档内组织证据，不跨制度拼接专门规则。"""
-    focus = question_focus(question)
+    """在原始问题的可读范围内组织制度证据。"""
+    focus = QuestionFocus((selected_receipt,), False, True) if selected_receipt else question_focus(question)
     if focus is None or (chunk_ordinal is not None and chunk_ordinal > (1 << 63) - 1):
         return None
     visible, params = document_scope(acl, document_id, folder_id, chunk_ordinal)
+    visible, params = question_scope(visible, params, question)
     match_terms = ["报销", "请单"]
     if require_receipt_rule:
         match_terms.extend(("遗失", "丢失", "灭失"))
-    with connect(path, readonly=True) as db:
+    if resolve_dependencies:
+        match_terms.extend(item[-2:] for item in DEPENDENT_ITEMS)
+    with nullcontext(transaction) if transaction is not None else connect(path, readonly=True) as db:
         # 原文续页可能没有命中检索词。选定文档后读取范围内的正文，交给共用分句。
         candidates = db.execute(
             f"""
@@ -363,6 +440,12 @@ def answer_policy_question(
         by_document: dict[str, list[Row]] = defaultdict(list)
         for row in candidates:
             by_document[row["document_id"]].append(row)
+        if resolve_dependencies:
+            resolved = render_travel_checklist(question, focus, by_document)
+            if resolved is None:
+                return None
+            lines, used = resolved
+            return "\n\n".join(lines), attach_folder_paths(db, acl[0], used)
         answer: tuple[str, list[dict]] | None = None
         for rows in by_document.values():
             found = evidence_by_topic(rows)

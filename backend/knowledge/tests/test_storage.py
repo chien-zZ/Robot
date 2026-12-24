@@ -4,7 +4,11 @@ import psycopg
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from conftest import TOKEN
+from disposable_postgres import migrate, test_cluster as disposable_cluster, uri
+from fastapi.testclient import TestClient
 
+from myproject_kb.api import create_app
 from myproject_kb.db import connect
 from myproject_kb.search import dense_candidates, document_scope
 from myproject_kb.parsing import (
@@ -19,6 +23,22 @@ from myproject_kb.parsing import (
 )
 
 from test_service import ask, claims, docx, pdf, upload
+
+
+def test_migration_is_repeatable_and_keeps_documents():
+    with disposable_cluster() as cluster:
+        options = {**cluster, "database": "echo_test_template"}
+        database = uri(options)
+        with TestClient(create_app(database, TOKEN)) as client:
+            document = upload(client, "manual.md", b"Travel approvals require manager signoff.")
+            assert document.status_code == 200
+            migrate(options)
+            migrate(options)
+            with psycopg.connect(database) as db:
+                assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0023_temporary_access",)]
+                assert db.execute("SELECT COUNT(*) FROM travel_review_events").fetchone() == (0,)
+                assert db.execute("SELECT COUNT(*) FROM documents").fetchone() == (1,)
+            assert client.get("/readyz").json() == {"status": "ok"}
 
 
 def test_deduplication_preserves_acl_and_is_concurrent(client):

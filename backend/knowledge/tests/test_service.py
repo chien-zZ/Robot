@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from disposable_postgres import migrate
 from myproject_kb.api import create_app
 
 
@@ -45,7 +44,7 @@ def test_robot_evidence_contains_only_shared_matching_sources(client):
     assert client.post("/v1/evidence", json={"question": "审批时限"}).status_code == 401
 
 
-def test_document_location_tracks_current_folder_and_read_access(client):
+def test_document_location_tracks_current_folder_and_read_access(client, database):
     folder_id = client.post("/v1/folders", json={"name": "采购"}, headers=claims()).json()["id"]
     document_id = upload(
         client, "shared.txt", b"Example purchase policy.", folder_id=folder_id
@@ -77,6 +76,10 @@ def test_document_location_tracks_current_folder_and_read_access(client):
     ):
         assert response.status_code == 404
         assert response.json() == missing.json()
+    with psycopg.connect(database) as db:
+        db.execute("UPDATE documents SET visibility = 'private' WHERE id = %s", (document_id,))
+    assert client.get(location_url, headers=reader).status_code == 404
+    assert client.get(location_url, headers=claims()).status_code == 200
     assert client.delete(document_url, headers=claims()).status_code == 204
     deleted = client.get(location_url, headers=reader)
     assert deleted.status_code == 404
@@ -383,17 +386,6 @@ def pdf(*pages):
     output = io.BytesIO()
     writer.write(output)
     return output.getvalue()
-
-
-def test_migration_is_repeatable_and_keeps_documents(client, database, database_options):
-    document = upload(client, "manual.md", b"Travel approvals require manager signoff.")
-    assert document.status_code == 200
-    migrate(database_options)
-    migrate(database_options)
-    with psycopg.connect(database) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0010_workflow_storage",)]
-        assert db.execute("SELECT COUNT(*) FROM documents").fetchone() == (1,)
-    assert client.get("/healthz").json() == {"status": "ok"}
 
 
 def test_server_requires_explicit_migration_and_token(database):

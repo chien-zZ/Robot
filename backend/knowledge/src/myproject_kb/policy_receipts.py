@@ -6,6 +6,7 @@ FARE_LOSS = "车船票遗失"
 BOARDING_PASS_LOSS = "登机牌遗失"
 LODGING_RECEIPT_LOSS = "住宿发票遗失"
 INCOMPLETE_TRIP = "行程凭证不完整"
+RECEIPT_TYPES = {"fare_ticket": FARE_LOSS, "boarding_pass": BOARDING_PASS_LOSS, "hotel_invoice": LODGING_RECEIPT_LOSS}
 
 RECEIPTS = (
     (BOARDING_PASS_LOSS, r"登机(?:牌|凭证)"),
@@ -28,7 +29,7 @@ QUESTION_PATTERNS = tuple(
     (
         topic,
         re.compile(
-            rf"(?:{receipt})(?:的?[原正]件)?(?:不小心|不慎|已经|已|被|给)?(?:{QUESTION_LOSS})"
+            rf"(?:{receipt})(?:的?[原正]件)?(?:也|还|同样)?(?:不小心|不慎|已经|已|被|给)?(?:{QUESTION_LOSS})"
             rf"|{LOSS_PREFIX}(?:{QUESTION_LOSS})(?:了|的)?"
             rf"(?:往返|返程|去程|回程|原来|原始|纸质|电子)?(?:{receipt})"
         ),

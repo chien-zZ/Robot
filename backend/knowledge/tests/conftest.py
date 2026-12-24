@@ -17,6 +17,7 @@ TOKEN = "synthetic-service-token-only"
 def disable_live_models(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """测试只使用本地规则或显式设置的替身模型配置。"""
     monkeypatch.setenv("MYPROJECT_KB_MODEL_ENV_FILE", str(tmp_path / ".env"))
+    monkeypatch.delenv("ROBOT_TRAVEL_DEMO", raising=False)
     for model in ("CHAT", "EMBEDDING"):
         for setting in ("BASE_URL", "MODEL", "API_KEY", "ENABLED"):
             monkeypatch.delenv(f"MYPROJECT_KB_{model}_{setting}", raising=False)

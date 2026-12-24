@@ -22,6 +22,9 @@ from myproject_kb.policy_receipts import (
         ("找不到高铁票了，能不能报销？", (FARE_LOSS,)),
         ("返程票据没找到，差旅行程凭证不完整还要补什么？", (INCOMPLETE_TRIP,)),
         ("住宿费发票没丢，票面信息不全要补什么？", ()),
+        ("酒店发票遗失了，按什么规定报销？\n好的，帮我办理一下，登机牌也弄丢了。", (BOARDING_PASS_LOSS, LODGING_RECEIPT_LOSS)),
+        ("酒店发票遗失了，登机牌还找不到。", (BOARDING_PASS_LOSS, LODGING_RECEIPT_LOSS)),
+        ("酒店发票遗失了，登机牌也没丢。", (LODGING_RECEIPT_LOSS,)),
     ],
 )
 def test_receipt_question_routes_by_affected_document(question, topics):

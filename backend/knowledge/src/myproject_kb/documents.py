@@ -252,8 +252,13 @@ def insert_document(
 
 def remove_document(db: Connection, document_id: str) -> None:
     """调用方先校验所有权，再在同一事务中删掉原文和索引。"""
-    db.execute("DELETE FROM documents WHERE id = %s", (document_id,))
-    enqueue_trace_cleanup(db)
+    remove_documents(db, [document_id])
+
+
+def remove_documents(db: Connection, document_ids: list[str]) -> None:
+    if document_ids:
+        db.execute("DELETE FROM documents WHERE id = ANY(%s)", (document_ids,))
+        enqueue_trace_cleanup(db)
 
 
 def insert_folder(path: str, caller: Caller, parent_id: str | None, name: str) -> dict:
@@ -333,6 +338,7 @@ def citation(row: dict) -> dict:
     values = row.copy()
     values.pop("chunk_id", None)
     values.pop("features", None)
+    values.pop("support", None)
     values.pop("folder_id", None)
     # 旧片段或没有标题的原文继续使用原来的引用格式。
     if section_path := json.loads(values.pop("section_path", "[]")):
