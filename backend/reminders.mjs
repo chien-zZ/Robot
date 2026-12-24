@@ -1,6 +1,7 @@
 import { record, traced } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
-import { first, rows } from './storage-query.mjs';
+import { problem } from './http-errors.mjs';
+import { first, rows, withTransaction } from './storage-query.mjs';
 import { ToolError, toolFailure, toolSuccess } from './tool-result.mjs';
 
 const code = { type: 'string', description: '查看提醒返回的 R- 开头提醒编号' };
@@ -38,57 +39,87 @@ export class ReminderService {
     this.interval = interval;
   }
 
-  takeContext(window, slot) {
-    return first(this.pool, 'DELETE FROM reminder_follow_up WHERE window_key=$1 AND slot=$2 RETURNING context', [window, slot]);
+  readContext(window, slot, db = this.pool) {
+    return first(db, 'SELECT context FROM reminder_follow_up WHERE window_key=$1 AND slot=$2', [window, slot]);
   }
 
-  saveContext(window, slot, context) {
-    return this.pool.query(`INSERT INTO reminder_follow_up VALUES ($1,$2,$3)
+  async replaceContext(window, slot, previous, next, db) {
+    const stale = () => problem(409, '提醒上下文已变化，请重新说明。');
+    if (previous) {
+      const deleted = await db.query('DELETE FROM reminder_follow_up WHERE window_key=$1 AND slot=$2 AND context=$3',
+        [window, slot, previous.context]);
+      if (!deleted.rowCount) throw stale();
+    }
+    if (next && !(await db.query('INSERT INTO reminder_follow_up VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
+      [window, slot, JSON.stringify(next)])).rowCount) {
+      throw stale();
+    }
+  }
+
+  saveContext(window, slot, context, db = this.pool) {
+    return db.query(`INSERT INTO reminder_follow_up VALUES ($1,$2,$3)
       ON CONFLICT(window_key,slot) DO UPDATE SET context=excluded.context`, [window, slot, context]);
-  }
-
-  restoreContext(window, slot, context) {
-    return this.pool.query('INSERT INTO reminder_follow_up VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [window, slot, context]);
   }
 
   clearContext(window, db = this.pool) {
     return db.query('DELETE FROM reminder_follow_up WHERE window_key=$1', [window]);
   }
 
-  session(event, slot = '') {
+  session(event, slot = '', { signal: turnSignal, assertAccess } = {}) {
     const allowed = event.kind === 'friend' && event.account && event.chat === event.sender && event.sender;
     const owner = [slot, event.platform, event.account, event.chat];
     let save;
     let code;
-    let operation;
+    let identity, followUp;
+    let versions = new Map();
     return {
       get code() { return code; },
       get pending() { return Boolean(save); },
+      get identity() { return identity; },
+      get followUp() { return followUp; },
+      versionOf: code => versions.get(code),
       now: this.now,
-      run: async (name, args) => {
+      run: async (name, args, signal = turnSignal) => {
         if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人私聊。');
+        signal?.throwIfAborted();
+        if (assertAccess) await assertAccess();
+        signal?.throwIfAborted();
         try {
           if (name === 'list_reminders') {
             const reminders = await rows(this.pool, `SELECT * FROM private_reminders WHERE ${ownerWhere}
               AND state IN ('pending','unconfirmed') ORDER BY due,code`, owner);
+            versions = new Map(reminders.map(row => [row.code, row.version]));
             return toolSuccess(name, { reminders: reminders.map(summary) });
           }
           if (save) return toolFailure(name, 'REMINDER_CHANGE_LIMIT', '每条消息只可变更一条提醒。');
           const plan = await this.plan(owner, name, args);
+          if (assertAccess) await assertAccess();
+          signal?.throwIfAborted();
           save = plan.save;
           code = plan.row.code;
-          operation = name;
+          identity = plan.identity;
+          if (name !== 'cancel_reminder') followUp = { code, version: (plan.row.version ?? 0) + 1 };
           return toolSuccess(name, { pending: true, reminder: summary(plan.row) });
         } catch (error) {
+          if (error?.status || signal?.aborted) throw error;
           if (error instanceof ToolError) return toolFailure(name, error.code, error.message);
           return toolFailure(name, 'REMINDER_OPERATION_FAILED', '提醒操作失败，请重试。');
         }
       },
-      async commit() {
+      commit: async db => {
         if (!save) return;
-        await save();
+        turnSignal?.throwIfAborted();
+        if (db) await save(db);
+        else if (assertAccess) {
+          await withTransaction(this.pool, async client => {
+            await assertAccess(client);
+            turnSignal?.throwIfAborted();
+            await save(client);
+            turnSignal?.throwIfAborted();
+          });
+        } else await save();
         save = undefined;
-        return operation === 'cancel_reminder' ? undefined : code;
+        return followUp?.code;
       },
     };
   }
@@ -99,24 +130,29 @@ export class ReminderService {
     if (name === 'create_reminder') {
       if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 500) throw new ToolError('INVALID_REMINDER_TEXT', '提醒内容应为 1 至 500 字。');
       const row = { code: 'R-' + randomUUID(), due, text: args.text.trim(), state: 'pending' };
-      return { row, save: async () => {
+      return { row, identity: [name, due, row.text], save: async (db = this.pool) => {
         if (due <= this.now()) throw Error('提醒时间已过，请重新设置。');
-        await this.pool.query('INSERT INTO private_reminders(code,slot,platform,account,chat,text,due) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+        await db.query('INSERT INTO private_reminders(code,slot,platform,account,chat,text,due) VALUES ($1,$2,$3,$4,$5,$6,$7)',
           [row.code, ...owner, row.text, due]);
       } };
     }
     const row = await first(this.pool, `SELECT * FROM private_reminders WHERE ${ownerWhere} AND code=$5 AND state='pending'`,
       [...owner, args?.code ?? '']);
     if (!row) throw new ToolError('REMINDER_NOT_FOUND', '本私聊中找不到这条待办提醒。');
+    if ((args.expectedDueAt && summary(row).dueAt !== args.expectedDueAt) ||
+      (args.expectedVersion !== undefined && row.version !== args.expectedVersion)) {
+      throw new ToolError('REMINDER_CHANGED', '这条提醒的时间已变化，请先查看提醒。');
+    }
     const updated = { ...row, due: due ?? row.due, state: due == null ? 'cancelled' : 'pending' };
-    return { row: updated, save: async () => {
+    const identity = [name, row.code, row.version, Number(row.due), row.text, due ?? null];
+    return { row: updated, identity, save: async (db = this.pool) => {
       if (due != null && due <= this.now()) throw Error('新的提醒时间已过，请重新设置。');
-      if (!await this.setState(row, updated.state, updated.due)) throw Error('提醒状态已变化，请重新查看。');
+      if (!await this.setState(row, updated.state, updated.due, db)) throw Error('提醒状态已变化，请重新查看。');
     } };
   }
 
-  async setState(row, state, due = row.due) {
-    const result = await this.pool.query(`UPDATE private_reminders SET due=$1,state=$2,version=version+1
+  async setState(row, state, due = row.due, db = this.pool) {
+    const result = await db.query(`UPDATE private_reminders SET due=$1,state=$2,version=version+1
       WHERE code=$3 AND state='pending' AND version=$4`, [due, state, row.code, row.version]);
     return result.rowCount > 0;
   }

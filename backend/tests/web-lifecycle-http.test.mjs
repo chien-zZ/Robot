@@ -57,12 +57,12 @@ async function stream(response) {
 const input = () => ({ lifecycle: 'durable', requestId: randomUUID(), question: '出差住宿可以报销多少？' });
 const resource = body => `${root}/requests/${body.requestId}`;
 
-async function submitted(http, body, signal) {
+async function submitted({ http, connected }, body, signal) {
   const next = await stream(await http(root, { body, ndjson: true, signal }));
   const start = await next();
   assert.equal(start.type, 'start');
   assert.equal(start.id, body.requestId);
-  assert.deepEqual(await next(), { type: 'delta', text: '待审核正文' });
+  await connected();
   return start.threadId;
 }
 
@@ -72,10 +72,10 @@ test('first send survives HTTP abort; reconnect never replays draft text or gene
   assert.equal((await http(root, { body: { ...body, question: '  ' } })).status, 422);
   assert.deepEqual(await (await http(threadList)).json(), { threads: [] });
   const transport = new AbortController();
-  const threadId = await submitted(http, body, transport.signal);
+  const threadId = await submitted(f, body, transport.signal);
   const history = `${root}/history?lifecycle=durable&threadId=${threadId}`;
   const { threads } = await (await http(threadList)).json();
-  assert.deepEqual(threads.map(({ id, title, status }) => [id, title, status]), [[threadId, '出差住宿报销标准', 'running']]);
+  assert.deepEqual(threads.map(({ id, title, status }) => [id, title, status]), [[threadId, body.question, 'running']]);
   const { requests, history: legacy, order } = await (await http(history)).json();
   assert.deepEqual(order, [{ kind: 'request', id: body.requestId }]);
   assert.deepEqual(legacy, []);
@@ -151,7 +151,7 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   assert.equal((await http(`${path}/retry`, { method: 'POST', crossOrigin: 'http://foreign.example.test' })).status, 403);
   const first = await stream(await retry());
   assert.equal((await first()).type, 'start');
-  assert.equal((await first()).type, 'delta');
+  await f.connected();
   const stopped = await (await http(`${path}/stop`, { method: 'POST' })).json();
   assert.equal(stopped.request.status, 'cancelled');
   assert.equal(stopped.request.answer, null);
@@ -159,7 +159,7 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   assert.equal(await first(), undefined);
   const second = await stream(await retry());
   assert.equal((await second()).type, 'start');
-  assert.equal((await second()).type, 'delta');
+  await f.connected();
   f.finish('POLICY_VIOLATION');
   assert.equal((await second()).type, 'replace');
   assert.equal((await second()).status, 'failed');
@@ -179,6 +179,14 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   assert.equal(new Set([interruption, firstSave, secondSave, foreignInterruption.traceId]).size, 4);
   assert.equal(cancelled, firstSave);
   assert.equal(failed, secondSave);
+  const jobEvents = await f.pool.query(`SELECT status,detail::jsonb AS detail FROM event
+    WHERE stage='chat.job' AND trace_id::text=ANY($1::text[]) ORDER BY (detail::jsonb->>'attempt')::int,seq`,
+  [[interruption, firstSave, secondSave]]);
+  assert.deepEqual(jobEvents.rows, [['interrupted', 1], ['saved', 2], ['cancelled', 2], ['saved', 3], ['failed', 3]]
+    .map(([status, attempt]) => ({ status, detail: { requestId: body.requestId, threadId, attempt } })));
+  const modelEvents = await f.pool.query(`SELECT detail::jsonb->>'purpose' AS purpose,(detail::jsonb->>'requestAttempt')::int AS attempt
+    FROM event WHERE stage='model.request' AND trace_id::text=ANY($1::text[]) ORDER BY attempt,seq`, [[firstSave, secondSave]]);
+  assert.deepEqual(modelEvents.rows, [{ purpose: 'answer', attempt: 2 }, { purpose: 'answer', attempt: 3 }, { purpose: 'audit', attempt: 3 }]);
   assert.equal((await traceDetail(f.pool, failed)).outcome, 'POLICY_VIOLATION');
   assertRedacted(logs, body.question, '待审核正文', request.error, 'POLICY_VIOLATION', modelKey, httpToken);
 });
@@ -189,7 +197,7 @@ test('upstream failure remains a failed job when the trace wrapper completes', {
   const body = input();
   const next = await stream(await f.http(root, { body, ndjson: true }));
   const { threadId } = await next();
-  assert.equal((await next()).type, 'delta');
+  await f.connected();
   f.fail();
   assert.equal((await next()).status, 'failed');
   assert.equal(await next(), undefined);
@@ -213,7 +221,7 @@ test('lifecycle logging works without an installed trace store', { timeout: 1500
   const f = await fixture(t, undefined, { tracing: false });
   const body = input();
   const transport = new AbortController();
-  const threadId = await submitted(f.http, body, transport.signal);
+  const threadId = await submitted(f, body, transport.signal);
   transport.abort();
   await disconnected;
   const stopped = await (await f.http(`${resource(body)}/stop`, { method: 'POST' })).json();
@@ -258,7 +266,7 @@ test('disconnect during delayed config does not admit a question or restart an i
   await disconnectDuringConfig(t, f, `${resource(body)}/retry`);
   assert.equal((await (await f.http(resource(body))).json()).request.status, 'interrupted');
   assert.equal(f.calls(), 0);
-  const threadId = await submitted(f.http, fresh);
+  const threadId = await submitted(f, fresh);
   assert.equal(typeof threadId, 'string');
   assert.equal((await (await f.http(root, { body: fresh })).json()).request.status, 'running');
   assert.equal(f.calls(), 1);
@@ -268,7 +276,7 @@ test('disconnect during delayed config does not admit a question or restart an i
 async function finishTurn(f, body) {
   const next = await stream(await f.http(root, { body, ndjson: true }));
   const start = await next();
-  assert.equal((await next()).type, 'delta');
+  await f.connected();
   f.finish();
   assert.equal((await next()).type, 'done');
   assert.equal(await next(), undefined);
@@ -324,10 +332,10 @@ test('legacy and durable admissions share four active slots and release them on 
   const body = input();
   const legacy = await stream(await f.http(root, { body: { ...input(), lifecycle: undefined }, ndjson: true }));
   await legacy();
-  assert.equal((await legacy()).type, 'delta');
-  await submitted(f.http, body);
+  await f.connected();
+  await submitted(f, body);
   const other = [input(), input()];
-  for (const item of other) await submitted(f.http, item);
+  for (const item of other) await submitted(f, item);
   for (const lifecycle of ['durable', undefined]) {
     const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
     assert.equal((await f.http(root, { body: { ...input(), threadId: thread.id, lifecycle } })).status, 429);
@@ -342,17 +350,17 @@ test('legacy and durable admissions share four active slots and release them on 
     await new Promise(resolve => setImmediate(resolve));
   }
   const replacement = input();
-  await submitted(f.http, replacement);
+  await submitted(f, replacement);
   assert.equal((await (await f.http(`${resource(body)}/stop`, { method: 'POST' })).json()).request.status, 'cancelled');
   const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
   const last = await stream(await f.http(root, { body: { ...input(), threadId: thread.id, lifecycle: undefined }, ndjson: true }));
   await last();
-  assert.equal((await last()).type, 'delta');
+  await f.connected();
   f.finish();
   assert.equal((await last()).type, 'done');
   assert.equal(await last(), undefined);
   const afterLegacy = input();
-  await submitted(f.http, afterLegacy);
+  await submitted(f, afterLegacy);
   for (const item of [...other, replacement, afterLegacy]) await f.http(`${resource(item)}/stop`, { method: 'POST' });
 });
 
@@ -360,7 +368,7 @@ test('durable admission holds its thread and generation slot until the worker st
   captureTerminal(t);
   const f = await fixture(t, undefined, { tracing: false });
   const active = [input(), input(), input()];
-  for (const item of active) await submitted(f.http, item);
+  for (const item of active) await submitted(f, item);
   const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
   const fourth = { ...input(), threadId: thread.id };
   const committed = Promise.withResolvers(), resume = Promise.withResolvers();
@@ -373,7 +381,7 @@ test('durable admission holds its thread and generation slot until the worker st
     }
     return result;
   });
-  const submitting = submitted(f.http, fourth);
+  const submitting = submitted(f, fourth);
   try {
     await committed.promise;
     assert.equal((await f.http(root, { body: { ...input(), threadId: thread.id, lifecycle: undefined } })).status, 409);
@@ -439,7 +447,7 @@ test('a retry delayed across another retry and Stop cannot restart the cancelled
   const f = await fixture(t, undefined, { tracing: false }), body = input();
   const first = await stream(await f.http(root, { body, ndjson: true }));
   await first();
-  assert.equal((await first()).type, 'delta');
+  await f.connected();
   f.fail();
   assert.equal((await first()).status, 'failed');
   const { entered, resume } = pauseModel(t, f);
@@ -448,7 +456,7 @@ test('a retry delayed across another retry and Stop cannot restart the cancelled
   await entered;
   const second = await stream(await retry(true));
   assert.equal((await second()).type, 'start');
-  assert.equal((await second()).type, 'delta');
+  await f.connected();
   const stopped = await (await f.http(`${path}/stop`, { method: 'POST' })).json();
   assert.equal(stopped.request.status, 'cancelled');
   resume();
@@ -467,7 +475,7 @@ test('a legacy UUID claim rejects durable admission and retry without changing s
   assert.equal((await f.http(root, { body })).status, 409);
   assert.equal((await f.http(resource(body))).status, 404);
   const retry = input();
-  const threadId = await submitted(f.http, retry);
+  const threadId = await submitted(f, retry);
   const path = resource(retry);
   const stopped = await (await f.http(`${path}/stop`, { method: 'POST' })).json();
   assert.equal(stopped.request.status, 'cancelled');
@@ -484,7 +492,7 @@ test('legacy disconnect holds the thread and fourth slot through abort cleanup',
   captureTerminal(t);
   const f = await fixture(t, undefined, { tracing: false });
   const active = [input(), input(), input()];
-  for (const item of active) await submitted(f.http, item);
+  for (const item of active) await submitted(f, item);
   const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
   const body = { ...input(), lifecycle: undefined, threadId: thread.id };
   const abort = new AbortController(), aborted = Promise.withResolvers(), cleanup = Promise.withResolvers();
@@ -499,14 +507,14 @@ test('legacy disconnect holds the thread and fourth slot through abort cleanup',
   try {
     const legacy = await stream(await f.http(root, { body, ndjson: true, signal: abort.signal }));
     assert.equal((await legacy()).type, 'start');
-    assert.equal((await legacy()).type, 'delta');
+    await f.connected();
     abort.abort();
     await aborted.promise;
     assert.equal((await f.http(root, { body: { ...input(), threadId: thread.id } })).status, 409);
     assert.equal((await f.http(root, { body: input() })).status, 429);
   } finally { cleanup.resolve(); }
   const replacement = { ...input(), threadId: thread.id };
-  await submitted(f.http, replacement);
+  await submitted(f, replacement);
   for (const item of [...active, replacement]) await f.http(`${resource(item)}/stop`, { method: 'POST' });
 });
 
@@ -517,7 +525,7 @@ for (const expiry of [false, true]) {
     const f = await fixture(t, undefined, { tracing: false, now: () => now }), body = input();
     const path = resource(body), next = await stream(await f.http(root, { body, ndjson: true }));
     assert.equal((await next()).type, 'start');
-    assert.equal((await next()).type, 'delta');
+    await f.connected();
     if (expiry) now += 8 * 60 * 60 * 1000 - 1000;
     const cookie = await loginCookie(f.origin);
     const valid = await stream(await f.http(`${path}/resume`, { cookie, ndjson: true }));
@@ -555,7 +563,7 @@ test('expiry during pending retry leaves the earlier attempt untouched', { timeo
   captureTerminal(t);
   let now = Date.now();
   const f = await fixture(t, undefined, { tracing: false, now: () => now }), body = input();
-  await submitted(f.http, body);
+  await submitted(f, body);
   const path = resource(body), options = { method: 'POST' };
   const stopped = await (await f.http(`${path}/stop`, options)).json();
   const { entered, resume } = pauseModel(t, f);

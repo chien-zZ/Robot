@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import databaseName from './console-db/database-name.json' with { type: 'json' };
+import ports from './console-ports.json' with { type: 'json' };
 
 const validPort = value => Number.isInteger(value) && value >= 1 && value <= 65535;
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
@@ -17,7 +18,7 @@ export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
 
   const invalid = field => { throw Error(`管理台配置 ${path} 中的 ${field} 无效`); };
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) invalid('根对象');
-  const adminPort = developmentPort ?? settings.port;
+  const adminPort = developmentPort ?? (settings.port === ports.legacyAdminPort ? ports.defaultAdminPort : settings.port);
   const webChatPort = settings.webChatPort ?? 9090;
   if (!validPort(adminPort)) invalid('port');
   if (webChatEnabled && (!validPort(webChatPort) || webChatPort === adminPort)) invalid('webChatPort（需使用独立有效端口）');

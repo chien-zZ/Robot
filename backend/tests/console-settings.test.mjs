@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { apiPort } from '../../local-dev.mjs';
 import { createConsolePool, loadConsoleSettings } from '../console-settings.mjs';
 import databaseName from '../console-db/database-name.json' with { type: 'json' };
 
@@ -30,7 +31,7 @@ test('生产入口在开发模块缺失时仍能进入配置加载', () => {
   assert.match(result.stderr, /Error: reached production settings/u);
 });
 
-test('管理台配置保留旧版默认值，诊断无效字段时不包含其值', t => {
+test('管理台配置保留自定义端口，诊断无效字段时不包含其值', t => {
   const directory = mkdtempSync(join(tmpdir(), 'robot-settings-'));
   t.after(() => rmSync(directory, { recursive: true }));
   const path = join(directory, 'settings.json');
@@ -41,11 +42,29 @@ test('管理台配置保留旧版默认值，诊断无效字段时不包含其�
   const settings = { port: 8210, databasePort: 25433, databasePassword: 'password', key: 'a'.repeat(64), slots: [] };
   writeFileSync(path, JSON.stringify(settings));
   assert.deepEqual(loadConsoleSettings(path, options), { settings, adminPort: 8210, webChatPort: 9090 });
-  assert.equal(loadConsoleSettings(path, { developmentPort: 8080 }).adminPort, 8080);
+  assert.equal(apiPort, 8888);
+  assert.equal(loadConsoleSettings(path, { developmentPort: apiPort }).adminPort, 8888);
   writeFileSync(path, JSON.stringify({ ...settings, webChatPort: 8210 }));
   assert.throws(() => loadConsoleSettings(path, options), /webChatPort.*独立/u);
   writeFileSync(path, JSON.stringify({ ...settings, key: 'private-value' }));
   assert.throws(() => loadConsoleSettings(path, options), error => /key 无效/u.test(error.message) && !error.message.includes('private-value'));
+});
+
+test('管理台重启时映射旧版数字端口，保留配置文件内容', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'robot-settings-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const path = join(directory, 'settings.json');
+  const settings = { port: 8080, databasePort: 25433, databasePassword: 'synthetic-only', key: 'a'.repeat(64), slots: [] };
+  const original = JSON.stringify(settings, null, 2) + '\n';
+  writeFileSync(path, original);
+  assert.deepEqual(loadConsoleSettings(path, { webChatEnabled: true }), { settings, adminPort: 8888, webChatPort: 9090 });
+  assert.equal(readFileSync(path, 'utf8'), original);
+  writeFileSync(path, JSON.stringify({ ...settings, port: 8888 }));
+  assert.equal(loadConsoleSettings(path, {}).adminPort, 8888);
+  writeFileSync(path, JSON.stringify({ ...settings, port: '8080' }));
+  assert.throws(() => loadConsoleSettings(path, {}), /port 无效/u);
+  writeFileSync(path, JSON.stringify({ ...settings, webChatPort: 8888 }));
+  assert.throws(() => loadConsoleSettings(path, { webChatEnabled: true }), /webChatPort.*独立/u);
 });
 
 test('console pool shares the configured local PostgreSQL connection without connecting eagerly', async t => {

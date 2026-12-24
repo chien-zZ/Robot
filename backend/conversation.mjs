@@ -1,9 +1,20 @@
 import { createHash } from 'node:crypto';
-import { buildContext } from './memory-context.mjs';
+import { buildContext, memoryNote } from './memory-context.mjs';
 import { preferenceStore } from './preferences.mjs';
 import { first, rows, withTransaction } from './storage-query.mjs';
+import { travelDraftMode } from './travel-demo.mjs';
 
 const retainedTurns = 256;
+
+function excludeTravelTurns(params, scope) {
+  if (!scope) return '';
+  const account = params.push(scope.accountId);
+  const thread = params.push(scope.threadId);
+  const mode = params.push(travelDraftMode);
+  return `AND NOT EXISTS (SELECT 1 FROM web_requests r
+    WHERE r.account_id=$${account} AND r.thread_id=$${thread} AND r.id=t.web_request_id
+      AND (r.mode=$${mode} OR r.travel_request_id IS NOT NULL))`;
+}
 
 export function conversationId({ platform, account, kind, chat, threadId }) {
   const id = [platform, account, kind, chat];
@@ -34,20 +45,23 @@ export function conversationMemory(pool) {
     });
   }
 
-  async function history(window, question = '', member = '', prefs = [], replaced = null) {
+  async function history(window, question = '', member = '', prefs = [], replaced = null, ordinaryScope, db = pool) {
     const topics = prefs.map(p => p.topic);
-    const recent = await rows(pool, `SELECT turn,question,reply FROM conversation_turns t WHERE window_key=$1
+    const params = [window, member, topics, replaced, retainedTurns];
+    const excludeTravel = excludeTravelTurns(params, ordinaryScope);
+    const recent = await rows(db, `SELECT turn,question,reply FROM conversation_turns t WHERE window_key=$1
       AND NOT EXISTS (SELECT 1 FROM preference_turns p WHERE p.turn=t.turn AND (p.member<>$2 OR NOT p.topic=ANY($3::text[])))
-      AND turn IS DISTINCT FROM $4 ORDER BY turn DESC LIMIT $5`, [window, member, topics, replaced, retainedTurns]);
+      AND turn IS DISTINCT FROM $4 ${excludeTravel} ORDER BY turn DESC LIMIT $5`, params);
     const context = buildContext(recent.reverse(), question);
-    if (prefs.length) context.unshift({ role: 'user', content: '当前发言人在本窗口明确保存的长期偏好：' + JSON.stringify(prefs) });
+    if (prefs.length) context.unshift(memoryNote('当前发言人在本窗口明确保存的长期偏好：' + JSON.stringify(prefs)));
     return context;
   }
 
-  function remember(window, question, reply, member = '', prefs = [], { replaced, beforeSave, saved, requestId } = {}) {
+  function remember(window, question, reply, member = '', prefs = [], { replaced, beforeSave, beforeWrite, saved, requestId } = {}) {
     return withTransaction(pool, async db => {
       await beforeSave?.(db);
       await lockWindow(db, window);
+      await beforeWrite?.(db);
       if (replaced != null) await db.query('DELETE FROM conversation_turns WHERE window_key=$1 AND turn=$2', [window, replaced]);
       const { turn } = await first(db, `INSERT INTO conversation_turns(window_key,question,reply,web_request_id)
         VALUES ($1,$2,$3,$4) RETURNING turn`, [window, question, reply, requestId]);
@@ -68,21 +82,36 @@ export function conversationMemory(pool) {
     });
   }
 
-  return { inOrder, history, remember, clear, profiles,
+  function applyPreference(window, member, _prefix, source, action, { db, signal, beforeApply } = {}) {
+    const apply = async connection => {
+      await lockWindow(connection, window);
+      signal?.throwIfAborted();
+      const afterCommit = await beforeApply?.(connection);
+      signal?.throwIfAborted();
+      await profiles.apply(connection, window, member, source, action);
+      return afterCommit;
+    };
+    return db ? apply(db) : withTransaction(pool, apply);
+  }
+
+  function recentTurns(window, prefix, replaced = null, ordinaryScope, db = pool) {
+    const params = [window, prefix, replaced];
+    const excludeTravel = excludeTravelTurns(params, ordinaryScope);
+    return rows(db, `SELECT turn,substr(question,length($2)+1) AS text FROM conversation_turns t
+      WHERE window_key=$1 AND left(question,length($2))=$2 AND turn IS DISTINCT FROM $3
+      ${excludeTravel} ORDER BY turn DESC LIMIT 2`, params);
+  }
+
+  return { inOrder, history, remember, clear, profiles, recentTurns,
     drain: () => Promise.allSettled(pending.values()),
     async transcript(window) {
       return (await rows(pool, `SELECT question,reply FROM conversation_turns WHERE window_key=$1
         ORDER BY turn DESC LIMIT $2`, [window, retainedTurns])).reverse();
     },
-    async ownRecent(window, prefix, replaced = null) {
-      return (await rows(pool, `SELECT substr(question,length($2)+1) AS text FROM conversation_turns
-        WHERE window_key=$1 AND left(question,length($2))=$2 AND turn IS DISTINCT FROM $3 ORDER BY turn DESC LIMIT 2`,
-      [window, prefix, replaced])).map(row => row.text);
+    async ownRecent(...args) {
+      return (await recentTurns(...args)).map(row => row.text);
     },
-    applyPreference: (window, ...args) => withTransaction(pool, async db => {
-      await lockWindow(db, window);
-      return profiles.apply(db, window, ...args);
-    }),
+    applyPreference,
   };
 }
 

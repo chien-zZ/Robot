@@ -20,7 +20,7 @@ const textLimit = 12000;
 const redirects = new Set([301, 302, 303, 307, 308]);
 const decompress = new Map([['gzip', promisify(gunzip)], ['br', promisify(brotliDecompress)], ['deflate', promisify(inflate)]]);
 
-function publicUrl(value, base) {
+export function publicUrl(value, base) {
   if (typeof value !== 'string' || value.length > 8192 || !URL.canParse(value, base)) throw new ToolError('INVALID_URL', '网址无效。');
   const url = new URL(value, base);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new ToolError('UNSUPPORTED_URL', '仅支持公开 HTTP 或 HTTPS 网页。');
@@ -53,7 +53,7 @@ async function publicDns(host, signal) {
   return answers.flat();
 }
 
-async function addressesFor(url, resolve, publicResolve, signal) {
+export async function addressesFor(url, resolve = lookup, publicResolve = publicDns, signal) {
   const host = url.hostname.replace(/^\[|\]$/gu, '');
   const literal = isIP(host);
   if (!literal && (!host.replace(/\.$/u, '').includes('.') || /\.(?:local|localhost|lan|internal|home\.arpa|test|invalid|onion)\.?$/iu.test(host))) {
@@ -69,16 +69,20 @@ async function addressesFor(url, resolve, publicResolve, signal) {
   return addresses;
 }
 
+export function pinnedLookup(addresses) {
+  return (_host, options, callback) => {
+    if (options.all) callback(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  };
+}
+
 function getPage(url, addresses, signal) {
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     transport.get(url, {
       signal, agent: false,
       headers: { Accept: 'text/html, text/plain, application/xhtml+xml', 'Accept-Encoding': 'gzip, br, deflate' },
-      lookup(host, options, callback) {
-        if (options.all) callback(null, addresses);
-        else callback(null, addresses[0].address, addresses[0].family);
-      },
+      lookup: pinnedLookup(addresses),
     }, resolve).once('error', reject);
   });
 }
@@ -143,10 +147,15 @@ async function extractPage(response) {
   return { title: result.title, text: text.slice(0, textLimit), truncated: text.length > textLimit };
 }
 
-async function read(url, signal, resolve, publicResolve, requestPage) {
+async function read(url, signal, { resolve, publicResolve, requestPage, assertAccess, takeDispatch }) {
   for (let hop = 0; hop <= 4; hop++) {
-    const addresses = await addressesFor(url, resolve, publicResolve, signal);
+    if (hop && assertAccess) await assertAccess();
     signal.throwIfAborted();
+    const addresses = await addressesFor(url, resolve, publicResolve, signal);
+    if (assertAccess) await assertAccess();
+    signal.throwIfAborted();
+    const denied = hop === 0 && takeDispatch?.();
+    if (denied) throw new ToolError(denied.error.code, denied.error.message);
     const response = await requestPage(url, addresses, signal);
     try {
       if (redirects.has(response.statusCode)) {
@@ -162,7 +171,9 @@ async function read(url, signal, resolve, publicResolve, requestPage) {
   throw new ToolError('TOO_MANY_REDIRECTS', '页面重定向次数过多。');
 }
 
-export async function readPublicUrl(args, { signal, resolve = lookup, publicResolve = publicDns, requestPage = getPage } = {}) {
+export async function readPublicUrl(args, {
+  signal, resolve = lookup, publicResolve = publicDns, requestPage = getPage, assertAccess, takeDispatch,
+} = {}) {
   const timeout = AbortSignal.timeout(10000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let onAbort;
@@ -172,7 +183,8 @@ export async function readPublicUrl(args, { signal, resolve = lookup, publicReso
       combined.addEventListener('abort', onAbort, { once: true });
     });
     combined.throwIfAborted();
-    const page = await Promise.race([read(publicUrl(args?.url), combined, resolve, publicResolve, requestPage), canceled]);
+    const page = await Promise.race([read(publicUrl(args?.url), combined, { resolve, publicResolve, requestPage, assertAccess, takeDispatch }),
+      canceled]);
     return toolSuccess(urlReaderTool.name, page);
   } catch (error) {
     if (combined.aborted) {
@@ -181,6 +193,7 @@ export async function readPublicUrl(args, { signal, resolve = lookup, publicReso
         : toolFailure(urlReaderTool.name, 'CANCELLED', '网页读取已取消。');
     }
     if (error instanceof ToolError) return toolFailure(urlReaderTool.name, error.code, error.message);
+    if (error?.status) throw error;
     return toolFailure(urlReaderTool.name, 'PAGE_READ_FAILED', '无法读取网页，请用户粘贴原文或重试。');
   } finally {
     combined.removeEventListener('abort', onAbort);

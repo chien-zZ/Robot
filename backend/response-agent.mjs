@@ -1,7 +1,6 @@
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage } from '@langchain/core/messages';
+import { AIMessage, ToolMessage } from '@langchain/core/messages';
 import { createAgent, createMiddleware } from 'langchain';
-import { DynamicStructuredTool } from '@langchain/core/tools';
 import { RunTree } from 'langsmith';
 import { withRunTree } from 'langsmith/traceable';
 import { record } from './agent-trace.mjs';
@@ -27,13 +26,17 @@ class ResponseModel extends BaseChatModel {
   }
 }
 
-export async function runResponseAgent({ messages, generate, runTool, signal }) {
+export async function runResponseAgent({ messages, generate, signal, toolBatches = 0 }) {
   let terminal;
   let toolQueue = Promise.resolve();
+  let admitted = new Map();
   const model = new ResponseModel(async state => {
     const answer = await generate(state);
     if (typeof answer === 'string') return { content: answer };
-    return { content: '', tool_calls: answer };
+    admitted = new Map(answer.map(call => [call.id, call]));
+    // Arguments and handlers stay outside the graph. The registry validates each call once.
+    const toolCalls = answer.map(({ name, id }) => ({ name, id, args: {} }));
+    return { content: '', tool_calls: toolCalls };
   });
   const middleware = createMiddleware({
     name: 'RobotAgentLifecycle',
@@ -44,24 +47,24 @@ export async function runResponseAgent({ messages, generate, runTool, signal }) 
         record('agent.before_model', 'ready', { messageCount: state.messages.length });
       },
     },
-    wrapToolCall(request, handler) {
+    wrapToolCall(request) {
       // ToolNode schedules a batch concurrently. The existing tools share per-turn state.
       const execution = toolQueue.then(async () => {
         const { name, id } = request.toolCall;
-        request.runtime.signal?.throwIfAborted();
-        if (terminal === undefined) record('agent.wrap_tool_call', 'started', { tool: name });
-        const tool = new DynamicStructuredTool({
-          name,
-          description: name,
-          schema: { type: 'object' },
-          func: async () => {
-            if (terminal !== undefined) return '';
-            const result = await runTool(id);
-            if ('answer' in result) terminal = result.answer;
-            return result.output ?? '';
-          },
-        });
-        return handler({ ...request, tool });
+        const callSignal = request.runtime.signal ?? signal;
+        callSignal?.throwIfAborted();
+        const call = admitted.get(id);
+        if (!call || call.name !== name) throw Error('Agent tool call was not admitted');
+        admitted.delete(id);
+        let content = '';
+        if (terminal === undefined) {
+          record('agent.wrap_tool_call', 'started', { tool: name });
+          const result = await call.execute();
+          callSignal?.throwIfAborted();
+          if ('answer' in result) terminal = result.answer;
+          content = result.output ?? '';
+        }
+        return new ToolMessage({ name, tool_call_id: id, content });
       });
       toolQueue = execution;
       return execution;
@@ -69,6 +72,7 @@ export async function runResponseAgent({ messages, generate, runTool, signal }) 
   });
   const agent = createAgent({ model, tools: [], middleware: [middleware], version: 'v1' });
   const result = await withRunTree(new RunTree({ name: 'Robot Agent', tracingEnabled: false }),
-    () => agent.invoke({ messages }, { signal, recursionLimit: 24 }));
+    // A batch traverses beforeModel, model, and tools before the next generation.
+    () => agent.invoke({ messages }, { signal, recursionLimit: 3 * toolBatches + 12 }));
   return terminal ?? result.messages.at(-1).text;
 }

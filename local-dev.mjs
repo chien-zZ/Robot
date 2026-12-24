@@ -1,3 +1,5 @@
+import ports from './backend/console-ports.json' with { type: 'json' };
+
 export { host, listenFixed, shellLog } from './backend/console-listener.mjs';
 
 export const apps = {
@@ -5,4 +7,4 @@ export const apps = {
   chat: { label: '网页聊天', page: 'chat.html', port: 9090 },
 };
 
-export const apiPort = 8080;
+export const apiPort = ports.defaultAdminPort;

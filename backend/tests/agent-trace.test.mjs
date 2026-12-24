@@ -12,18 +12,21 @@ test('即使进程启用 LangSmith，Agent 模型和工具仍使用本地追踪'
     import { getCurrentRunTree } from 'langsmith/traceable';
     import { runResponseAgent } from './response-agent.mjs';
     let round = 0;
+    let executed = false;
+    const tool = { name: 'fixture_tool', id: 'one', async execute() {
+      assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
+      executed = true;
+      return { output: 'fixture result' };
+    } };
     const reply = await runResponseAgent({
       messages: [{ role: 'user', content: 'fixture' }],
       generate: async () => {
         assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
-        return round++ ? 'done' : [{ name: 'fixture_tool', id: 'one', args: {} }];
-      },
-      runTool: async () => {
-        assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
-        return { output: 'fixture result' };
+        return round++ ? 'done' : [tool];
       },
     });
     assert.equal(reply, 'done');
+    assert.equal(executed, true);
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', fixture], {
     cwd: new URL('../', import.meta.url),

@@ -1,5 +1,6 @@
 import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
+import { modelConnections } from './model-connection-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -432,7 +433,7 @@ test('微信从空管理台手动添加，删除中断后可重启续删并再�
   assert.equal((await restored.describe(id)).enabled, false);
 });
 
-test('生产网页通道：审核前的增量、撤回、修订与断线后的下一轮', { timeout: 15000 }, async t => {
+test('生产网页通道：审核后交付、否决、修订与断线后的下一轮', { timeout: 15000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'console-web-turn-'));
   const histories = [];
   let upstream, verdict = 'ALLOW';
@@ -450,7 +451,9 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
   }).listen(0, '127.0.0.1');
   await once(model, 'listening');
   const answer = responder({ reply: { mode: 'model' } }, { LLM_BASE_URL: `http://127.0.0.1:${model.address().port}`, LLM_MODEL: 'local' });
-  const store = { pool: await applicationPool(t), model: () => ({ mode: 'model' }), answer: (_config, ...args) => answer(...args) };
+  const connections = modelConnections();
+  const store = { pool: await applicationPool(t), model: () => ({ mode: 'model' }),
+    answer: connections.observe((_config, ...args) => answer(...args)) };
   const fleet = makeFleet([], directory, store);
   const server = chatServer({ store, channel: fleet.web, auth: accountFixture().auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -473,8 +476,9 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
       pending = pending.slice(index + 1);
       return value;
     };
-    const { id } = await next();
-    assert.deepEqual(await next(), { type: 'delta', text: '正文' });
+    const { type, id } = await next();
+    assert.equal(type, 'start');
+    await connections.next();
     return { next, id };
   }
   const finish = () => upstream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');

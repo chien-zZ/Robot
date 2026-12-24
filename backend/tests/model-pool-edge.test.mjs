@@ -160,15 +160,18 @@ test('F9/R40/R41/R46/R47: chat tools 降级、runPlainCompletion 404 降级、no
   assert.equal(chatBodies[1].tools, undefined);
   assert.equal(await responder(config, { pool: chatPool })('现在几点？', [], undefined, { webSearch: true, cooldown }), '本轮无法确认实时时间。');
 
-  // R41 + F9: runPlainCompletion /responses 404 falls back to /chat/completions with 1 budget call
+  // R41 + F9: runPlainCompletion charges both the rejected Responses POST and the Chat fallback.
   const respPool = [{ id: 'r1', label: 'R', base: 'https://r.test/v1', model: 'm1', protocol: 'responses', webSearch: true, enabled: true }];
   let budgetCount = 0;
-  t.mock.method(globalThis, 'fetch', async url => (url.endsWith('/responses') ? Response.json({}, { status: 404 }) : chatOk('降级成功')));
+  const post = t.mock.method(globalThis, 'fetch', async url => (
+    url.endsWith('/responses') ? Response.json({}, { status: 404 }) : chatOk('降级成功')
+  ));
   const fallbackReply = await responder(config, { pool: respPool })('你好', [], undefined, {
     purpose: 'answer', cooldown: createCooldownStore(), takeModelCall() { budgetCount++; },
   });
   assert.equal(fallbackReply, '降级成功');
-  assert.equal(budgetCount, 1);
+  assert.equal(budgetCount, post.mock.callCount());
+  assert.equal(budgetCount, 2);
 
   // R46: non_sse 200 in streaming mode and non-JSON HTML 200 in non-streaming mode both fail over
   const pair = [

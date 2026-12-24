@@ -1,5 +1,6 @@
 import { record } from './agent-trace.mjs';
 import { ModelBudgetExceeded } from './model-budget.mjs';
+import { isNbilitySol, normalizeEffort } from './model-reasoning.mjs';
 
 export const DEFAULT_TTFT_TIMEOUT_MS = 15000;
 export const DEFAULT_NON_STREAM_TIMEOUT_MS = 45000;
@@ -7,6 +8,7 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 20000;
 export const DEFAULT_COOLDOWN_MS = 60000;
 export const AUTH_COOLDOWN_MS = 300000;
 export const MAX_FAILOVER_ATTEMPTS = 5;
+const NBILITY_SOL_STREAM_TTFT_MS = 60000;
 
 const networkErrorCodes = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'EPIPE',
@@ -30,6 +32,7 @@ function normalizeCandidate(item, index) {
     apiKey: typeof item?.apiKey === 'string' ? item.apiKey : '',
     secret: typeof item?.secret === 'string' ? item.secret : '',
     protocol,
+    reasoningEffort: normalizeEffort(item?.reasoningEffort),
     webSearch: protocol === 'responses' && Boolean(item?.webSearch),
     enabled: item?.enabled !== false,
     ...(ttft ? { ttftTimeoutMs: ttft } : {}),
@@ -59,6 +62,7 @@ export function normalizePool(settings = {}) {
     apiKey: typeof settings?.LLM_API_KEY === 'string' ? settings.LLM_API_KEY : (settings?.apiKey ?? ''),
     secret: typeof settings?.secret === 'string' ? settings.secret : '',
     protocol,
+    reasoningEffort: normalizeEffort(settings?.reasoningEffort),
     webSearch,
     enabled: true,
   }];
@@ -182,11 +186,13 @@ export function classifyFailoverError(error, parentSignal) {
   return { eligible: false, reason: 'non_failover' };
 }
 
-async function runAttempt(candidate, { parentSignal, stream, pinned, pin, runCandidate }) {
+async function runAttempt(candidate, { parentSignal, stream: mode, pinned, pin, runCandidate }) {
+  const stream = typeof mode === 'function' ? mode(candidate) : mode;
   const controller = new AbortController();
   const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
-  const ttftTimeoutMs = candidate.ttftTimeoutMs ?? DEFAULT_TTFT_TIMEOUT_MS;
-  const nonStreamTimeoutMs = Math.max(ttftTimeoutMs, DEFAULT_NON_STREAM_TIMEOUT_MS);
+  const ttftTimeoutMs = candidate.ttftTimeoutMs ??
+    (stream && isNbilitySol(candidate) ? NBILITY_SOL_STREAM_TTFT_MS : DEFAULT_TTFT_TIMEOUT_MS);
+  const nonStreamTimeoutMs = Math.max(candidate.ttftTimeoutMs ?? DEFAULT_TTFT_TIMEOUT_MS, DEFAULT_NON_STREAM_TIMEOUT_MS);
   let timer = null;
 
   const armTimer = (ms, label) => {
@@ -210,6 +216,7 @@ async function runAttempt(candidate, { parentSignal, stream, pinned, pin, runCan
   try {
     return await runCandidate(candidate, {
       signal,
+      stream,
       ttftTimeoutMs,
       idleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       nonStreamTimeoutMs,

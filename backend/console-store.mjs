@@ -3,11 +3,13 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { responder } from './reply.mjs';
 import { problem } from './http-errors.mjs';
 import { createCooldownStore, normalizePool, resetPoolCooldown } from './model-pool.mjs';
+import { validEffort } from './model-reasoning.mjs';
+import { agentPolicy, agentPolicyBounds, updateAgentPolicy } from './agent-policy.mjs';
 
 const candidateIdFormat = /^[a-zA-Z0-9_-]{1,64}$/u;
 const maxPoolSize = 10;
 
-function seal(key, value) {
+export function seal(key, value) {
   if (!value) return '';
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -15,7 +17,7 @@ function seal(key, value) {
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64');
 }
 
-function unseal(key, value) {
+export function unseal(key, value) {
   if (!value) return '';
   const bytes = Buffer.from(value, 'base64');
   const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
@@ -73,6 +75,8 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   let protocol = raw.protocol;
   if (protocol === undefined || protocol === '') protocol = prev?.protocol ?? (nbility ? 'responses' : 'chat');
   if (!['chat', 'responses'].includes(protocol)) throw invalid('protocol', '协议仅支持 chat 或 responses');
+  const reasoningEffort = raw.reasoningEffort === undefined ? 'none' : raw.reasoningEffort;
+  if (!validEffort(reasoningEffort)) throw invalid('reasoningEffort', '请选择有效的推理强度');
   const webSearch = protocol === 'responses' && Boolean(raw.webSearch ?? (protocol === prev?.protocol ? prev?.webSearch : nbility));
   const enabled = raw.enabled !== false;
   let ttftTimeoutMs;
@@ -93,7 +97,7 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   if (prev?.secret && base !== prevBase && !apiKey) throw invalid('apiKey', '更换基础地址后请重新输入 API Key');
   const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
   return {
-    id, label, base, model, secret, protocol, webSearch, enabled,
+    id, label, base, model, secret, protocol, webSearch, enabled, reasoningEffort,
     ...(ttftTimeoutMs !== undefined ? { ttftTimeoutMs } : {}),
   };
 }
@@ -105,6 +109,16 @@ function mirrorPrimary(pool) {
     model: primary?.model ?? '',
     secret: primary?.secret ?? '',
   };
+}
+
+function probeWarnings(execution) {
+  const warnings = {
+    unsupported: '上游拒绝了推理设置。',
+    mismatch: '上游报告的推理设置或用量与请求不一致。',
+    unconfirmed: '上游未确认推理强度。',
+  };
+  const warning = warnings[execution?.reasoningStatus];
+  return warning ? [warning] : [];
 }
 
 export class ConsoleStore {
@@ -196,17 +210,17 @@ export class ConsoleStore {
     await this.pool.query(sql, [account, kind, target]);
   }
 
-  async allowed(slot, event) {
+  async allowed(slot, event, db) {
     const kind = event.kind === 'friend' ? 'friends' : 'groups';
     const sql = 'SELECT 1 FROM console_robots r JOIN console_grants g USING(account) '
-      + 'WHERE r.slot=$1 AND r.enabled AND r.account=$2 AND g.kind=$3 AND g.target=$4';
-    return (await this.pool.query(sql, [slot, event.account, kind, event.chat])).rowCount > 0;
+      + 'WHERE r.slot=$1 AND r.enabled AND r.account=$2 AND g.kind=$3 AND g.target=$4' + (db ? ' FOR SHARE OF r,g' : '');
+    return (await (db ?? this.pool).query(sql, [slot, event.account, kind, event.chat])).rowCount > 0;
   }
 
   async model() {
     const result = await this.pool.query('SELECT revision,settings FROM console_model WHERE singleton');
     const { revision, settings } = result.rows[0];
-    return { systemPrompt: '', ...settings, revision };
+    return { systemPrompt: '', ...settings, agentPolicy: agentPolicy(settings.agentPolicy), revision };
   }
 
   publicModel({ secret, pool, ...settings }) {
@@ -218,6 +232,7 @@ export class ConsoleStore {
     const primary = normalized.find(item => item.enabled) ?? normalized[0];
     return {
       ...settings,
+      agentPolicy: agentPolicy(settings.agentPolicy), agentPolicyBounds,
       pool: publicPool,
       hasKey: Boolean(primary?.secret || secret),
     };
@@ -228,7 +243,8 @@ export class ConsoleStore {
       ...candidate,
       apiKey: unseal(this.key, secret),
     }));
-    return responder({ reply: settings }, { pool, knowledge: this.knowledge })(text, ...args);
+    const knowledge = settings.interviewAccountId ? this.knowledge?.interview?.(settings.interviewAccountId) : this.knowledge;
+    return responder({ reply: settings }, { pool, knowledge })(text, ...args);
   }
 
   async testCandidate(input, previous, prevById) {
@@ -256,6 +272,7 @@ export class ConsoleStore {
         protocol: input.protocol,
         webSearch: input.webSearch,
         ttftTimeoutMs: input.ttftTimeoutMs,
+        reasoningEffort: input.reasoningEffort,
         enabled: true,
       };
     }
@@ -266,15 +283,20 @@ export class ConsoleStore {
       enabled: true,
     }];
     const started = performance.now();
+    let execution;
     try {
       await traced('console', 'console', null, () => responder({ reply: { mode: 'model', systemPrompt: promptState.systemPrompt } }, {
         pool: probePool, knowledge: this.knowledge,
       })('连接测试，请回复 OK', [], undefined, {
         purpose: 'connection_test',
         cooldown: createCooldownStore(),
+        onModelExecution: value => { execution = value; },
       }));
     } catch {
-      throw problem(502, '模型连接测试失败，请检查地址、模型名称、协议和 API Key');
+      const message = execution?.reasoningStatus === 'unsupported'
+        ? '模型拒绝了推理强度设置，请检查该候选支持的强度'
+        : '模型连接测试失败，请检查地址、模型名称、协议和 API Key';
+      throw problem(502, message, execution?.http && { execution, warnings: probeWarnings(execution) });
     }
     return {
       ok: true,
@@ -282,6 +304,8 @@ export class ConsoleStore {
       protocol: resolved.protocol,
       hasKey: Boolean(resolved.secret),
       latencyMs: Math.round(performance.now() - started),
+      execution,
+      warnings: probeWarnings(execution),
       revision: previous.revision,
     };
   }
@@ -297,10 +321,12 @@ export class ConsoleStore {
       throw problem(422, '固定回复需为 1–1500 字', { field: 'text' });
     }
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
+    if (Object.hasOwn(input, 'agentPolicy')) next.agentPolicy = updateAgentPolicy(input.agentPolicy, previous.agentPolicy);
     delete next.revision;
     if (input.mode !== 'fixed' || Object.hasOwn(input, 'systemPrompt')) {
       validateSystemPrompt(input, next);
     }
+    if (Object.hasOwn(input, 'pool') && !Array.isArray(input.pool)) throw invalid('pool', '模型候选列表无效');
     if (Array.isArray(input.pool)) {
       if (input.pool.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`, { field: 'pool' });
       const seenIds = new Set();
@@ -311,7 +337,8 @@ export class ConsoleStore {
         throw problem(422, '请至少启用一个候选模型', { field: 'pool' });
       }
       Object.assign(next, mirrorPrimary(next.pool));
-    } else if (input.mode !== 'fixed') {
+    } else if (input.mode !== 'fixed' && (['base', 'model', 'apiKey'].some(field => Object.hasOwn(input, field))
+      || !previousPool.some(item => item.enabled))) {
       const firstPrev = previousPool.find(item => item.enabled) ?? previousPool[0];
       const single = validateCandidate({
         id: firstPrev?.id ?? 'primary',
@@ -322,6 +349,7 @@ export class ConsoleStore {
         protocol: input.protocol,
         webSearch: input.webSearch,
         ttftTimeoutMs: input.ttftTimeoutMs,
+        reasoningEffort: input.reasoningEffort,
         enabled: true,
       }, prevById, this.key);
       next.pool = [single];

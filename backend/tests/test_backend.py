@@ -12,12 +12,20 @@ def database_env(options):
 
 def test_chat_adapters_and_reply_rules(tmp_path, pg_cluster):
     backend = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        ["node", "--test", "tests/*.test.mjs"], cwd=backend,
-        capture_output=True, encoding="utf-8", timeout=360,
-        env={**database_env(pg_cluster), "TEMP": str(tmp_path), "TMP": str(tmp_path)},
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    log = tmp_path / "node-tests.log"
+    # Test files share PostgreSQL and start Python workers under the same readiness deadlines.
+    try:
+        # A worker that outlives the runner cannot keep a captured output pipe open.
+        with log.open("wb") as output:
+            result = subprocess.run(
+                ["node", "tests/run-node-tests.mjs"], cwd=backend,
+                stdout=output, stderr=subprocess.STDOUT, timeout=360,
+                env={**database_env(pg_cluster), "TEMP": str(tmp_path), "TMP": str(tmp_path)},
+            )
+    except subprocess.TimeoutExpired as error:
+        tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:])
+        raise AssertionError(f"Node suite exceeded {error.timeout}s. Output saved to {log}\n{tail}") from None
+    assert result.returncode == 0, log.read_text(encoding="utf-8", errors="replace")
 
 
 def test_chinese_memory_benchmark(pg_cluster):

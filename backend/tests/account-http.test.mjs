@@ -1,7 +1,6 @@
 import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,20 +18,7 @@ import { apps } from '../../local-dev.mjs';
 import { bootstrapFirstAdmin, consoleAccounts } from '../console-accounts.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { consoleSmtp } from '../console-smtp.mjs';
-import { accountFixture, adminLogin, loginCookie, passwordsMissingOneClass } from './account-fixtures.mjs';
-
-async function client(t, server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => server.close());
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const request = (path, { method = 'GET', body, raw, cookie, site = origin, headers } = {}) => fetch(origin + path, {
-    method, headers: { Origin: site, ...(cookie && { Cookie: cookie }), ...(body && { 'Content-Type': 'application/json' }), ...headers },
-    body: raw ?? (body && JSON.stringify(body)),
-  });
-  const post = (path, body, cookie) => request(path, { method: 'POST', body, cookie });
-  return { origin, request, post };
-}
+import { accountClient as client, accountFixture, adminLogin, loginCookie, passwordsMissingOneClass } from './account-fixtures.mjs';
 
 const challengePath = '/api/register/challenge';
 const codePath = '/api/register/code';
@@ -83,7 +69,9 @@ test('the admin listener lists only public account fields, with the current role
   const response = await console.request(path, { cookie });
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await response.json(), { users: [admin, user] });
+  const { users } = await response.json();
+  assert.deepEqual(users.map(({ lastLoginAt, ...fields }) => fields), [admin, user].map(row => ({ ...row, status: 'active' })));
+  for (const { lastLoginAt } of users) assert.equal(new Date(lastLoginAt).toISOString(), lastLoginAt);
   assert.equal((await console.post(path, { role: 'admin' }, cookie)).status, 404);
   assert.equal((await chat.request(path, { cookie })).status, 404);
   await db.query("UPDATE console_accounts SET role = 'user' WHERE id = $1", [admin.id]);
@@ -149,7 +137,7 @@ test('backend static aliases and navigation follow configured listener ports wit
   const { adminPort, webChatPort } = loadConsoleSettings(settingsPath, { webChatEnabled: true });
   const navigation = accountNavigation(adminPort, webChatPort);
   const console = await client(t, consoleServer({ assets, navigation }));
-  const chat = await client(t, chatServer({ assets, navigation }));
+  const chat = await client(t, chatServer({ assets, navigation, store: { knowledge: { travelDemo: true } } }));
   for (const path of ['/', '/admin']) {
     const page = await console.request(path);
     assert.equal(page.status, 200);
@@ -177,12 +165,47 @@ test('backend static aliases and navigation follow configured listener ports wit
       site: 'https://foreign.test', headers: { 'X-Forwarded-Host': 'foreign.test', 'X-Forwarded-Proto': 'https' },
     });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { adminUrl: 'http://127.0.0.1:8223/admin', chatUrl: 'http://127.0.0.1:9227/' });
+    assert.deepEqual(await response.json(),
+      { adminUrl: 'http://127.0.0.1:8223/admin', chatUrl: 'http://127.0.0.1:9227/', travelDemo: listener === chat });
+    assert.equal((await listener.request('/api/travel/approvals')).status, listener === chat ? 401 : 404);
   }
   assert.deepEqual(accountNavigation(adminPort)('foreign.test:8223'), { adminUrl: 'http://127.0.0.1:8223/admin', chatUrl: null });
   assert.deepEqual(accountNavigation(apps.admin.port, apps.chat.port)('localhost:9090'), {
     adminUrl: 'http://localhost:5173/admin', chatUrl: 'http://localhost:9090/',
   });
+});
+
+test('optional travel chat assets follow the demo flag and keep the chat CSP', async t => {
+  const assets = scratch(t);
+  const store = { knowledge: { travelDemo: true } };
+  const enabled = await client(t, chatServer({ assets, store }));
+  const disabled = await client(t, chatServer({ assets, store: { knowledge: { travelDemo: false } } }));
+  const noAssetRoot = await client(t, chatServer({ store }));
+  const csp = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; img-src 'self' blob:";
+
+  for (const [name, type, body] of [
+    ['chat-travel-demo.js', 'text/javascript', 'export const travelDemo = true;'],
+    ['chat-travel.css', 'text/css', '.travel-draft { display: block; }'],
+  ]) {
+    const path = '/' + name;
+    for (const server of [enabled, noAssetRoot]) {
+      const missing = await server.request(path);
+      assert.equal(missing.status, 404);
+      assert.equal(missing.headers.get('content-security-policy'), csp);
+      assert.deepEqual(await missing.json(), { message: '未找到接口' });
+    }
+
+    writeFileSync(join(assets, name), body);
+    const served = await enabled.request(path);
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get('content-type'), type + '; charset=utf-8');
+    assert.equal(served.headers.get('content-security-policy'), csp);
+    assert.equal(await served.text(), body);
+    const rejected = await disabled.request(path);
+    assert.equal(rejected.status, 404);
+    assert.equal(rejected.headers.get('content-security-policy'), csp);
+    assert.deepEqual(await rejected.json(), { message: '未找到接口' });
+  }
 });
 
 test('registration binds identity to a single-use code and management checks the current role on either listener', async t => {
@@ -227,9 +250,10 @@ test('registration binds identity to a single-use code and management checks the
   assert.equal(login.status, 200);
   const session = login.headers.get('set-cookie');
   assert.match(session, /^robot_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800; Secure$/u);
-  assert.deepEqual(await login.json(), account);
+  const sessionAccount = { ...account, mustChangePassword: false };
+  assert.deepEqual(await login.json(), sessionAccount);
   const cookie = session.split(';')[0];
-  assert.deepEqual(await (await admin.request('/api/me', { cookie })).json(), account);
+  assert.deepEqual(await (await admin.request('/api/me', { cookie })).json(), sessionAccount);
   // This stored hash belongs to an account with a password outside the new policy.
   const adminCookie = await loginCookie(admin.origin, adminLogin);
   for (const path of ['/api/bots', '/api/model', '/api/traces', '/api/smtp', '/api/knowledge/library', '/v1/knowledge']) {
@@ -379,8 +403,8 @@ test('isolated PostgreSQL persists user roles and encrypted SMTP settings using 
 
 test('web threads enforce ownership and preserve separate history, request IDs and revisions after reopen', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'robot-web-threads-'));
-  const { auth, users } = accountFixture();
-  users.set(member.email, { id: randomUUID(), email: member.email, role: 'user', password_hash: await hashPassword(member.password) });
+  const { auth, users, register } = accountFixture();
+  await register(member.email, await hashPassword(member.password), member.displayName);
   const observed = [];
   const firstAnswer = Promise.withResolvers();
   const store = {

@@ -73,6 +73,43 @@ test('私聊能按成功回执改期，隔了其他话题则确认同一条提�
   assert.deepEqual((await list()).map(item => [item.code, item.dueAt]), [[code, '2099-05-01T02:00:00.000Z']]);
 });
 
+test('QQ and WeChat require delivered proposals and settle a rolled back reminder once', async t => {
+  const pool = await applicationPool(t);
+  const runtime = replyRuntime(pool);
+  t.after(() => runtime.close());
+  const handle = runtime.handler(config, async () => '收到', async ({ draft }) => ({ text: draft }));
+  const { replaceContext } = runtime.reminders;
+  let fail = false;
+  t.mock.method(runtime.reminders, 'replaceContext', function (...args) {
+    if (fail) throw Error('Injected context save failure');
+    return replaceContext.apply(this, args);
+  });
+  for (const platform of ['qq', 'wechat']) {
+    const request = (id, text) => ({ ...event(platform, text), id });
+    const reminder = runtime.reminders.session(request('seed', ''));
+    const dueAt = '2099-05-01T04:00:00.000Z';
+    await reminder.run('create_reminder', { text: '交材料', dueAt });
+    const code = await reminder.commit();
+    const transcript = () => runtime.transcript(request('', ''));
+    const state = async () => (await pool.query('SELECT due,version FROM private_reminders WHERE code=$1', [code])).rows;
+    await handle(request('unsent', '改到下午2点'), () => false);
+    assert.deepEqual(await transcript(), []);
+    const received = [];
+    const send = text => received.push(text);
+    await handle(request('without-consent', '确认'), send);
+    assert.deepEqual(received, ['收到']);
+    await handle(request('delivered', '改到下午2点'), send);
+    assert.match(received.at(-1), /请回复/u);
+    const before = await state();
+    fail = true;
+    await handle(request('confirmation', '确认'), send);
+    await handle(request('confirmation', '确认'), send);
+    assert.deepEqual(received.slice(2), ['本次提醒更改未保存，请查看提醒后再试。']);
+    assert.deepEqual(await state(), before);
+    fail = false;
+  }
+});
+
 test('群聊、重复提醒和未指定时间的请求均不预约', async t => {
   const handle = conversation(replyRuntime(await applicationPool(t)));
   t.mock.method(globalThis, 'fetch', () => assert.fail('本轮无需调用模型'));
@@ -188,3 +225,28 @@ for (const verdict of ['allow', 'reject', 'rewrite']) {
     }
   });
 }
+
+test('重复或混合的提醒写入批次不暂存也不写入提醒库', async t => {
+  const runtime = replyRuntime(await applicationPool(t));
+  t.after(() => runtime.close());
+  const question = '请在2099年5月1日中午12点提醒我交作业';
+  const create = { type: 'function_call', name: 'create_reminder', call_id: 'create',
+    arguments: JSON.stringify({ dueAt: '2099-05-01T12:00:00+08:00', text: '交作业' }) };
+  const calculation = { type: 'function_call', name: 'calculate', call_id: 'read', arguments: '{"expression":"1+2"}' };
+  const batches = [[create, create], [create, { ...create, call_id: 'another-write' }], [create, calculation]];
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+    const request = JSON.parse(body);
+    assert.ok(request.tools.some(tool => tool.name === create.name));
+    return Response.json({ status: 'completed', output: batches[requests++] });
+  });
+  const answer = responder(config, settings);
+  for (const [index] of batches.entries()) {
+    const session = runtime.reminders.session(event('qq', question));
+    assert.match(await answer(question, [], undefined, { webSearch: true, reminderSession: session }), /本轮没有更改提醒/u);
+    assert.equal(session.pending, false);
+    await session.commit();
+    assert.deepEqual((await session.run('list_reminders', {})).data.reminders, []);
+    assert.equal(requests, index + 1);
+  }
+});

@@ -38,6 +38,7 @@ async function stage(root, settings) {
     }
   }
   await copyFile(join(backend, 'console-db/database-name.json'), join(target, 'console-db/database-name.json'));
+  await copyFile(join(backend, 'console-ports.json'), join(target, 'console-ports.json'));
   await symlink(join(backend, 'node_modules'), join(target, 'node_modules'), 'junction');
   await symlink(join(backend, 'knowledge/.venv'), join(target, 'knowledge/.venv'), 'junction');
   await cp(join(backend, 'knowledge/src'), join(target, 'knowledge/src'), { recursive: true });

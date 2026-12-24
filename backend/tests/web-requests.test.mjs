@@ -6,7 +6,7 @@ import { installTracing, openTraceStore, traceScope } from '../agent-trace.mjs';
 import { conversationId, conversationMemory } from '../conversation.mjs';
 import { replyRuntime } from '../reply.mjs';
 import { withTransaction } from '../storage-query.mjs';
-import { topicTitle } from '../web-requests.mjs';
+import { messageTitle } from '../web-requests.mjs';
 import { webConversation, webThreads } from '../web-threads.mjs';
 
 async function fixture(t) {
@@ -34,7 +34,7 @@ test('first admission is durable, idempotent and isolated from approved model me
   const result = await requests.admit('alice', data);
   assert.equal(result.accepted, true);
   assert.equal(result.request.status, 'running');
-  assert.equal(await requests.title('alice', result.request.threadId), '出差住宿报销标准');
+  assert.equal(await requests.title('alice', result.request.threadId), data.question);
   assert.equal((await f.threads.list('alice')).length, 1);
   assert.equal(await count(f.db, 'conversation_turns'), 0);
   assert.equal((await requests.admit('alice', data)).accepted, false);
@@ -72,7 +72,7 @@ test('ownership, active-thread exclusion and immutable terminal states', async t
   await assert.rejects(async () => requests.finish('alice', data.requestId, 'failed'), status(409));
   assert.equal((await requests.admit('alice', data)).accepted, false);
   const next = await requests.admit('alice', input({ threadId: request.threadId, question: '完全不同的问题' }));
-  assert.equal(await requests.title('alice', next.request.threadId), '出差住宿报销标准');
+  assert.equal(await requests.title('alice', next.request.threadId), data.question);
   assert.equal((await requests.history('alice', request.threadId)).length, 2);
 });
 
@@ -108,28 +108,39 @@ test('repeatable initialization preserves legacy metadata, history and existing 
   assert.equal(await again.resolve('alice', 'legacy'), 'legacy');
   const legacy = await again.requests.admit('alice', input({ threadId: 'legacy' }));
   assert.equal(legacy.request.threadId, 'legacy');
+  assert.equal(await again.requests.title('alice', 'legacy'), '旧标题');
   assert.equal((await db.query('SELECT reply FROM conversation_turns WHERE window_key=$1', [window])).rows[0].reply, '已审核回答');
   assert.deepEqual((await again.list('alice')).map(item => item.id).sort(), before.map(item => item.id).sort());
   assert.equal(await again.requests.title('alice', old.id), null);
 });
 
-test('first admissions persist a local title for each quick-start prompt', async t => {
+test('first admissions use the original question for both demo examples and arbitrary topics', async t => {
   const { threads: { requests } } = await fixture(t);
-  for (const [question, title] of [
-    ['出差住宿报销标准是什么？', '出差住宿报销标准'],
-    ['帮我设一个明天上午九点的提醒，提交周报', '周报提交提醒'],
-    ['电子客票报销需要哪些材料？', '电子客票报销材料'],
+  for (const question of [
+    '出差住宿报销标准是什么？',
+    '帮我设一个明天上午九点的提醒，提交周报',
+    '电子客票报销需要哪些材料？',
+    'How do I prune this bonsai?',
   ]) {
     const { request } = await requests.admit('alice', input({ question }));
-    assert.equal(await requests.title('alice', request.threadId), title);
+    assert.equal(await requests.title('alice', request.threadId), question);
   }
 });
 
-test('local titles use stable intent words and a non-verbatim fallback', () => {
-  assert.equal(topicTitle('请问出差住宿费用可以报销多少呢？'), '出差住宿报销标准');
-  assert.equal(topicTitle('住宿报销有什么限制'), '出差住宿报销标准');
-  assert.equal(topicTitle('这个问题比较特殊，应该怎么办？'), '新话题');
-  assert.equal(topicTitle('我怎么请年假'), '休假咨询');
+test('later admissions preserve previously stored titles', async t => {
+  const { db, threads: { requests } } = await fixture(t);
+  const { request } = await requests.admit('alice', input());
+  const { threadId } = request;
+  const previousTitle = '出差住宿报销标准';
+  await db.query('UPDATE web_threads SET title=$1 WHERE account_id=$2 AND id=$3', [previousTitle, 'alice', threadId]);
+  await requests.finish('alice', request.id, 'completed');
+  await requests.admit('alice', input({ threadId, question: '现在聊盆景。' }));
+  assert.equal(await requests.title('alice', threadId), previousTitle);
+});
+
+test('local titles collapse whitespace and end on a Unicode code point', () => {
+  assert.equal(messageTitle('　When\n should I\t water my bonsai? '), 'When should I water my bonsai?');
+  assert.equal(messageTitle('园'.repeat(59) + '🌱余'), '园'.repeat(59) + '🌱');
 });
 
 
