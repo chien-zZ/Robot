@@ -1,33 +1,27 @@
 import React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { createSessionGate, logoutSession, navigateExternal } from './auth.js';
-import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
+import { createSessionGate, fetchSession, logoutSession, navigateExternal } from './auth.js';
+import { createAccountController } from './account-controller.js';
 import { EchoChatWidgets } from './chat-ui.jsx';
 import {
   deleteThread, fetchDurableHistory, fetchDurableThreads, pinThread, threadLabel,
 } from './chat-api.js';
+import {
+  createCitationController, parseCitationLocation,
+} from './chat-citation.js';
+import { createActionController } from './chat-action.js';
 import { createStreamController } from './chat-stream-controller.js';
-import { appendArticle, CHAT_GLYPHS, renderDurableHistory } from './chat-transcript.js';
+import {
+  createInitialUiState, pollChatReminders, readHashThreadId, writeHashThreadId,
+} from './chat-session-helpers.js';
+import { CHAT_GLYPHS, renderDurableHistory } from './chat-transcript.js';
+import { createTravelDemoProxy } from './chat-travel-host.js';
+import {
+  authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isTemporaryAccount, isTemporaryAuthError,
+} from './temporary-access.js';
 
 const POLL_INTERVAL_MS = 1500;
-
-function readHashThreadId() {
-  const match = /^#thread=(.+)$/.exec(location.hash || '');
-  if (!match) return '';
-  try { return decodeURIComponent(match[1]); }
-  catch { return ''; }
-}
-
-function writeHashThreadId(threadId) {
-  try {
-    if (!location.protocol?.startsWith('http')) return;
-    const next = threadId ? `#thread=${encodeURIComponent(threadId)}` : (location.pathname + location.search);
-    window.history?.replaceState?.(null, '', next);
-  } catch {
-    // Ignore history restrictions in opaque origins.
-  }
-}
 
 let sessionEpoch = 0, threadEpoch = 0;
 let historyReqId = 0, threadsReqId = 0, pinReqId = 0, deleteReqId = 0;
@@ -37,19 +31,7 @@ let explicitDraft = false;
 const shownReminders = new Set();
 const turnActionsMap = new Map();
 
-const uiState = {
-  input: '', busy: false, canStop: false, stopping: false, showEmpty: false, hasTurns: false,
-  historyState: 'idle', historyError: '', status: '', error: '',
-  account: null,
-  profile: { ...EMPTY_PROFILE },
-  profileState: 'idle', profileError: '',
-  threads: [], threadsState: 'idle', threadsError: '', threadsRefreshError: '', threadActionError: '',
-  runningThreadIds: [], pinningThreadId: null,
-  deleteTarget: null, deletingThread: false, deleteError: '',
-  turnActions: [],
-  activeThreadId: null, drawerOpen: false,
-  activeModal: null, loggingOut: false,
-};
+const uiState = createInitialUiState();
 
 const messages = document.querySelector('#messages');
 const root = createRoot(document.querySelector('#chat-bridge'));
@@ -59,6 +41,7 @@ const showcaseOverlayHost = document.querySelector('#showcase-root');
 const sidebarBodyHost = document.querySelector('#chat-sidebar-body-root');
 const drawerHost = document.querySelector('#chat-drawer-root');
 const accountModalHost = document.querySelector('#account-modal-root');
+const citationHost = document.querySelector('#citation-root');
 const threadTitleEl = document.querySelector('#chat-thread-title');
 const chatShell = document.querySelector('#chat-shell');
 const chatMain = document.querySelector('main.chat');
@@ -87,16 +70,49 @@ function removeTurnAction(turnState) {
   syncUi({ turnActions: [...turnActionsMap.values()] });
 }
 
+const leaveUnauthorized = err => leaveChat({
+  mode: isTemporaryAccount(currentAccount) || isTemporaryAuthError(err) ? 'pass' : 'login',
+  error: authErrorReason(err),
+});
+
+const tempMonitor = createTemporarySessionMonitor({
+  getAccount: () => currentAccount,
+  fetchSession,
+  onRefresh: fresh => {
+    currentAccount = fresh;
+    syncUi({ account: fresh, tempNowMs: Date.now() });
+  },
+  onIdentityChange: fresh => {
+    writeHashThreadId('');
+    if (fresh?.mustChangePassword) return requirePasswordChange(fresh);
+    return enterChat(fresh, authGate?.getConfig() ?? {});
+  },
+  onTick: nowMs => syncUi({ tempNowMs: nowMs }),
+  onExpired: err => leaveUnauthorized(err),
+});
+
 const accountCtrl = createAccountController({
   getEpoch: () => sessionEpoch,
   getAccount: () => currentAccount,
   getProfileState: () => uiState.profileState,
   isLoggingOut: () => uiState.loggingOut,
   onPatch: patch => syncUi(patch),
-  onExpired: error => leaveChat({ error }),
-  onLoggedOut: () => leaveChat({ notice: '已退出登录。' }),
+  onExpired: (error, err) => leaveChat({
+    mode: isTemporaryAccount(currentAccount) || isTemporaryAuthError(err) ? 'pass' : 'login',
+    error,
+  }),
+  onLoggedOut: () => leaveChat({ mode: isTemporaryAccount(currentAccount) ? 'pass' : 'login', notice: '已退出登录。' }),
   onPasswordChanged: email => leaveChat({ email, notice: '密码已修改，请使用新密码重新登录。', focus: 'password' }),
   onLogoutError: failure => syncUi({ error: failure.message || '退出登录失败，请稍后重试。' }),
+});
+
+const citationCtrl = createCitationController({
+  getEpoch: () => sessionEpoch,
+  getAccount: () => currentAccount,
+  onPatch: patch => syncUi(patch),
+  onLeave: opts => leaveChat(opts),
+  onRequirePasswordChange: account => requirePasswordChange(account),
+  fetchSession,
 });
 
 const streamCtrl = createStreamController({
@@ -114,7 +130,23 @@ const streamCtrl = createStreamController({
   onEnsurePoll: epoch => ensureThreadsPoll(epoch),
   onFocusQuestion: focusQuestion,
   onTurnActionChange: handleTurnActionChange,
+  onActionStreamSettled: (stream, outcome) => actionCtrl.handleStreamSettled(stream, outcome),
+  onTravelSettled: (turn, opts) => (opts?.confirmed ? travelCtrl.syncTurn(turn) : travelCtrl.discoverTurn(turn)),
+  onTravelLinked: id => travelCtrl.refreshTask(id),
   removeTurnAction,
+});
+
+const actionCtrl = createActionController({
+  messages, getEpoch: () => sessionEpoch, getThreadEpoch: () => threadEpoch, getAccount: () => currentAccount,
+  getUiState: () => uiState, getStreamCtrl: () => streamCtrl, onPatch: patch => syncUi(patch),
+  onLeave: opts => leaveChat(opts), onRefreshThreads: ep => loadThreads(ep, { quiet: true }),
+  onReloadActiveHistory: ep => loadHistory(ep, uiState.activeThreadId, threadEpoch),
+});
+
+const travelCtrl = createTravelDemoProxy({
+  messages, getEpoch: () => sessionEpoch, getThreadEpoch: () => threadEpoch, getAccount: () => currentAccount,
+  getUiState: () => uiState, onPatch: patch => syncUi(patch), onLeave: opts => leaveChat(opts),
+  onRefreshThreads: ep => loadThreads(ep, { quiet: true }),
 });
 
 function syncHeaderTitle() {
@@ -140,6 +172,7 @@ function syncUi(patch = {}) {
     drawerEl: drawerHost,
     mainEl: chatMain,
     accountModalEl: accountModalHost,
+    citationEl: citationHost,
     glyphs: CHAT_GLYPHS,
     state: { ...uiState },
     onSubmit: () => {
@@ -162,12 +195,19 @@ function syncUi(patch = {}) {
     onRequestDeleteThread: thread => syncUi({ deleteTarget: thread, deleteError: '', threadActionError: '' }),
     onConfirmDeleteThread: confirmDeleteThread,
     onCancelDeleteThread: () => syncUi({ deleteTarget: null, deletingThread: false, deleteError: '' }),
-    onAccountAction: key => accountCtrl.handleAction(key),
+    onAccountAction: key => {
+      if (key === 'cross-entry' && uiState.crossEntry?.href) return navigateExternal(uiState.crossEntry.href);
+      return accountCtrl.handleAction(key);
+    },
     onRetryProfile: () => accountCtrl.loadProfile(sessionEpoch),
     onSaveProfile: displayName => accountCtrl.saveProfile(displayName),
     onUploadAvatar: file => accountCtrl.saveAvatar(file),
     onChangePassword: (curr, next) => accountCtrl.savePassword(curr, next),
     onCloseModal: () => syncUi({ activeModal: null }),
+    onCitationBack: () => exitCitationToChat(),
+    onCitationRetry: () => citationCtrl.retry(),
+    actions: actionCtrl,
+    travel: travelCtrl,
     sessionKey: sessionEpoch,
   })));
 }
@@ -194,6 +234,8 @@ function clearActiveTranscript({ forceAbort = false } = {}) {
   historyController?.abort();
   historyController = null;
   streamCtrl.detach({ forceAbort });
+  actionCtrl.clear();
+  travelCtrl.clear();
   turnActionsMap.clear();
   for (const node of messages.querySelectorAll('article')) node.remove();
 }
@@ -203,26 +245,21 @@ function resetSessionState() {
   threadsReqId += 1;
   pinReqId += 1;
   deleteReqId += 1;
+  clearInterval(reminderTimer);
+  reminderTimer = undefined;
   threadsController?.abort();
   threadsController = null;
   stopPollTimer();
+  tempMonitor.stop();
   accountCtrl.abort();
+  citationCtrl.abort();
   shownReminders.clear();
   explicitDraft = false;
   streamCtrl.resetSession();
+  travelCtrl.deactivate();
   clearActiveTranscript({ forceAbort: true });
-  syncUi({
-    input: '', busy: false, canStop: false, stopping: false, showEmpty: false, hasTurns: false,
-    historyState: 'idle', historyError: '', status: '', error: '',
-    account: null, profile: { ...EMPTY_PROFILE },
-    profileState: 'idle', profileError: '',
-    threads: [], threadsState: 'idle', threadsError: '', threadsRefreshError: '', threadActionError: '',
-    runningThreadIds: [], pinningThreadId: null,
-    deleteTarget: null, deletingThread: false, deleteError: '',
-    turnActions: [],
-    activeThreadId: null, drawerOpen: false,
-    activeModal: null, loggingOut: false,
-  });
+  if (typeof document !== 'undefined') document.title = '和回声对话';
+  syncUi(createInitialUiState());
 }
 
 async function loadHistory(epoch = sessionEpoch, threadId = uiState.activeThreadId, myThreadEpoch = threadEpoch) {
@@ -237,12 +274,19 @@ async function loadHistory(epoch = sessionEpoch, threadId = uiState.activeThread
     if (epoch !== sessionEpoch || reqId !== historyReqId || myThreadEpoch !== threadEpoch) return;
     historyController = null;
     turnActionsMap.clear();
+    actionCtrl.clear();
+    travelCtrl.clear();
     for (const node of messages.querySelectorAll('article')) node.remove();
-    const { runningTurn, totalCount } = renderDurableHistory(messages, data, {
+    const { runningTurn, totalCount, travelTurns, actionTurns } = renderDurableHistory(messages, data, {
       onStatus: syncUi,
       onRetry: turn => streamCtrl.retryTurn(turn),
       onActionChange: handleTurnActionChange,
+      travelDemo: uiState.travelDemo,
     });
+    for (const turn of actionTurns) actionCtrl.syncTurn(turn);
+    if (uiState.travelDemo) {
+      for (const turn of travelTurns) travelCtrl.syncTurn(turn);
+    }
     const populated = totalCount > 0;
     syncUi({
       historyState: populated ? 'ready' : 'empty',
@@ -264,7 +308,7 @@ async function loadHistory(epoch = sessionEpoch, threadId = uiState.activeThread
   } catch (failure) {
     if (epoch !== sessionEpoch || reqId !== historyReqId || myThreadEpoch !== threadEpoch) return;
     historyController = null;
-    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+    if (failure.status === 401) return leaveUnauthorized(failure);
     const forbidden = failure.status === 403;
     const notFound = failure.status === 404;
     const fallback = forbidden ? '当前账号无权查看历史对话。' : (notFound ? '未找到该对话，可能已失效。' : '历史对话加载失败，请稍后重试。');
@@ -311,7 +355,7 @@ function selectThread(threadId, { force = false } = {}) {
 }
 
 function handleThreadsFailure(failure, { quiet, epoch }) {
-  if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+  if (failure.status === 401) return leaveUnauthorized(failure);
   const forbidden = failure.status === 403;
   const fallback = forbidden ? '当前账号无权查看对话列表。' : '对话列表加载失败，请稍后重试。';
   const message = failure.message || fallback;
@@ -412,7 +456,7 @@ async function handlePinThread(threadId, pinned) {
     await loadThreads(epoch, { quiet: true });
   } catch (failure) {
     if (epoch !== sessionEpoch || reqId !== pinReqId) return;
-    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+    if (failure.status === 401) return leaveUnauthorized(failure);
     syncUi({ pinningThreadId: null, threadActionError: failure.message || '更新置顶状态失败，请稍后重试。' });
   }
 }
@@ -437,31 +481,69 @@ async function confirmDeleteThread(threadId) {
     loadThreads(epoch, { quiet: true });
   } catch (failure) {
     if (epoch !== sessionEpoch || reqId !== deleteReqId) return;
-    if (failure.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
+    if (failure.status === 401) return leaveUnauthorized(failure);
     syncUi({ deletingThread: false, deleteError: failure.message || '删除对话失败，请稍后重试。' });
     if (failure.status === 409 || failure.status === 404) loadThreads(epoch, { quiet: true });
   }
 }
 
+function syncWorkspaceSurface(citationActive) {
+  if (citationHost) citationHost.hidden = !citationActive;
+  if (chatShell) chatShell.hidden = citationActive;
+  if (chatMain) chatMain.hidden = citationActive;
+}
+
+function exitCitationToChat({ pushHistory = true } = {}) {
+  if (!currentAccount) return;
+  if (pushHistory && location.protocol?.startsWith('http')) {
+    try { window.history?.pushState?.(null, '', '/'); } catch {}
+  }
+  citationCtrl.reset();
+  syncWorkspaceSurface(false);
+  loadThreads(sessionEpoch, { initial: true });
+  if (!reminderTimer) reminderTimer = setInterval(checkReminders, 2000);
+}
+
 function leaveChat(opts) {
-  clearInterval(reminderTimer);
-  reminderTimer = undefined;
-  stopPollTimer();
   currentAccount = null;
   writeHashThreadId('');
+  if (citationHost) citationHost.hidden = true;
   if (chatMain) { chatMain.hidden = true; chatMain.inert = false; }
   resetSessionState();
   authGate?.showLogin(opts);
 }
 
-function enterChat(account) {
+function requirePasswordChange(account) {
+  currentAccount = null;
+  if (citationHost) citationHost.hidden = true;
+  if (chatMain) { chatMain.hidden = true; chatMain.inert = false; }
+  resetSessionState();
+  authGate?.showPasswordChange({
+    account,
+    onSuccess: email => leaveChat({ email, notice: '密码已修改，请使用新密码重新登录。', focus: 'password' }),
+    onExpired: error => leaveChat({ error }),
+  });
+}
+
+function enterChat(account, config = {}) {
   resetSessionState();
   currentAccount = account;
   const epoch = sessionEpoch;
   authGate?.showApp();
-  if (chatMain) chatMain.hidden = false;
-  syncUi({ account });
+  const isTemp = isTemporaryAccount(account);
+  const crossEntry = isDemoAdmin(account) && config?.adminUrl ? { label: '打开演示管理台', href: config.adminUrl } : null;
+  const travelDemo = !isTemp && config?.travelDemo === true;
+  syncUi({ account, travelDemo, travelExt: null, tempNowMs: Date.now(), crossEntry });
+  if (travelDemo) travelCtrl.activate(epoch);
+  if (isTemp) tempMonitor.start();
   accountCtrl.loadProfile(epoch);
+  const citationReq = parseCitationLocation(location.search);
+  if (citationReq) {
+    syncWorkspaceSurface(true);
+    citationCtrl.open(citationReq, epoch);
+    return;
+  }
+  syncWorkspaceSurface(false);
   loadThreads(epoch, { initial: true });
   if (!reminderTimer) reminderTimer = setInterval(checkReminders, 2000);
 }
@@ -469,43 +551,47 @@ function enterChat(account) {
 const authGate = loginHost ? createSessionGate({
   loginEl: loginHost,
   appEl: chatShell || chatMain,
-  onSession: account => enterChat(account),
+  onSession: (account, config) => (account?.mustChangePassword ? requirePasswordChange(account) : enterChat(account, config)),
   onAuthenticated: (account, config) => {
-    if (account.role === 'admin' && config.adminUrl) return navigateExternal(config.adminUrl);
-    enterChat(account);
+    if (account?.mustChangePassword) return requirePasswordChange(account);
+    if (account.role === 'admin' && config.adminUrl && !parseCitationLocation(location.search)) {
+      return navigateExternal(config.adminUrl);
+    }
+    enterChat(account, config);
   },
-  onUnauthenticated: notice => leaveChat({ notice }),
+  onUnauthenticated: (notice, _cfg, reason) => leaveChat(
+    isTemporaryAuthError(reason) ? { mode: 'pass', error: reason.message } : { notice },
+  ),
   onLogout: async () => {
+    const mode = isTemporaryAccount(currentAccount) ? 'pass' : 'login';
     await logoutSession();
-    leaveChat({ notice: '已退出登录。' });
+    leaveChat({ mode, notice: '已退出登录。' });
   },
 }) : null;
 
-async function checkReminders() {
+window.addEventListener('popstate', () => {
   if (!currentAccount) return;
-  const epoch = sessionEpoch;
-  try {
-    const response = await fetch('/api/chat');
-    if (epoch !== sessionEpoch) return;
-    if (response.status === 401) return leaveChat({ error: '登录会话已过期，请重新登录。' });
-    if (!response.ok) return;
-    const { reminders = [] } = await response.json();
-    if (epoch !== sessionEpoch) return;
-    for (const reminder of reminders) {
-      if (shownReminders.has(reminder.code)) continue;
-      shownReminders.add(reminder.code);
-      const following = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
-      const dismissState = ['error', 'forbidden', 'not_found'].includes(uiState.historyState);
-      if (uiState.showEmpty || !uiState.hasTurns || dismissState) {
-        syncUi({ showEmpty: false, hasTurns: true, ...(dismissState ? { historyState: 'idle', historyError: '' } : {}) });
-      }
-      appendArticle(messages, '提醒', reminder.text, true);
-      if (following) messages.scrollTop = messages.scrollHeight;
-    }
-  } catch {
-    // The next poll also retrieves deliveries received while this page was disconnected.
+  const citationReq = parseCitationLocation(location.search);
+  if (citationReq) {
+    clearInterval(reminderTimer);
+    reminderTimer = undefined;
+    stopPollTimer();
+    syncWorkspaceSurface(true);
+    citationCtrl.open(citationReq, sessionEpoch);
+  } else if (uiState.citation.active) {
+    exitCitationToChat({ pushHistory: false });
   }
-}
+});
+
+const checkReminders = () => pollChatReminders({
+  getAccount: () => currentAccount,
+  getEpoch: () => sessionEpoch,
+  messages,
+  shownReminders,
+  getUiState: () => uiState,
+  syncUi,
+  onUnauthorized: leaveUnauthorized,
+});
 
 syncUi();
 authGate ? authGate.check() : enterChat({ id: '', email: '', role: 'user' });

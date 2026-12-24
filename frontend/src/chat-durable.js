@@ -1,6 +1,7 @@
 import { httpErrorFromData } from './http.js';
 import {
   fetchChatRequestStatus,
+  fetchWebAction,
   parseDurableSnapshot,
   RETRYABLE_STATUSES,
 } from './chat-api.js';
@@ -9,16 +10,16 @@ export function isRetryableStatus(status) {
   return RETRYABLE_STATUSES.has(status);
 }
 
-export function defaultRequestMessage(status, error) {
+export function defaultRequestMessage(status, error, retryable = true) {
   if (typeof error === 'string' && error.trim()) return error.trim();
-  if (status === 'interrupted') return '服务已重启，回答已中断，可点击重新生成。';
+  if (status === 'interrupted') return retryable ? '服务已重启，回答已中断，可点击重新生成。' : '服务已重启，回答已中断。';
   if (status === 'cancelled') return '已停止本次回答。';
-  if (status === 'failed') return '模型暂时无法回答，请重试。';
+  if (status === 'failed') return retryable ? '模型暂时无法回答，请重试。' : '该请求未能完成。';
   if (status === 'completed') return '该回复已按记忆规则清理。';
   return '';
 }
 
-async function readHttpError(response) {
+export async function readHttpError(response) {
   let data = null;
   try {
     data = await response.json();
@@ -42,9 +43,16 @@ function dispatchStreamItem(item, { isStillCurrent, onStart, onEvent, markStart 
   }
   if (!isStillCurrent()) return { outcome: 'detached' };
   onEvent?.(item);
-  if (item.type === 'done') return { outcome: 'done', answer: item.answer };
+  const travelLink = typeof item.travelRequestId === 'string' && item.travelRequestId.trim()
+    ? { travelRequestId: item.travelRequestId.trim() }
+    : {};
+  const actionProposal = item.action && typeof item.action === 'object' && !Array.isArray(item.action)
+    ? { action: item.action }
+    : {};
+  if (item.type === 'done') return { outcome: 'done', answer: item.answer, ...travelLink, ...actionProposal };
   if (item.type === 'error') {
-    return { outcome: 'error', message: item.message, status: item.status || 'failed' };
+    const code = typeof item.code === 'string' && item.code.trim() ? item.code.trim() : undefined;
+    return { outcome: 'error', message: item.message, status: item.status || 'failed', ...(code ? { code } : {}), ...travelLink };
   }
   return null;
 }
@@ -123,6 +131,22 @@ export async function reconcileRequest(requestId, {
   } catch (failure) {
     if (failure?.name === 'AbortError') return { kind: 'aborted' };
     if (failure?.status === 401) return { kind: 'unauthorized', error: failure };
+    if (failure?.status === 404) return { kind: 'not_found', error: failure };
+    return { kind: 'error', error: failure };
+  }
+}
+
+export async function reconcileAction(requestId, {
+  signal,
+  fetchAction = fetchWebAction,
+} = {}) {
+  try {
+    const action = await fetchAction(requestId, signal);
+    return { kind: 'found', action };
+  } catch (failure) {
+    if (failure?.name === 'AbortError') return { kind: 'aborted' };
+    if (failure?.status === 401) return { kind: 'unauthorized', error: failure };
+    if (failure?.status === 403) return { kind: 'forbidden', error: failure };
     if (failure?.status === 404) return { kind: 'not_found', error: failure };
     return { kind: 'error', error: failure };
   }

@@ -77,9 +77,35 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: .5rem;
   margin-inline-start: auto;
   min-width: 0;
   flex: 0 1 auto;
+}
+
+.temp-expiry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  min-height: 1.875rem;
+  padding: .2rem .65rem;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: .78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+.temp-expiry-pill::before {
+  content: "";
+  inline-size: .4rem;
+  block-size: .4rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
 }
 
 .site-header-end:empty {
@@ -213,11 +239,30 @@
 
 .account-dropdown-identity {
   display: grid;
-  gap: .1rem;
+  gap: .15rem;
   padding: .45rem .65rem .55rem;
   margin-block-end: .25rem;
   border-block-end: 1px solid var(--separator);
   line-height: 1.35;
+}
+
+.account-dropdown-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-width: 0;
+}
+
+.account-dropdown-badge {
+  flex: none;
+  padding: .08rem .45rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: .72rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .account-dropdown-name {
@@ -308,6 +353,13 @@
   .chat-account-trigger.site-account-trigger {
     min-height: 2.375rem;
   }
+  .temp-expiry-prefix {
+    display: none;
+  }
+  .temp-expiry-pill {
+    padding: .18rem .5rem;
+    font-size: .74rem;
+  }
   .account-dropdown-item {
     min-height: 2.75rem;
   }
@@ -347,6 +399,12 @@
   .chat-account-name {
     max-width: 4.5rem;
     font-size: .8rem;
+  }
+  .site-header-end:has(.temp-expiry-pill) .chat-account-meta {
+    display: none;
+  }
+  .site-header-end:has(.temp-expiry-pill) .chat-account-trigger.site-account-trigger {
+    padding: .1875rem;
   }
   .chat-account-chevron {
     display: none;

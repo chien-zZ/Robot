@@ -6,12 +6,15 @@ import { ECHO_LOGO_URL } from './brand.js';
 import { EchoThemeProvider } from './theme-provider.jsx';
 import { SiteChrome } from './site-header.jsx';
 import { ChatSidebar } from './chat-sidebar.jsx';
+import { CitationPreviewView } from './chat-citation.jsx';
+import { ActionApprovalPortals } from './chat-action.jsx';
 
-const PROMPTS = [
-  { key: 'hotel', label: '出差住宿报销标准是什么？', prompt: '出差住宿报销标准是什么？' },
+const GENERAL_PROMPTS = [
+  { key: 'doc', label: '已上传资料里有哪些关键条款？', prompt: '帮我查询已上传资料里的关键条款并给出出处' },
   { key: 'remind', label: '明天上午九点提醒我提交周报', prompt: '帮我设一个明天上午九点的提醒，提交周报' },
-  { key: 'ticket', label: '电子客票报销需要哪些材料？', prompt: '电子客票报销需要哪些材料？' },
+  { key: 'summary', label: '帮我整理一份周会纪要模板', prompt: '帮我整理一份清晰的周会纪要模板' },
 ];
+const GENERAL_DESCRIPTION = '发条消息开始对话。你可以直接提问、查阅已上传资料，或让我为你设置定时提醒。';
 
 const Glyph = ({ path }) => (
   <span className="action-glyph" aria-hidden="true">
@@ -67,16 +70,22 @@ function HistoryStateView({ state, onRetry, onRetryThreads }) {
   );
 }
 
-function ChatWelcomeView({ busy, onChangeInput }) {
+function ChatWelcomeView({ busy, travelWelcome, onChangeInput }) {
+  const prompts = Array.isArray(travelWelcome?.prompts) && travelWelcome.prompts.length
+    ? travelWelcome.prompts
+    : GENERAL_PROMPTS;
+  const description = typeof travelWelcome?.description === 'string' && travelWelcome.description.trim()
+    ? travelWelcome.description
+    : GENERAL_DESCRIPTION;
   return (
     <div id="empty" className="chat-empty">
       <Welcome variant="borderless"
         icon={<img className="welcome-mark" src={ECHO_LOGO_URL} alt="" aria-hidden="true" width={56} height={56} decoding="async" />}
         title="你好，我是回声"
-        description="发条消息开始对话。你可以直接询问制度细则、报销标准，或让我为你设置定时提醒。"
+        description={description}
         classNames={{ root: 'chat-welcome', title: 'welcome-title', description: 'welcome-desc' }} />
-      <Prompts wrap aria-label="示例提问" items={PROMPTS.map(p => ({ key: p.key, label: p.label, disabled: busy }))}
-        onItemClick={({ data }) => !busy && onChangeInput(PROMPTS.find(p => p.key === data.key)?.prompt || '', true)}
+      <Prompts wrap aria-label="示例提问" items={prompts.map(p => ({ key: p.key, label: p.label, disabled: busy }))}
+        onItemClick={({ data }) => !busy && onChangeInput(prompts.find(p => p.key === data.key)?.prompt || '', true)}
         classNames={{ root: 'chat-suggestions', list: 'chat-suggestions-list', item: 'suggestion-chip' }} />
     </div>
   );
@@ -154,38 +163,83 @@ function ChatComposer({ formRef, state, glyphs, onSubmit, onCancel, onChangeInpu
   );
 }
 
-export function EchoChatWidgets({
-  siteHeaderEl, messagesEl, composerEl, overlayEl,
-  sidebarBodyEl, drawerEl, mainEl, accountModalEl,
-  glyphs, state, sessionKey,
-  onSubmit, onCancel, onRetryHistory, onChangeInput,
-  onSelectThread, onNewThread, onRetryThreads, onToggleDrawer,
-  onPinThread, onRequestDeleteThread, onConfirmDeleteThread, onCancelDeleteThread,
-  onAccountAction, onRetryProfile, onSaveProfile, onUploadAvatar, onChangePassword, onCloseModal,
+function ChatWorkspacePortals({
+  messagesEl, composerEl, citationEl, drawerEl, headerToolsEl, formRef,
+  glyphs, state, signedIn, citationActive, travelDemo, sessionKey,
+  onSubmit, onCancel, onRetryHistory, onRetryThreads, onChangeInput,
+  onCitationBack, onCitationRetry, travel, actions,
 }) {
-  const formRef = React.useRef(null);
-  const navToggleRef = React.useRef(null);
-  const submitRef = React.useRef(onSubmit);
-  submitRef.current = onSubmit;
-
-  React.useEffect(() => {
-    const form = formRef.current;
-    if (!form) return undefined;
-    const handler = e => { e.preventDefault(); submitRef.current(); };
-    form.addEventListener('submit', handler);
-    return () => form.removeEventListener('submit', handler);
-  }, []);
-
-  const signedIn = Boolean(state.account);
-
+  const travelExt = travelDemo ? state.travelExt : null;
+  const TaskPortals = travelExt?.TaskPortals || null;
+  const HeaderWidget = travelExt?.HeaderWidget || null;
   return (
-    <EchoThemeProvider>
+    <>
+      {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
+        <HistoryStateView state={state} onRetry={onRetryHistory} onRetryThreads={onRetryThreads} />,
+        messagesEl,
+      ) : null}
+      {state.showEmpty && messagesEl ? createPortal(
+        <ChatWelcomeView busy={state.busy} travelWelcome={travelExt?.welcome || null} onChangeInput={onChangeInput} />,
+        messagesEl,
+      ) : null}
+      <TurnActionPortals
+        actions={state.turnActions}
+        busy={state.busy}
+        historyLoading={state.historyState === 'loading'}
+        glyphs={glyphs}
+      />
+      <ActionApprovalPortals
+        items={state.webActions}
+        busy={state.busy}
+        historyLoading={state.historyState === 'loading'}
+        actions={actions}
+      />
+      {TaskPortals && HeaderWidget ? (
+        <>
+          <TaskPortals tasks={state.travelTasks} busy={state.busy} historyLoading={state.historyState === 'loading'} travel={travel} />
+          <HeaderWidget
+            headerToolsEl={headerToolsEl}
+            drawerEl={drawerEl}
+            signedIn={signedIn && !citationActive}
+            sessionKey={sessionKey}
+            onSessionExpired={travel?.onLeave}
+          />
+        </>
+      ) : null}
+      {composerEl ? createPortal(
+        <ChatComposer
+          formRef={formRef}
+          state={state}
+          glyphs={glyphs}
+          onSubmit={onSubmit}
+          onCancel={onCancel}
+          onChangeInput={onChangeInput}
+        />,
+        composerEl,
+      ) : null}
+      {citationEl && citationActive ? createPortal(
+        <CitationPreviewView citation={state.citation} onBack={onCitationBack} onRetry={onCitationRetry} />,
+        citationEl,
+      ) : null}
+    </>
+  );
+}
+
+function ChatChromeShell({
+  siteHeaderEl, overlayEl, accountModalEl, sidebarBodyEl, drawerEl, mainEl,
+  navToggleRef, state, signedIn, citationActive, sessionKey,
+  onToggleDrawer, onAccountAction, onRetryProfile, onSaveProfile, onUploadAvatar,
+  onChangePassword, onCloseModal, onSelectThread, onNewThread, onRetryThreads,
+  onPinThread, onRequestDeleteThread, onConfirmDeleteThread, onCancelDeleteThread,
+}) {
+  return (
+    <>
       <SiteChrome
         headerEl={siteHeaderEl}
         overlayEl={overlayEl}
         modalEl={accountModalEl}
-        closeLabel={signedIn ? '返回对话' : '返回登录'}
-        showNavToggle={signedIn}
+        closeLabel={citationActive ? '返回原文预览' : (signedIn ? '返回对话' : '返回登录')}
+        showNavToggle={signedIn && !citationActive}
         navToggleClassName="chat-drawer-toggle"
         navToggleLabel="打开对话列表"
         navOpen={state.drawerOpen}
@@ -198,6 +252,8 @@ export function EchoChatWidgets({
         profileError={state.profileError}
         activeModal={state.activeModal}
         loggingOut={state.loggingOut}
+        tempNowMs={state.tempNowMs}
+        crossEntry={state.crossEntry}
         onAccountAction={onAccountAction}
         onRetryProfile={onRetryProfile}
         onSaveProfile={onSaveProfile}
@@ -221,31 +277,46 @@ export function EchoChatWidgets({
         onConfirmDeleteThread={onConfirmDeleteThread}
         onCancelDeleteThread={onCancelDeleteThread}
       />
-      {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
-        <HistoryStateView state={state} onRetry={onRetryHistory} onRetryThreads={onRetryThreads} />,
-        messagesEl,
-      ) : null}
-      {state.showEmpty && messagesEl ? createPortal(
-        <ChatWelcomeView busy={state.busy} onChangeInput={onChangeInput} />,
-        messagesEl,
-      ) : null}
-      <TurnActionPortals
-        actions={state.turnActions}
-        busy={state.busy}
-        historyLoading={state.historyState === 'loading'}
-        glyphs={glyphs}
+    </>
+  );
+}
+
+export function EchoChatWidgets(props) {
+  const { mainEl, state, onSubmit } = props;
+  const formRef = React.useRef(null);
+  const navToggleRef = React.useRef(null);
+  const submitRef = React.useRef(onSubmit);
+  submitRef.current = onSubmit;
+
+  React.useEffect(() => {
+    const form = formRef.current;
+    if (!form) return undefined;
+    const handler = e => { e.preventDefault(); submitRef.current(); };
+    form.addEventListener('submit', handler);
+    return () => form.removeEventListener('submit', handler);
+  }, []);
+
+  const signedIn = Boolean(state.account);
+  const citationActive = Boolean(state.citation?.active);
+  const travelDemo = state.travelDemo === true;
+  const headerToolsEl = mainEl?.querySelector('#chat-header-tools') || null;
+
+  return (
+    <EchoThemeProvider>
+      <ChatChromeShell
+        {...props}
+        navToggleRef={navToggleRef}
+        signedIn={signedIn}
+        citationActive={citationActive}
       />
-      {composerEl ? createPortal(
-        <ChatComposer
-          formRef={formRef}
-          state={state}
-          glyphs={glyphs}
-          onSubmit={onSubmit}
-          onCancel={onCancel}
-          onChangeInput={onChangeInput}
-        />,
-        composerEl,
-      ) : null}
+      <ChatWorkspacePortals
+        {...props}
+        headerToolsEl={headerToolsEl}
+        formRef={formRef}
+        signedIn={signedIn}
+        citationActive={citationActive}
+        travelDemo={travelDemo}
+      />
     </EchoThemeProvider>
   );
 }

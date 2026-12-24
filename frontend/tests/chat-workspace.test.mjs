@@ -168,11 +168,11 @@ test('新建对话仅打开空草稿，快捷提问不建项，首问受理即�
     assert.doesNotMatch(document.querySelector('#messages').textContent, /旧会话内容|不应串入/);
 
     // Clicking a quick prompt ONLY fills composer -> still 2 sidebar rows
-    const promptChip = [...document.querySelectorAll('.suggestion-chip')].find(el => el.textContent.includes('出差住宿报销标准'));
+    const promptChip = [...document.querySelectorAll('.suggestion-chip')].find(el => el.textContent.includes('提交周报'));
     assert.ok(promptChip, 'quick prompt chip should exist');
     promptChip.click();
     await tick();
-    assert.equal(document.querySelector('#question').value, '出差住宿报销标准是什么？');
+    assert.equal(document.querySelector('#question').value, '帮我设一个明天上午九点的提醒，提交周报');
     assert.equal(document.querySelectorAll('.chat-thread-item').length, 2);
     assert.equal(chatCalls.length, 0);
 

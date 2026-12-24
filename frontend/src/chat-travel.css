@@ -1,0 +1,235 @@
+.turn-travel-slot { margin-block-start: var(--space-sm); }
+.turn-travel-slot:empty { display: none; }
+.travel-task-card {
+  display: grid;
+  gap: var(--space-xs);
+  padding: .75rem .9rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+}
+.travel-task-head {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
+.travel-task-heading {
+  font-size: .84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.travel-refresh-btn { margin-inline-start: auto; }
+.travel-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .12rem .55rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+.travel-status-pill.is-accent { background: var(--selected-bg); color: var(--accent); }
+.travel-status-pill.is-warn { background: var(--warn-soft); color: var(--warn); }
+.travel-status-pill.is-success { background: var(--success-soft); color: var(--success); }
+.travel-status-pill.is-danger { background: var(--danger-soft); color: var(--danger); }
+.travel-task-summary {
+  margin: 0;
+  font-size: .86rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.travel-task-error {
+  margin: 0;
+  font-size: .84rem;
+  line-height: 1.5;
+  color: var(--danger);
+  font-weight: 500;
+}
+.travel-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem var(--space-md);
+  margin: 0;
+  font-size: .8rem;
+}
+.travel-task-meta > div {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.travel-task-meta dt { color: var(--text-tertiary); white-space: nowrap; flex: none; }
+.travel-task-meta dd { margin: 0; min-width: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.travel-resume-box {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-sm);
+  padding-block-start: .25rem;
+}
+.travel-resume-group {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-xs);
+}
+.travel-resume-legend {
+  margin: 0;
+  padding: 0;
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.travel-receipt-list { display: flex; flex-wrap: wrap; gap: .45rem; }
+.travel-receipt-option {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2rem;
+  padding: .3rem .8rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: .82rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.travel-receipt-option:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.travel-receipt-option.is-selected {
+  border-color: var(--accent);
+  background: var(--selected-bg);
+  color: var(--accent);
+  font-weight: 600;
+}
+.travel-receipt-option.is-disabled {
+  background: var(--bg-subtle);
+  border-color: var(--separator);
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+}
+.travel-receipt-option input {
+  position: absolute;
+  opacity: 0;
+  inline-size: 1px;
+  block-size: 1px;
+  pointer-events: none;
+}
+.travel-resume-btn:disabled {
+  background: var(--bg-elevated);
+  color: var(--text-tertiary);
+  border-color: var(--separator);
+  opacity: 1;
+}
+.travel-draft-panel {
+  display: grid;
+  gap: var(--space-sm);
+  margin-block-start: .25rem;
+  padding: .7rem .8rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.05);
+}
+.travel-draft-head { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.travel-draft-title { font-size: .82rem; font-weight: 600; color: var(--text-primary); white-space: nowrap; }
+.travel-draft-meta-inline { font-size: .78rem; color: var(--text-secondary); white-space: nowrap; }
+.travel-draft-section { display: grid; gap: .3rem; }
+.travel-draft-label { margin: 0; font-size: .78rem; font-weight: 600; color: var(--text-tertiary); }
+.travel-checklist {
+  margin: 0;
+  padding-inline-start: 1.2rem;
+  display: grid;
+  gap: .2rem;
+  font-size: .84rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.travel-citation-list { margin: 0; padding: 0; list-style: none; display: grid; gap: .45rem; }
+.travel-citation-item {
+  display: grid;
+  gap: .2rem;
+  padding: .45rem .6rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+.travel-citation-source { font-size: .76rem; color: var(--text-tertiary); overflow-wrap: anywhere; }
+.travel-citation-text {
+  margin: 0;
+  padding-inline-start: .55rem;
+  border-inline-start: 2px solid var(--accent);
+  font-size: .82rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.travel-draft-revise {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-xs);
+  padding-block-start: .2rem;
+  border-block-start: 1px solid var(--separator);
+}
+.travel-revise-hint { margin: 0; font-size: .78rem; color: var(--text-secondary); }
+.travel-revision-notice {
+  margin: 0;
+  padding: .4rem .6rem;
+  border-radius: var(--radius-sm);
+  background: var(--selected-bg);
+  color: var(--accent);
+  font-size: .8rem;
+  font-weight: 500;
+}
+.travel-draft-readonly { margin: 0; font-size: .8rem; color: var(--text-secondary); }
+.travel-draft-actions, .travel-draft-error-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+@media (pointer: coarse), (max-width: 36rem) {
+  .travel-receipt-option, .travel-draft-confirm-btn, .travel-draft-withdraw-btn,
+  .travel-draft-revise-btn, .travel-draft-retry-btn,
+  .travel-approvals-trigger, .travel-approvals-pane button { min-height: 2.75rem; }
+}
+.travel-approval-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
+  min-height: 2rem; padding: .25rem .75rem;
+  border: 1px solid var(--control-border); border-radius: var(--control-radius);
+  background: var(--bg-subtle); color: var(--text-primary);
+  font-size: .8125rem; font-weight: 550; white-space: nowrap; cursor: pointer;
+}
+.travel-approval-btn:hover:not(:disabled) { border-color: var(--accent); background: var(--selected-bg); color: var(--accent); }
+.travel-approval-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.travel-approval-btn.is-primary { border-color: transparent; background: var(--accent); color: var(--on-accent); }
+.travel-approval-btn.is-primary:hover:not(:disabled) { background: var(--accent-hover); color: var(--on-accent); }
+.travel-approval-btn:disabled { opacity: .55; cursor: not-allowed; }
+.travel-approval-notice {
+  margin: 0; padding: .45rem .65rem; border-radius: var(--radius-sm);
+  background: var(--selected-bg); color: var(--accent); font-size: .82rem; font-weight: 500; line-height: 1.5;
+}
+.travel-approval-notice.is-pending { background: var(--warn-soft); color: var(--warn); }
+.travel-approvals-drawer-wrap { position: fixed; inset-block: 0; inset-inline-end: 0; z-index: 60; width: min(30rem, 94vw) !important; }
+.travel-approvals-drawer-section { background: var(--bg-base); border-inline-end: 0; border-inline-start: 1px solid var(--separator); }
+.travel-approvals-drawer-title { font-size: 1rem; font-weight: 650; color: var(--text-primary); }
+.travel-approvals-drawer-body { padding: var(--space-md); }
+.travel-approvals-pane { display: grid; gap: var(--space-md); align-content: start; }
+.travel-approvals-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); flex-wrap: wrap; }
+.travel-approvals-subtitle { font-size: .84rem; font-weight: 600; color: var(--text-secondary); }
+.travel-approvals-state {
+  display: grid; justify-items: start; gap: var(--space-xs);
+  padding: var(--space-md); border-radius: var(--radius-lg); background: var(--bg-subtle);
+}
+.travel-approvals-state-title { margin: 0; font-size: .92rem; font-weight: 600; color: var(--text-primary); }
+.travel-approval-list { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-sm); }
+.travel-approval-row {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm);
+  padding: .75rem .85rem; border-radius: var(--radius-lg);
+  background: var(--bg-elevated); box-shadow: var(--shadow-card);
+}
+.travel-approval-row-info { display: grid; gap: .2rem; min-width: 0; }
+.travel-approval-number { font-size: .8rem; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.travel-approvals-more-btn { justify-self: center; }

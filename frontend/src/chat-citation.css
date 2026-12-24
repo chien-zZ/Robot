@@ -1,0 +1,302 @@
+/* Readable Source Citation Preview */
+.chat-page:has(> #citation-root:not([hidden])) {
+  height: auto;
+  min-height: 100dvh;
+}
+
+.citation-page {
+  min-height: 100dvh;
+  padding-block-start: calc(var(--site-header-height) + var(--space-lg));
+  padding-block-end: var(--space-xl);
+  padding-inline: var(--workspace-gutter);
+  background: radial-gradient(ellipse 80% 42% at 50% 0%, var(--surface-tint) 0%, var(--bg-base) 100%);
+}
+
+.citation-shell {
+  width: min(100%, 48rem);
+  margin-inline: auto;
+  display: grid;
+  gap: var(--space-md);
+}
+
+.citation-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+
+.citation-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 2.375rem;
+  padding: .4rem .875rem;
+  border: 1px solid var(--control-border);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: .875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.citation-back-btn:hover:not(:disabled) {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.citation-glyph,
+.citation-glyph svg {
+  display: block;
+}
+
+.citation-eyebrow {
+  font-size: .8125rem;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.citation-card {
+  min-width: 0;
+  padding: clamp(1.25rem, 3vw, 2rem);
+  border-radius: var(--panel-radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
+  overflow-wrap: anywhere;
+}
+
+.citation-header {
+  display: grid;
+  gap: var(--space-sm);
+  padding-block-end: var(--space-md);
+  border-block-end: 1px solid var(--separator);
+}
+
+.citation-doc-title {
+  margin: 0;
+  font-size: clamp(1.2rem, 2.2vw, 1.45rem);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.citation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .75rem;
+  font-size: .84rem;
+  color: var(--text-secondary);
+}
+
+.citation-loc-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: .18rem .65rem;
+  border-radius: 999px;
+  background: var(--selected-bg);
+  color: var(--accent);
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.citation-meta-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.citation-context-note {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  margin: .125rem 0 0;
+  font-size: .825rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.citation-context-note.is-fallback {
+  padding: .45rem .75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.citation-swatch {
+  flex: none;
+  inline-size: .85rem;
+  block-size: .85rem;
+  border-radius: .2rem;
+  background: var(--highlight-bg);
+  border-block-end: 2px solid var(--highlight-underline);
+}
+
+.citation-passage {
+  padding-block-start: var(--space-lg);
+  max-inline-size: 68ch;
+  font-size: .975rem;
+  line-height: 1.85;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.citation-highlight {
+  scroll-margin-block-start: calc(var(--site-header-height) + var(--space-lg));
+  background: var(--highlight-bg);
+  color: var(--highlight-fg);
+  padding: .08em .2em;
+  border-radius: .25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  text-decoration: underline;
+  text-decoration-color: var(--highlight-underline);
+  text-decoration-thickness: 2px;
+  text-underline-offset: .18em;
+}
+
+@media (forced-colors: active) {
+  .citation-card {
+    border: 1px solid CanvasText;
+  }
+
+  .citation-highlight {
+    background: Mark;
+    color: MarkText;
+    text-decoration: underline;
+  }
+}
+
+.citation-loading {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.citation-skeleton {
+  display: grid;
+  gap: .75rem;
+}
+
+.citation-skeleton-divider {
+  block-size: 1px;
+  margin-block: .25rem;
+  background: var(--separator);
+}
+
+.citation-skeleton-line {
+  display: block;
+  block-size: .8rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.citation-skeleton-line.is-title {
+  inline-size: 56%;
+  block-size: 1.25rem;
+}
+
+.citation-skeleton-line.is-meta {
+  inline-size: 32%;
+}
+
+.citation-skeleton-line.is-full {
+  inline-size: 96%;
+}
+
+.citation-skeleton-line.is-mid {
+  inline-size: 70%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .citation-skeleton-line {
+    animation: history-pulse 1.5s ease-in-out infinite;
+  }
+}
+
+.citation-loading-caption {
+  margin: 0;
+  font-size: .875rem;
+  color: var(--text-secondary);
+}
+
+.citation-state {
+  display: grid;
+  justify-items: center;
+  gap: .625rem;
+  padding-block: clamp(2rem, 5vw, 3rem);
+  text-align: center;
+}
+
+.citation-state-mark {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  margin-block-end: .25rem;
+  border-radius: var(--radius-lg);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.citation-state.is-empty .citation-state-mark {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.citation-state-mark svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.citation-state-title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.citation-state-desc {
+  margin: 0;
+  max-width: 30rem;
+  font-size: .9rem;
+  line-height: 1.65;
+  color: var(--text-secondary);
+}
+
+.citation-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-sm);
+  margin-block-start: var(--space-sm);
+}
+
+.citation-retry-btn,
+.citation-return-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  padding: .45rem 1.25rem;
+  font-size: .875rem;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse), (max-width: 36rem) {
+  .citation-back-btn,
+  .citation-retry-btn,
+  .citation-return-btn {
+    min-height: 2.75rem;
+  }
+
+  .citation-passage {
+    font-size: .95rem;
+    line-height: 1.75;
+  }
+}
