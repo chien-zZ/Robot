@@ -77,7 +77,9 @@ docker compose -f .qq-console/compose.json stop
 
 ### 启用知识库
 
-首次部署和版本升级已安装知识库的锁定依赖，并检查 `echo_console` 中的知识库表和索引。回声使用 `backend/knowledge/.venv/bin/python` 按需执行知识库功能。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端使用服务令牌和管理员登录会话访问本机管理台端口上的 `/v1/` 接口。
+首次部署和版本升级已安装知识库的锁定依赖，并检查 `echo_console` 中的知识库表和索引。管理台使用 `backend/knowledge/.venv/bin/python` 异步预热一个常驻工作进程，通过私有管道处理请求，并根据并发量扩容。需要通过 API 管理资料时，把 `MYPROJECT_KB_SERVICE_TOKEN` 注入 `qq-console.service` 的部署环境，客户端使用服务令牌和管理员登录会话访问本机管理台端口上的 `/v1/` 接口。
+
+预热失败后，后续知识库请求会重新尝试启动工作进程。遇到持续不可用时，先查看服务日志，再用 `uv run --project backend/knowledge --locked python -m myproject_kb check` 核对知识库环境和索引。`/healthz` 反映管理台 HTTP 服务状态。请另外用已登录的管理员会话验证资料列表、分类和文档预览。停止服务后可用 `pgrep -af '[m]yproject_kb.internal_request'` 检查该服务的工作进程是否已经退出。上传中断后先检查列表，再决定是否重新提交。
 
 ## 3. 检查运行状态
 
@@ -85,17 +87,19 @@ docker compose -f .qq-console/compose.json stop
 
 ```bash
 systemctl is-active qq-console.service
-curl -fsS http://127.0.0.1:8080/healthz
+curl -fsS http://127.0.0.1:8888/healthz
 docker compose -f .qq-console/compose.json ps
 .venv/bin/python -m alembic -c backend/console-db/alembic.ini current
 journalctl -u qq-console.service -n 40 --no-pager
 ```
 
-数据库、账号实例和管理网页默认分别使用本机回环端口 25433、23101–23116 和 8080。已有安装继续使用 `.qq-console/settings.json` 中保存的 `port`。若旧版已设置 `.qq-runtime/compose.env` 中的 `QQ_ACCOUNT` 和 `bot.local.json`，管理台首次启动时会导入其名单和回复配置，并将授权设为暂停。
+数据库、账号实例和管理网页默认分别使用本机回环端口 25433、23101–23116 和 8888。若 `.qq-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后，管理台和启动探测会使用 `8888`，无需修改配置文件或重新运行部署。其他有效的自定义端口继续生效，手动探测时请使用对应端口。若已有反向代理指向旧版管理台端口 `8080`，请将上游改为 `8888`。
+
+若旧版已设置 `.qq-runtime/compose.env` 中的 `QQ_ACCOUNT` 和 `bot.local.json`，管理台首次启动时会导入其名单和回复配置，并将授权设为暂停。
 
 ## 4. 打开网页，切换和授权 QQ
 
-1. 在自己的电脑上打开终端，将命令中的 `SSH主机别名` 改成已配置的服务器别名或 `用户@服务器地址`，执行 `ssh -N -o ExitOnForwardFailure=yes -L 16881:127.0.0.1:8080 SSH主机别名`。已有服务器使用自定义端口时，将命令中的 8080 换成服务器配置的 `port`。在浏览器打开[服务器管理台](http://127.0.0.1:16881/)。本地开发版默认使用 8080，可以同时打开。
+1. 在自己的电脑上打开终端，将命令中的 `SSH主机别名` 改成已配置的服务器别名或 `用户@服务器地址`，执行 `ssh -N -o ExitOnForwardFailure=yes -L 16881:127.0.0.1:8888 SSH主机别名`。服务器使用自定义端口时，将命令中的 8888 换成实际监听端口。在浏览器打开[服务器管理台](http://127.0.0.1:16881/)，该地址可以与本地开发版同时使用。
 2. 首次部署时，在服务器项目目录的交互式终端执行 `node scripts/setup_console_admin.mjs` 预置首位管理员，按[新密码规则](local-console.md#预置首位管理员)设置密码，随后使用邮箱和密码登录网页。服务器只需开放 SSH 入口。
 3. 若同一个 QQ 已在原单账号服务运行，先在原主机停用旧服务，保留原登录卷与消息库。若旧账号在另一套多账号后台运行，先暂停该账号回复，再切换登录。保留旧配置和卷。
 4. 在「机器人」选择实例，使用对应手机 QQ 扫码并确认。核对 QQ 号后点击「授权此账号回复」。进入「回复名单」，开启指定好友和群。第二个账号使用另一个实例。各账号共用「模型设置」中的固定回复或模型连接。
