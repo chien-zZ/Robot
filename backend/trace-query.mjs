@@ -1,14 +1,18 @@
-import { first, rows } from './storage-query.mjs';
-import { calculatorTools } from './calculator.mjs';
+import { first, rows, withTransaction } from './storage-query.mjs';
+import { assistantToolRegistry } from './assistant-tools.mjs';
 import { problem } from './http-errors.mjs';
-import { reminderTools } from './reminders.mjs';
-import { urlReaderTool } from './url-reader.mjs';
+import { externalNamePattern } from './mcp-catalog.mjs';
+import { createTraceExecution, executionEventStages, executionMetadata, executionStatus } from './trace-execution.mjs';
+import { isProgressKind } from './web-progress.mjs';
+import { tokenFields } from './model-execution.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const eventId = new RegExp(uuid.source.slice(0, -1) + '(?::[1-9][0-9]{0,14})?$', 'u');
 const identifier = /^[a-z0-9_.:-]{1,80}$/iu;
 const pageSize = 30;
-const tools = new Set(['get_current_time', ...[...calculatorTools, ...reminderTools, urlReaderTool].map(tool => tool.name)]);
+const eventLimit = 500;
+const eventColumns = 'id,at::float8,stage,status,tool,detail,body_status AS "bodyStatus",seq';
+const tools = new Set(assistantToolRegistry.names);
 const traceColumns = 't.id, t.started::float8 AS started, t.ended::float8 AS ended, t.platform, t.slot';
 const outcome = `coalesce((SELECT e.status FROM event e WHERE e.trace_id=t.id AND (
   (e.stage='delivery' AND e.status IN ('confirmed','rejected','unconfirmed','accepted','queued','submitting','http_response','authorization_changed'))
@@ -40,9 +44,9 @@ async function withReader(read) {
   }
 }
 
-export async function traceList(pool, query) {
-  const clauses = [];
-  const params = [];
+export async function traceList(pool, query, owner = null) {
+  const clauses = owner ? ['t.web_account_id=$1'] : [];
+  const params = owner ? [owner] : [];
   for (const [name, format] of [['platform', identifier], ['slot', identifier], ['id', uuid]]) {
     const value = filter(query, name, format);
     if (value) { clauses.push(`t.${name}=$${params.push(value)}`); }
@@ -52,7 +56,7 @@ export async function traceList(pool, query) {
   for (const name of ['stage', 'status', 'tool']) {
     const value = filter(query, name, identifier);
     if (value) {
-      if (name === 'tool' && !tools.has(value)) return { rows: [], next: null };
+      if (name === 'tool' && !tools.has(value) && !externalNamePattern.test(value)) return { rows: [], next: null };
       clauses.push(`EXISTS (SELECT 1 FROM event e WHERE e.trace_id=t.id AND e.${name}=$${params.push(value)})`);
     }
   }
@@ -74,29 +78,63 @@ export async function traceList(pool, query) {
 function eventMetadata(row) {
   let source;
   try { source = JSON.parse(row.detail) ?? {}; } catch { source = {}; }
-  const detail = {};
-  for (const name of ['ms', 'http', 'attempt', 'attempts', 'nextAttempt']) {
+  const detail = executionMetadata(source, row.stage);
+  const numericFields = row.stage === 'mcp.attempt' ? ['ms', 'attempt'] : ['ms', 'http', 'attempt', 'attempts', 'nextAttempt'];
+  for (const name of numericFields) {
     if (Number.isSafeInteger(source[name]) && source[name] >= 0) detail[name] = source[name];
   }
-  for (const name of ['candidateId', 'fromCandidateId', 'protocol', 'reason']) {
-    if (typeof source[name] === 'string' && identifier.test(source[name])) detail[name] = source[name];
+  if (row.stage.startsWith('model.')) {
+    for (const name of ['candidateId', 'fromCandidateId']) {
+      if (typeof source[name] === 'string' && identifier.test(source[name])) detail[name] = source[name];
+    }
+    if (['chat', 'responses'].includes(source.protocol)) detail.protocol = source.protocol;
   }
-  for (const name of ['input_tokens', 'output_tokens', 'total_tokens', 'prompt_tokens', 'completion_tokens']) {
-    if (Number.isSafeInteger(source.tokens?.[name]) && source.tokens[name] >= 0) detail[name] = source.tokens[name];
+  if (['model.failover', 'reply', 'tool.guard', 'plan.proposal'].includes(row.stage) &&
+      typeof source.reason === 'string' && identifier.test(source.reason)) detail.reason = source.reason;
+  if (row.stage === 'web.progress' && /^(?:[1-9]\d*)\.[1-9]\d*$/u.test(source.stepId ?? '')) {
+    detail.stepId = source.stepId;
+    if (isProgressKind(source.kind)) detail.kind = source.kind;
   }
+  if (/^s[1-9]\d?$/u.test(source.taskStep ?? '') && Number.isSafeInteger(source.proposalAttempt) && source.proposalAttempt > 0) {
+    detail.taskStep = source.taskStep;
+    detail.proposalAttempt = source.proposalAttempt;
+  }
+  if (row.stage === 'chat.job' && typeof source.requestId === 'string' && uuid.test(source.requestId)) detail.requestId = source.requestId;
   const { id, at, stage, status, tool, bodyStatus } = row;
-  return { id, at, stage, status, tool: tools.has(tool) ? tool : null, bodyStatus, detail };
+  if (stage === 'tool.result' && (source.externalTool === true || externalNamePattern.test(tool ?? ''))) detail.externalTool = true;
+  return { id, at, stage, status: executionStatus(stage, status), tool: tools.has(tool) ? tool : null, bodyStatus, detail };
 }
 
-export function traceDetail(pool, id) {
+export function traceDetail(pool, id, owner = null) {
   if (!uuid.test(id)) throw problem(400, '请求追踪编号无效');
-  return withReader(async () => {
-    const trace = await first(pool, `SELECT ${traceColumns}, ${outcome} AS outcome FROM trace t WHERE t.id=$1`, [id]);
+  return withReader(() => withTransaction(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const trace = await first(db, `SELECT ${traceColumns}, ${outcome} AS outcome FROM trace t
+      WHERE t.id=$1 AND ($2::uuid IS NULL OR t.web_account_id=$2)`, [id, owner]);
     if (!trace) throw problem(404, '该请求不存在或已超过留存期限');
-    const events = await rows(pool, `SELECT id,at::float8,stage,status,tool,detail,body_status AS "bodyStatus" FROM event
-      WHERE trace_id=$1 ORDER BY seq LIMIT 501`, [id]);
-    return { ...trace, events: events.slice(0, 500).map(eventMetadata), truncated: events.length > 500 };
-  });
+    const events = await rows(db, `SELECT ${eventColumns} FROM event WHERE trace_id=$1 ORDER BY seq LIMIT $2`, [id, eventLimit + 1]);
+    const visible = events.slice(0, eventLimit).map(eventMetadata);
+    const execution = createTraceExecution(trace.ended);
+    for (const event of visible) execution.add(event);
+    const truncated = events.length > eventLimit;
+    if (truncated) await collectRemainingEvents(db, id, events[eventLimit - 1].seq, execution);
+    const summary = execution.finish();
+    if (owner) {
+      for (const { detail } of visible) { delete detail.candidateId; delete detail.fromCandidateId; }
+      for (const attempt of summary.attempts) attempt.candidateId = null;
+    }
+    return { ...trace, events: visible, execution: summary, truncated };
+  }));
+}
+
+async function collectRemainingEvents(db, id, after, execution) {
+  let batch;
+  do {
+    batch = await rows(db, `SELECT ${eventColumns} FROM event
+      WHERE trace_id=$1 AND seq>$2 AND stage=ANY($3::text[]) ORDER BY seq LIMIT $4`, [id, after, executionEventStages, eventLimit]);
+    for (const row of batch) execution.add(eventMetadata(row));
+    after = batch.at(-1)?.seq;
+  } while (batch.length === eventLimit);
 }
 
 export function traceEventBody(pool, traceId, id) {
@@ -111,4 +149,58 @@ export function traceEventBody(pool, traceId, id) {
     try { return { bodyStatus: 'stored', body: JSON.parse(row.content) }; }
     catch { return { bodyStatus: 'unreadable' }; }
   });
+}
+
+function addMetrics(target, summary) {
+  for (const stage of Object.values(summary.stages)) {
+    target.modelAttempts += stage.attempts;
+    for (const key of tokenFields) {
+      const value = stage[key];
+      if (!value.measured) continue;
+      target.tokens[key].total = (target.tokens[key].total ?? 0) + value.total;
+      target.tokens[key].measured += value.measured;
+    }
+    if (stage.estimatedCostCny) {
+      const cost = target.estimatedCostCny ??= { min: 0, max: 0, measured: 0 };
+      for (const key of Object.keys(cost)) cost[key] += stage.estimatedCostCny[key];
+    }
+  }
+  target.localToolDispatches += summary.local.admissions.dispatched ?? 0;
+  target.externalToolAttempts += summary.mcp?.count ?? 0;
+  for (const [key, byRoute] of Object.entries(summary.knowledge)) {
+    for (const bySource of Object.values(byRoute)) {
+      for (const statuses of Object.values(bySource)) {
+        for (const count of Object.values(statuses)) target.knowledge[key] += count;
+      }
+    }
+  }
+}
+
+export async function temporaryUsage(db, account) {
+  const chat = await first(db, `SELECT (SELECT count(*)::int FROM web_threads WHERE account_id=$1) AS threads,
+    count(*)::int AS requests, count(*) FILTER (WHERE status='completed')::int AS completed
+    FROM web_requests WHERE account_id=$1`, [account]);
+  const usage = { chat: { ...chat, tracedAttempts: 0 }, modelAttempts: 0, localToolDispatches: 0, externalToolAttempts: 0,
+    tokens: Object.fromEntries(tokenFields.map(key => [key, { total: null, measured: 0 }])),
+    estimatedCostCny: null, knowledge: { retrieval: 0, validation: 0 } };
+  let after = '';
+  for (;;) {
+    const traces = await rows(db, `SELECT t.id,t.ended,EXISTS (
+      SELECT 1 FROM event e WHERE e.trace_id=t.id AND e.stage='delivery' AND e.status='http_response'
+    ) AS "legacyCompleted"
+      FROM trace t WHERE t.web_account_id=$1 AND t.id>$2 ORDER BY t.id LIMIT $3`, [account, after, pageSize]);
+    usage.chat.tracedAttempts += traces.length;
+    for (const { id, ended, legacyCompleted } of traces) {
+      // Only legacy replies emit this delivery event. Durable requests are already counted by request ID.
+      if (legacyCompleted) {
+        usage.chat.requests++;
+        usage.chat.completed++;
+      }
+      const execution = createTraceExecution(ended);
+      await collectRemainingEvents(db, id, 0, execution);
+      addMetrics(usage, execution.finish());
+      after = id;
+    }
+    if (traces.length < pageSize) return usage;
+  }
 }

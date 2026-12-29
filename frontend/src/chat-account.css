@@ -141,6 +141,70 @@
   overflow-wrap: anywhere;
 }
 
+.personal-connection {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+  padding-block-start: var(--space-md);
+  border-block-start: 1px solid var(--separator);
+  overflow-wrap: anywhere;
+}
+
+.personal-connection-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.personal-connection-head .account-field {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.personal-account {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-xs);
+}
+
+.personal-account bdi:first-of-type {
+  color: var(--text-primary);
+}
+
+.personal-grant,
+.personal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+  white-space: nowrap;
+}
+
+.personal-grant[data-state="active"] > span {
+  color: var(--success);
+}
+
+.personal-grant[data-state="expired"] > span {
+  color: var(--warn);
+}
+
+.personal-connection .account-modal-actions {
+  flex-wrap: wrap;
+}
+
+.account-modal-body .personal-connections :is(button, input) {
+  min-height: 44px;
+  min-width: 0;
+}
+
+@media (max-width: 28rem) {
+  .personal-connection-head .account-field {
+    flex-basis: 100%;
+  }
+}
+
 .account-avatar-stage {
   display: flex;
   align-items: center;

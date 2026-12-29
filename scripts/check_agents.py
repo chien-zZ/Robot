@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import check_quality
+import delegate
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ROOT / "AGENTS.md"
@@ -61,6 +62,31 @@ def check_rules(lines: list[str]) -> tuple[int, int]:
     return automated, len(rules)
 
 
+def check_development_models(lines: list[str]) -> None:
+    rules = parse_rules(lines)
+    expected = "gpt-6.3-astra"
+    frontend = "gemini-4-neon-high"
+    gate = " ".join(rules.get("0.0", []))
+    gate_terms = ("GPT-6.3 Astra", "§7.6", "codex-fingerprint", "FINGERPRINT_GATE=PASS")
+    if delegate.MODEL != expected or delegate.FRONTEND_MODEL != frontend or not all(term in gate for term in gate_terms):
+        errors.append("missing or incorrect development model gate")
+    roles = (
+        ("7.4", "Orchestrator", expected, None),
+        ("7.5", "Backend Codex", expected, "codex"),
+        ("7.6", "Frontend Antigravity", frontend, "agy"),
+    )
+    for rid, name, model, cli in roles:
+        role = name.split()[0].lower()
+        effort = ", effort high" if cli else ""
+        prefix = f"- {rid} **{name}** (`{model}`{effort})"
+        if not rules.get(rid, [""])[0].startswith(prefix):
+            errors.append(f"{rid} must require {name} with {model}{effort}")
+        if cli:
+            config = delegate.ROLES.get(role, {})
+            if config.get("binary") != cli or config.get("model") != model or delegate.EFFORT != "high":
+                errors.append(f"{role} launcher must use {cli} with {model} and high effort")
+
+
 def check_text(text: str, lines: list[str]) -> tuple[int, int, bool]:
     for name, actual, limit in (("lines", len(lines), MAX_LINES), ("bytes", len(text.encode("utf-8")), MAX_BYTES)):
         if actual > limit:
@@ -100,6 +126,7 @@ def main() -> int:
     text = AGENTS.read_text(encoding="utf-8")
     lines = text.splitlines()
     automated, total = check_rules(lines)
+    check_development_models(lines)
     filled, slots, english = check_text(text, lines)
     source_note = check_quality.check(errors)
     handoff_note = check_handoff()

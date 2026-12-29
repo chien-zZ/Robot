@@ -1,4 +1,4 @@
-import { api, button, element as el, status } from './ui.js';
+import { api, button, element as el, scrollRegion, status } from './ui.js';
 import { removeControl } from './remove.js';
 
 function buildPlatformChoices(hasWechat) {
@@ -116,9 +116,7 @@ function accountList(ui) {
     list.append(el('p', '当前尚无受管实例，请点击右上方“添加”创建。', 'robot-empty-hint'));
     return list;
   }
-  const rows = el('div', null, 'account-rows');
-  rows.setAttribute('role', 'region');
-  rows.setAttribute('aria-label', '机器人账号列表');
+  const rows = scrollRegion('机器人账号列表', 'account-rows');
   const table = el('table', null, 'account-table');
   table.setAttribute('aria-labelledby', title.id);
   const header = table.createTHead().insertRow();

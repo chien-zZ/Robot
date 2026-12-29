@@ -23,13 +23,14 @@ export function mountAdminChrome({
   return {
     render(state) {
       const closeLabel = state.showNavToggle ? '返回管理台' : '返回登录';
+      const brandTag = state.brandTag ?? (state.showNavToggle ? '管理台' : '');
       flushSync(() => root.render(
         <EchoThemeProvider>
           <SiteChrome
             headerEl={headerEl}
             overlayEl={overlayEl}
             modalEl={modalEl}
-            brandTag={state.showNavToggle ? '管理台' : ''}
+            brandTag={brandTag}
             closeLabel={closeLabel}
             showNavToggle={state.showNavToggle}
             navToggleId="nav-toggle"
@@ -46,6 +47,8 @@ export function mountAdminChrome({
             profileError={state.profileError}
             activeModal={state.activeModal}
             loggingOut={state.loggingOut}
+            tempNowMs={state.tempNowMs}
+            crossEntry={state.crossEntry}
             onAccountAction={onAccountAction}
             onRetryProfile={onRetryProfile}
             onSaveProfile={onSaveProfile}

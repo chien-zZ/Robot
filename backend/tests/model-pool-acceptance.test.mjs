@@ -1,5 +1,7 @@
 import { applicationPool } from './application-postgres.mjs';
-import { accountFixture, loginCookie } from './account-fixtures.mjs';
+import { legacyAccountAuth, accountFixture, loginCookie } from './account-fixtures.mjs';
+import { modelConnections } from './model-connection-fixture.mjs';
+import { verdictText } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -70,7 +72,7 @@ async function upstream(t, id, protocol, serve) {
       res.destroy();
     }
   }));
-  t.after(() => assert.deepEqual(faults, []));
+  t.after(() => { t.after(() => assert.deepEqual(faults, [])); });
   return { requests, candidate: {
     id, label: id, base: `${origin}/v1`, model: `model-${id}`, protocol, webSearch: false,
     apiKey: fakeKeys[id === 'primary' ? 0 : 1], enabled: true,
@@ -92,18 +94,19 @@ async function assertSwitch(db, reason, protocol, purposes) {
   const { rows: stored } = await db.query('SELECT content FROM body');
   const bodies = stored.map(row => row.content).join('\n');
   const switches = events.filter(event => event.stage === 'model.failover' && event.status === 'switched');
-  assert.equal(switches.length, 1);
+  assert.equal(switches.length, 2);
   const { fromCandidateId, candidateId, reason: recordedReason, protocol: recordedProtocol } = switches[0].detail;
   assert.deepEqual([fromCandidateId, candidateId, recordedReason, recordedProtocol], ['primary', 'backup', reason, protocol]);
   assert.equal(requests[0].candidateId, 'primary');
   assert.equal(requests[0].purpose, purposes[0]);
-  assert.deepEqual(requests.slice(1).map(item => [item.candidateId, item.protocol, item.purpose]),
+  assert.deepEqual(requests.filter(row => row.candidateId === 'primary').map(row => row.role), ['generation', 'review']);
+  assert.deepEqual(requests.filter(row => row.candidateId === 'backup').map(item => [item.candidateId, item.protocol, item.purpose]),
     purposes.map(purpose => ['backup', protocol, purpose]));
   for (const key of fakeKeys) {
     assert.equal(JSON.stringify([events, requests]).includes(key), false);
     assert.equal(bodies.includes(key), false);
   }
-  assert.match(bodies, /\[redacted\]/u);
+  if (bodies) assert.match(bodies, /\[redacted\]/u);
 }
 
 async function botTurn(t, pool, platform, text, settings = reply, knowledge) {
@@ -128,16 +131,17 @@ function post(origin, path, body, headers = {}) {
   });
 }
 
-async function webTurn(t, pool, question, onFrame = () => {}) {
+async function webTurn(t, pool, question, connections = modelConnections()) {
   const answer = responder({ reply }, { pool });
-  const store = { pool: await applicationPool(t), model: () => reply, answer: (_settings, ...args) => answer(...args) };
+  const store = { pool: await applicationPool(t), model: () => reply,
+    answer: connections.observe((_settings, ...args) => answer(...args)) };
   const dir = mkdtempSync(join(tmpdir(), 'robot-pool-web-'));
   const fleet = makeFleet([], dir, store);
   t.after(async () => {
     await fleet.close();
     rmdirSync(dir);
   });
-  const origin = await listen(t, chatServer({ store, channel: fleet.web, auth: accountFixture().auth }));
+  const origin = await listen(t, chatServer({ store, channel: fleet.web, auth: await legacyAccountAuth(store.pool) }));
   const response = await post(origin, '/api/chat', { question }, { Accept: 'application/x-ndjson', Cookie: await loginCookie(origin) });
   assert.equal(response.status, 200);
   const frames = [];
@@ -146,11 +150,7 @@ async function webTurn(t, pool, question, onFrame = () => {}) {
     pending += part;
     const lines = pending.split('\n');
     pending = lines.pop();
-    for (const line of lines) {
-      const frame = JSON.parse(line);
-      frames.push(frame);
-      onFrame(frame);
-    }
+    for (const line of lines) frames.push(JSON.parse(line));
   }
   assert.equal(pending, '');
   return frames;
@@ -170,12 +170,16 @@ for (const [status, headers, reason, cooldownMs, platform] of [
     const b = await upstream(t, 'backup', 'chat', (body, res) => {
       const system = body.messages[0].content;
       if (system.startsWith('判断当前发言人')) return chat(res, '<think>内部</think>\n```json\n{"op":"none"}\n```');
+      if (system.startsWith('独立审核')) return chat(res, verdictText());
       if (system.startsWith('你负责发送前审核')) return chat(res, '<think>内部</think>ALLOW。');
       chat(res, [{ type: 'thinking', text: '隐藏' }, { type: 'text', text: answerText }]);
     });
     const started = Date.now();
-    assert.deepEqual(await botTurn(t, [a.candidate, b.candidate], platform, '以后帮我推荐一下午饭？'), [answerText]);
-    assert.deepEqual([a.requests.length, b.requests.length], [1, 3]);
+    assert.deepEqual(await botTurn(t, [{ ...a.candidate, reasoningEffort: 'low' }, { ...b.candidate, reasoningEffort: 'high' }],
+      platform, '以后帮我推荐一下午饭？'), [answerText]);
+    assert.deepEqual([a.requests.length, b.requests.length], [2, 3]);
+    assert.equal(a.requests[0].reasoning.effort, 'low');
+    assert.ok(b.requests.every(body => body.reasoning_effort === 'high'));
     const expiry = poolCooldown.until(a.candidate);
     assert.ok(expiry >= started + cooldownMs && expiry <= Date.now() + cooldownMs);
     await assertSwitch(path, reason, 'chat', ['preference', 'answer', 'audit']);
@@ -193,7 +197,7 @@ test('网页注释帧不满足 TTFT，Responses 备选输出并完成审核', op
   a.candidate.ttftTimeoutMs = 600;
   const text = `网页备选正文 ${fakeKeys.join(' ')}`;
   const b = await upstream(t, 'backup', 'responses', (body, res) => {
-    if (!body.stream) return json(res, completed('ALLOW'));
+    if (!body.stream) return json(res, completed(verdictText()));
     const send = openSse(res);
     send({ type: 'response.output_item.added', output_index: 0, item: { type: 'message' } });
     send({ type: 'response.output_text.delta', output_index: 0, delta: text });
@@ -202,47 +206,78 @@ test('网页注释帧不满足 TTFT，Responses 备选输出并完成审核', op
   });
   const frames = await webTurn(t, [a.candidate, b.candidate], '你好');
   assert.ok(sentComments > 1);
-  assert.deepEqual([a.requests.length, b.requests.length], [1, 2]);
-  assert.equal(frames.filter(frame => frame.type === 'delta').map(frame => frame.text).join(''), text);
+  assert.deepEqual([a.requests.length, b.requests.length], [2, 2]);
+  assert.deepEqual(frames.map(frame => frame.type), ['start', 'done']);
   assert.equal(frames.at(-1).answer, text);
   await assertSwitch(path, 'timeout', 'responses', ['answer', 'audit']);
 });
 
 test('知识库起手切换后在备选完成带引用回答与审核', options, async t => {
+  const question = '审批期限';
+  const excerpt = '审批期限为三天';
+  const documentId = 'a'.repeat(32);
+  const reference = { document_id: documentId, ordinal: 1, fingerprint: 'b'.repeat(64) };
   const a = await upstream(t, 'primary', 'responses', (_, res) => json(res, modelError, 503));
   const b = await upstream(t, 'backup', 'chat', (body, res) => {
     const system = body.messages[0].content;
-    chat(res, system.startsWith('你负责发送前审核') ? 'ALLOW' : `审批期限为三天 [1]。 ${fakeKeys[1]}`);
+    const material = JSON.parse(body.messages.at(-1).content);
+    assert.equal(material.question, question);
+    assert.deepEqual(material.evidence.map(({ id, excerpt }) => [id, excerpt]), [['S1', excerpt]]);
+    if (system.startsWith('审核草稿')) {
+      assert.equal(material.draft, `${excerpt} [S1]。 ${fakeKeys[1]}`);
+      return chat(res, JSON.stringify({
+        policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '',
+        requirements: [{ fact: '审批期限', status: 'SUPPORTED', answer: `${excerpt} [S1]`, proof: [{ id: 'S1', quote: excerpt }] }],
+      }));
+    }
+    chat(res, `${excerpt} [S1]。 ${fakeKeys[1]}`);
   });
   const path = await traces(t);
-  const knowledge = { evidence: async () => ({ status: 200, citations: [{ text: '审批期限为三天', filename: '规则.txt', ordinal: 1 }] }) };
-  const [text] = await botTurn(t, [a.candidate, b.candidate], 'qq', '审批期限', { ...reply, mode: 'knowledge' }, knowledge);
+  let validated = 0;
+  const knowledge = {
+    async evidence(query, scope) {
+      assert.deepEqual([query, scope], [question, question]);
+      return {
+        citations: [{ text: excerpt, filename: '规则.txt', ordinal: 1, url: `/v1/documents/${documentId}/chunks/1` }],
+        references: [reference],
+      };
+    },
+    async validateEvidence(references, scope) {
+      assert.deepEqual(references, [reference]);
+      assert.equal(scope, question);
+      validated++;
+      return true;
+    },
+  };
+  const [text] = await botTurn(t, [a.candidate, b.candidate], 'qq', question, { ...reply, mode: 'knowledge' }, knowledge);
   assert.match(text, /审批期限为三天.*\[1\][\s\S]+规则\.txt/u);
-  assert.deepEqual([a.requests.length, b.requests.length], [1, 2]);
+  assert.deepEqual([a.requests.length, b.requests.length], [2, 2]);
+  assert.equal(validated, a.requests.length + b.requests.length + 1);
   await assertSwitch(path, 'http_503', 'chat', ['knowledge_answer', 'audit']);
 });
 
 for (const outcome of ['drop', 'bad audit', 'audit refusal', 'content_filter']) {
   test(`网页接通后 ${outcome} 使用原有失败处理`, options, async t => {
-    let stream;
-    const a = await upstream(t, 'primary', 'chat', (body, res) => {
-      if (!body.stream) return chat(res, outcome === 'bad audit' ? '{"verdict":' : 'POLICY_VIOLATION');
-      stream = res;
+    const connections = modelConnections();
+    const a = await upstream(t, 'primary', 'chat', async (body, res) => {
+      if (!body.stream) return chat(res, outcome === 'bad audit' ? '{"verdict":' : verdictText('POLICY_VIOLATION'));
       const send = openSse(res);
       if (outcome === 'content_filter') send(chunk({}, 'content_filter'));
-      else send(chunk({ content: '可见草稿' }));
-      if (outcome === 'drop') return;
+      else send(chunk({ content: '待审核草稿' }));
+      if (outcome === 'drop') {
+        await connections.next();
+        return res.destroy();
+      }
       send(chunk({}, 'stop'));
       send('[DONE]');
       res.end();
     });
     const b = await upstream(t, 'backup', 'responses', (_, res) => json(res, completed('意外切换')));
-    const frames = await webTurn(t, [a.candidate, b.candidate], '你好', frame => {
-      if (outcome === 'drop' && frame.type === 'delta') stream.destroy();
-    });
+    const frames = await webTurn(t, [a.candidate, b.candidate], '你好', connections);
     assert.deepEqual([a.requests.length, b.requests.length], [outcome.includes('audit') ? 2 : 1, 0]);
     assert.equal(frames.at(-1).type, 'error');
-    if (outcome !== 'content_filter') assert.ok(frames.some(frame => frame.type === 'delta' && frame.text === '可见草稿'));
+    assert.doesNotMatch(JSON.stringify(frames), /待审核草稿/u);
+    assert.ok(frames.every(frame => !['delta', 'correction', 'done'].includes(frame.type)));
     if (outcome === 'content_filter' || outcome === 'audit refusal') {
       assert.equal(frames.find(frame => frame.type === 'replace')?.text, safetyNotice);
       assert.equal(frames.at(-1).message, safetyNotice);
@@ -256,7 +291,7 @@ test('Responses 503 切换至 Chat 流式取时，审核通过且隐藏思考', 
   const a = await upstream(t, 'primary', 'responses', (_, res) => json(res, modelError, 503));
   let time;
   const b = await upstream(t, 'backup', 'chat', (body, res) => {
-    if (!body.stream) return chat(res, 'ALLOW');
+    if (!body.stream) return chat(res, verdictText('ALLOW', ['R1']));
     const send = openSse(res);
     const tool = body.messages.find(message => message.role === 'tool');
     if (tool) {
@@ -278,8 +313,8 @@ test('Responses 503 切换至 Chat 流式取时，审核通过且隐藏思考', 
     res.end();
   });
   const frames = await webTurn(t, [a.candidate, b.candidate], '现在几点？');
-  assert.deepEqual([a.requests.length, b.requests.length], [1, 3]);
-  assert.equal(frames.filter(frame => frame.type === 'delta').map(frame => frame.text).join(''), `现在是 ${time}`);
+  assert.deepEqual([a.requests.length, b.requests.length], [2, 3]);
+  assert.deepEqual(frames.map(frame => frame.type), ['start', 'step', 'done']);
   assert.equal(frames.at(-1).answer, `现在是 ${time}`);
   assert.doesNotMatch(JSON.stringify(frames), /<\/?think>|隐藏/u);
 });
@@ -323,6 +358,8 @@ const candidateValidation = [
   [{ label: 1 }, 'label', '候选模型名称需要填写文本'],
   [{ label: '字'.repeat(61) }, 'label', '候选模型备注最多 60 字'],
   [{ protocol: 'unknown' }, 'protocol', '协议仅支持 chat 或 responses'],
+  [{ reasoningEffort: 'unknown' }, 'reasoningEffort', '请选择有效的推理强度'],
+  [{ reasoningEffort: null }, 'reasoningEffort', '请选择有效的推理强度'],
   [{ ttftTimeoutMs: true }, 'ttftTimeoutMs', '首字超时需为 3000–120000 毫秒的整数'],
   [{ ttftTimeoutMs: 2999 }, 'ttftTimeoutMs', '首字超时需为 3000–120000 毫秒的整数'],
   [{ apiKey: { value: fakeKeys[1] } }, 'apiKey', 'API Key 需要填写文本'],
@@ -398,14 +435,16 @@ test('管理 API 离线添加候选并重排，改址和测试失败不写库，
   assert.equal((await save(0, [a.candidate])).status, 200);
   const initial = await store.model();
   poolCooldown.markFailure(a.candidate, { status: 401, reason: 'http_401' });
-  const primary = { ...a.candidate, apiKey: '' };
-  const saved = await save(1, [b.candidate, primary]);
+  const primary = { ...a.candidate, apiKey: '', reasoningEffort: 'provider_default' };
+  const backup = { ...b.candidate, reasoningEffort: 'low' };
+  const saved = await save(1, [backup, primary]);
   assert.equal(saved.status, 200);
   assert.deepEqual([a.requests.length, b.requests.length], [0, 0]);
   assert.equal(poolCooldown.until(a.candidate), 0);
   const stored = await store.model();
   assert.equal(stored.revision, 2);
   assert.deepEqual(stored.pool.map(item => item.id), ['backup', 'primary']);
+  assert.deepEqual(stored.pool.map(item => item.reasoningEffort), ['low', 'provider_default']);
   const ciphertexts = stored.pool.map(item => item.secret);
   assert.ok(ciphertexts.every(value => value && fakeKeys.every(key => !value.includes(key))));
   assert.equal(ciphertexts[1], initial.pool[0].secret);
@@ -424,9 +463,13 @@ test('管理 API 离线添加候选并重排，改址和测试失败不写库，
   }, hidden);
   assert.deepEqual(await store.model(), stored);
   assert.deepEqual([a.requests.length, b.requests.length], [1, 0]);
-  const healthy = await request('/api/model/test', { revision: 2, candidate: { ...b.candidate, apiKey: '' } });
+  const healthy = await request('/api/model/test', { revision: 2, candidate: { ...backup, apiKey: '' } });
   assert.equal(healthy.status, 200);
-  assert.equal((await healthy.json()).candidateId, 'backup');
+  const probe = await healthy.json();
+  assert.equal(probe.candidateId, 'backup');
+  assert.equal(probe.execution.reasoningStatus, 'unconfirmed');
+  assert.equal(b.requests[0].reasoning_effort, 'low');
+  assert.equal(Object.hasOwn(a.requests[0], 'reasoning'), false);
   assert.deepEqual([a.requests.length, b.requests.length], [1, 1]);
   assert.deepEqual(await store.model(), stored);
   const get = await request('/api/model');

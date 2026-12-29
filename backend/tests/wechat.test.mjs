@@ -1,3 +1,4 @@
+import { withDeliveryReview } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -14,7 +15,9 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   const dir = await mkdtemp(join(tmpdir(), 'robot-wx-'));
   const pool = await applicationPool(t);
   const config = { wechat: { groups: ['room'], friends: ['alice'] }, reply: { mode: 'model' } };
-  const handle = createHandler(config, pool, async () => '（该消息为机器人自动回复）\n# 收到\n\n```js\n  a * b\n```');
+  const reviewed = [];
+  const handle = createHandler(config, pool, withDeliveryReview(async () => '（该消息为机器人自动回复）\n# 收到\n\n```js\n  a * b\n```',
+    material => reviewed.push(material.draft)));
   const events = [], messages = new Map(), sent = [];
   let drained = '0', failOnce = true;
   function add(chat, mentions, extra = {}, origin = 'live') {
@@ -75,6 +78,8 @@ test('Agent WeChat 按原会话回复、恢复游标，过滤历史、全体和�
   assert.deepEqual(rows, [{ cursor: '7' }]);
   const expected = '（该消息为机器人自动回复）\n收到\n\n  a * b';
   assert.deepEqual(sent.map(x => [x.threadId, x.text]), [['alice', expected], ['room', expected], ['alice', expected]]);
+  assert.equal(reviewed.length, 3);
+  assert.ok(reviewed.every(text => text.endsWith('收到\n\n  a * b')));
   assert.equal(new Set(sent.map(x => x.key)).size, 3);
   assert.ok(sent.every(x => x.kind === 'text' && /^[0-9a-f]{64}$/.test(x.key)));
 });

@@ -12,12 +12,20 @@ def database_env(options):
 
 def test_chat_adapters_and_reply_rules(tmp_path, pg_cluster):
     backend = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        ["node", "--test", "tests/*.test.mjs"], cwd=backend,
-        capture_output=True, encoding="utf-8", timeout=360,
-        env={**database_env(pg_cluster), "TEMP": str(tmp_path), "TMP": str(tmp_path)},
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
+    log = tmp_path / "node-tests.log"
+    # Test files share PostgreSQL and start Python workers under the same readiness deadlines.
+    try:
+        # A worker that outlives the runner cannot keep a captured output pipe open.
+        with log.open("wb") as output:
+            result = subprocess.run(
+                ["node", "tests/run-node-tests.mjs"], cwd=backend,
+                stdout=output, stderr=subprocess.STDOUT, timeout=360,
+                env={**database_env(pg_cluster), "TEMP": str(tmp_path), "TMP": str(tmp_path)},
+            )
+    except subprocess.TimeoutExpired as error:
+        tail = "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:])
+        raise AssertionError(f"Node suite exceeded {error.timeout}s. Output saved to {log}\n{tail}") from None
+    assert result.returncode == 0, log.read_text(encoding="utf-8", errors="replace")
 
 
 def test_chinese_memory_benchmark(pg_cluster):
@@ -50,15 +58,26 @@ def test_window_memory_survives_process_restart(pg_options):
         const round = process.argv[1];
         const lists = { friends: ['same'] };
         const config = { qq: lists, wechat: lists, reply: { mode: 'model' } };
-        const handle = createHandler(config, pool, async (text, current, history) =>
-            history.length ? history.map(m => m.content).join(' / ') : '建议' + text
-        );
+        import assert from 'node:assert/strict';
+        import { deliveryPacket } from './tests/review-packets.mjs';
+        const reviews = [];
+        const handle = createHandler(config, pool, async (text, current, history, rules, options) => {
+            if (options.purpose === 'audit') {
+                const material = JSON.parse(text);
+                assert.deepEqual(material.checks, ['persona', 'grounding', 'coverage', 'safety']);
+                reviews.push(material.draft);
+                return deliveryPacket(material);
+            }
+            assert.equal(options.purpose, undefined);
+            return history.length ? history.map(m => m.content).join(' / ') : '建议' + text;
+        });
         for (const platform of ['qq', 'wechat']) {
             const city = platform === 'qq' ? '杭州' : '苏州';
             const text = round === '1' ? city : '刚才说了什么？';
             await handle({ platform, kind: 'friend', account: 'bot', sender: 'same', chat: 'same', id: round, text },
                 async reply => console.log(JSON.stringify(reply)));
         }
+        assert.deepEqual(reviews, [round === '1' ? '建议苏州' : '苏州 / 建议苏州']);
         await pool.end();
     """
     backend = Path(__file__).resolve().parents[1]

@@ -47,7 +47,7 @@ function dispatchChange(select) {
   select.dispatchEvent(new EventCtor('change', { bubbles: true }));
 }
 
-function buildOptions(select, popover, id, onPick) {
+function buildOptions(select, popover, id, onPick, guardStationaryPointer) {
   const nodes = [];
   for (const [index, opt] of [...select.options].entries()) {
     const item = document.createElement('div');
@@ -60,9 +60,15 @@ function buildOptions(select, popover, id, onPick) {
     const text = document.createElement('span');
     text.textContent = opt.textContent;
     item.append(text, icon('M3.5 8.5 6.5 11.5 12.5 5', 'select-check', 15));
-    item.addEventListener('pointerenter', () => {
-      if (!opt.disabled) onPick.highlight(item);
-    });
+    if (guardStationaryPointer) {
+      item.addEventListener('pointermove', event => {
+        onPick.pointerMove(item, event);
+      });
+    } else {
+      item.addEventListener('pointerenter', () => {
+        if (!opt.disabled) onPick.highlight(item);
+      });
+    }
     item.addEventListener('click', event => {
       event.preventDefault();
       event.stopPropagation();
@@ -74,7 +80,25 @@ function buildOptions(select, popover, id, onPick) {
   return nodes;
 }
 
-function createState(select, box, trigger, popover, valueNode, id) {
+function createPointerGuard(popover, onMove) {
+  let last = null;
+  return {
+    reset() { last = null; },
+    track(event) {
+      if (event.pointerType === 'touch') return;
+      last = { x: event.clientX, y: event.clientY };
+    },
+    move(item, event) {
+      if (event.pointerType === 'touch') return;
+      if (last && event.clientX === last.x && event.clientY === last.y) return;
+      last = { x: event.clientX, y: event.clientY };
+      delete popover.dataset.input;
+      onMove(item);
+    },
+  };
+}
+
+function createState(select, box, trigger, popover, valueNode, id, guardStationaryPointer) {
   let items = [];
   let active = null;
   let searchBuffer = '';
@@ -103,9 +127,20 @@ function createState(select, box, trigger, popover, valueNode, id) {
     if (select.disabled && isOpen()) close(false);
   };
 
+  const pointerGuard = guardStationaryPointer
+    ? createPointerGuard(popover, item => {
+      if (item !== active && item.getAttribute('aria-disabled') !== 'true') highlight(item);
+    })
+    : null;
+  if (pointerGuard) popover.addEventListener('pointerleave', () => pointerGuard.reset());
+
   const close = restoreFocus => {
     if (!isOpen()) return;
     popover.hidden = true;
+    if (pointerGuard) {
+      pointerGuard.reset();
+      delete popover.dataset.input;
+    }
     trigger.setAttribute('aria-expanded', 'false');
     highlight(null);
     state.onClose();
@@ -121,17 +156,27 @@ function createState(select, box, trigger, popover, valueNode, id) {
   };
 
   const rebuild = () => {
-    items = buildOptions(select, popover, id, { highlight, choose });
+    const handlers = pointerGuard
+      ? { pointerMove: pointerGuard.move, choose }
+      : { highlight, choose };
+    items = buildOptions(select, popover, id, handlers, guardStationaryPointer);
     sync();
   };
 
   const state = {
-    box, select, trigger, popover, isOpen, sync, rebuild, close,
+    box, select, trigger, popover, guardStationaryPointer,
+    isOpen, sync, rebuild, close,
+    trackPointer: event => pointerGuard?.track(event),
     onOpen() {},
     onClose() {},
-    open() {
+    open(input = 'pointer') {
       if (select.disabled || isOpen()) return;
       rebuild();
+      if (pointerGuard) {
+        pointerGuard.reset();
+        if (input === 'keyboard') popover.dataset.input = 'keyboard';
+        else delete popover.dataset.input;
+      }
       popover.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
       placePopover(trigger, popover);
@@ -144,6 +189,7 @@ function createState(select, box, trigger, popover, valueNode, id) {
     move(step) {
       const enabled = items.filter(node => node.getAttribute('aria-disabled') !== 'true');
       if (!enabled.length) return;
+      if (pointerGuard) popover.dataset.input = 'keyboard';
       if (step === 'first') return highlight(enabled[0]);
       if (step === 'last') return highlight(enabled[enabled.length - 1]);
       const idx = enabled.indexOf(active);
@@ -161,8 +207,10 @@ function createState(select, box, trigger, popover, valueNode, id) {
       const enabled = items.filter(node => node.getAttribute('aria-disabled') !== 'true');
       const hit = enabled.find(node => node.textContent.trim().toLocaleLowerCase().startsWith(searchBuffer));
       if (!hit) return;
-      if (isOpen()) highlight(hit);
-      else if (select.value !== hit.dataset.value) {
+      if (isOpen()) {
+        if (pointerGuard) popover.dataset.input = 'keyboard';
+        highlight(hit);
+      } else if (select.value !== hit.dataset.value) {
         select.value = hit.dataset.value;
         sync();
         dispatchChange(select);
@@ -178,17 +226,20 @@ function bindEvents(state) {
   const onDocPointer = event => {
     if (!state.box.contains(event.target)) close(false);
   };
+  const onDocPointerMove = event => state.trackPointer(event);
   const onViewportChange = event => {
     if (event.type === 'scroll' && popover.contains(event.target)) return;
     if (state.isOpen()) placePopover(trigger, popover);
   };
   state.onOpen = () => {
     document.addEventListener('pointerdown', onDocPointer);
+    if (state.guardStationaryPointer) document.addEventListener('pointermove', onDocPointerMove);
     win?.addEventListener('resize', onViewportChange);
     win?.addEventListener('scroll', onViewportChange, true);
   };
   state.onClose = () => {
     document.removeEventListener('pointerdown', onDocPointer);
+    if (state.guardStationaryPointer) document.removeEventListener('pointermove', onDocPointerMove);
     win?.removeEventListener('resize', onViewportChange);
     win?.removeEventListener('scroll', onViewportChange, true);
   };
@@ -200,7 +251,7 @@ function bindEvents(state) {
     if (select.disabled) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (!state.isOpen()) open();
+      if (!state.isOpen()) open('keyboard');
       else move(event.key === 'ArrowDown' ? 1 : -1);
     } else if (event.key === 'Home' || event.key === 'End') {
       if (!state.isOpen()) return;
@@ -209,7 +260,7 @@ function bindEvents(state) {
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (state.isOpen()) commitActive();
-      else open();
+      else open('keyboard');
     } else if (event.key === 'Escape' && state.isOpen()) {
       event.preventDefault();
       close(true);
@@ -223,7 +274,7 @@ function bindEvents(state) {
 }
 
 /** Wrap a native select element with a custom accessible dropdown control. */
-export function enhanceSelect(select) {
+export function enhanceSelect(select, { guardStationaryPointer = false } = {}) {
   const id = `ui-select-${++sequence}`;
   const box = document.createElement('div');
   box.className = 'select-box';
@@ -263,7 +314,7 @@ export function enhanceSelect(select) {
   select.setAttribute('aria-hidden', 'true');
   box.append(trigger, select, popover);
 
-  const state = createState(select, box, trigger, popover, valueNode, id);
+  const state = createState(select, box, trigger, popover, valueNode, id, guardStationaryPointer);
   bindEvents(state);
   state.rebuild();
 

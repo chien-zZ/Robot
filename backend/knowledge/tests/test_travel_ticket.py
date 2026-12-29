@@ -34,6 +34,7 @@ def auth(actor):
 
 @pytest.fixture
 def demo(database, monkeypatch):
+    monkeypatch.setenv("ROBOT_TRAVEL_DEMO", "1")
     for actor in IDENTITIES:
         name = actor.upper().replace("-", "_")
         monkeypatch.setenv(f"MYPROJECT_KB_TRAVEL_{name}_TOKEN", auth(actor)["Authorization"].removeprefix("Bearer "))

@@ -5,7 +5,7 @@ import { calculatorTools, runCalculation } from '../calculator.mjs';
 test('calculator accurately handles signed decimal arithmetic, precedence and percentages', () => {
   for (const [expression, result] of [
     ['128 * 37', 4736], ['（.1＋.2）× 100 − 4 ÷ 2', 28], ['-(20+5)% * 40', -10], ['100 / 5 / 2', 10],
-    ['0.3 / 0.1 - 3', 0], ['-1 / -5', 0.2], ['1/100000000000', 1e-11],
+    ['0.3 / 0.1 - 3', 0], ['-1 / -5', 0.2], ['1/100000000000', 1e-11], ['−（２３）％', -0.23],
     ['9007199254740993 + 2', '9007199254740995'], ['123456789.123456789', '123456789.123456789'],
   ]) assert.deepEqual(runCalculation('calculate', { expression }), {
     tool: 'calculate', ok: true, data: { expression, result, rounded: false }, error: null,
@@ -34,7 +34,7 @@ test('unrecognised expressions, malformed inputs and division by zero return err
   assert.deepEqual(runCalculation('calculate', { expression: '1 / 0' }), {
     tool: 'calculate', ok: false, data: null, error: { code: 'DIVISION_BY_ZERO', message: '除数不能为零。' },
   });
-  for (const expression of ['1 2', '', '()', '(1+2', '1;0', '1/1.2.3', '1e9', 'x'.repeat(257)]) {
+  for (const expression of ['1 2', '', '()', '(1+2', '1;0', '1/1.2.3', '1e9', '10²', '10₂', '⑩', 'x'.repeat(257)]) {
     assert.equal(runCalculation('calculate', { expression }).error.code, 'INVALID_EXPRESSION');
   }
   for (const args of [null, [], { expression: '1', extra: 1 }, { expression: '1', decimalPlaces: -1 }]) {

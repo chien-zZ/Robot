@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { conversationId } from './conversation.mjs';
 import { problem } from './http-errors.mjs';
-import { legacyTitle, webRequests } from './web-requests.mjs';
+import { messageTitle, webRequests } from './web-requests.mjs';
 import { first, rows } from './storage-query.mjs';
 
 export const webAccount = 'web-chat';
@@ -14,12 +14,12 @@ export function webConversation(accountId, id) {
   return event;
 }
 
-export function webThreads(pool, cleanup, claims) {
+export function webThreads(pool, cleanup, claims, travelDemo = false) {
   const windowFor = (account, id) => JSON.stringify(conversationId(webConversation(account, id)));
   const requests = webRequests(pool, windowFor, cleanup, claims && {
     reserve: (account, thread, id, db) => claims.reserve(webConversation(account, thread), id, db),
     release: (account, thread, id, db) => claims.release(webConversation(account, thread), id, db),
-  });
+  }, travelDemo);
   const firstTurn = (account, id) => first(pool, 'SELECT question FROM conversation_turns WHERE window_key=$1 ORDER BY turn LIMIT 1',
     [windowFor(account, id)]);
   async function describe(account, id, durable = true) {
@@ -27,7 +27,7 @@ export function webThreads(pool, cleanup, claims) {
     if (!metadata) return undefined;
     const turn = await firstTurn(account, id);
     const { updatedAt, pinned, status, requestId } = metadata;
-    const oldTitle = turn ? legacyTitle(turn.question) : null;
+    const oldTitle = turn ? messageTitle(turn.question) : null;
     const title = durable ? (metadata.title ?? oldTitle) : oldTitle;
     const base = { id, title, updatedAt };
     return durable ? { ...base, pinned, status, requestId } : base;

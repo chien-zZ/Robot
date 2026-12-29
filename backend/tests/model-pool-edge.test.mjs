@@ -138,7 +138,7 @@ test('F8/R44: 调用方取消不切模不污染冷却、已锁候选故障记冷
   assert.deepEqual(cooldown.snapshot(), {});
 
   // Pinned candidate hitting 503 mid-turn stays pinned (no switch) AND records cooldown for next turn
-  const pinnedSession = { candidate: pool[0], pinned: true };
+  const pinnedSession = { candidate: normalizePool({ pool })[0], pinned: true };
   t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: 'boom' } }, { status: 503 }));
   await assert.rejects(responder(config, { pool })('后续', [], undefined, { modelSession: pinnedSession, cooldown }));
   assert.ok(Object.keys(cooldown.snapshot()).length === 1);
@@ -160,15 +160,18 @@ test('F9/R40/R41/R46/R47: chat tools 降级、runPlainCompletion 404 降级、no
   assert.equal(chatBodies[1].tools, undefined);
   assert.equal(await responder(config, { pool: chatPool })('现在几点？', [], undefined, { webSearch: true, cooldown }), '本轮无法确认实时时间。');
 
-  // R41 + F9: runPlainCompletion /responses 404 falls back to /chat/completions with 1 budget call
+  // R41 + F9: runPlainCompletion charges both the rejected Responses POST and the Chat fallback.
   const respPool = [{ id: 'r1', label: 'R', base: 'https://r.test/v1', model: 'm1', protocol: 'responses', webSearch: true, enabled: true }];
   let budgetCount = 0;
-  t.mock.method(globalThis, 'fetch', async url => (url.endsWith('/responses') ? Response.json({}, { status: 404 }) : chatOk('降级成功')));
+  const post = t.mock.method(globalThis, 'fetch', async url => (
+    url.endsWith('/responses') ? Response.json({}, { status: 404 }) : chatOk('降级成功')
+  ));
   const fallbackReply = await responder(config, { pool: respPool })('你好', [], undefined, {
     purpose: 'answer', cooldown: createCooldownStore(), takeModelCall() { budgetCount++; },
   });
   assert.equal(fallbackReply, '降级成功');
-  assert.equal(budgetCount, 1);
+  assert.equal(budgetCount, post.mock.callCount());
+  assert.equal(budgetCount, 2);
 
   // R46: non_sse 200 in streaming mode and non-JSON HTML 200 in non-streaming mode both fail over
   const pair = [

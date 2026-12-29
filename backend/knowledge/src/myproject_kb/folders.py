@@ -82,13 +82,15 @@ def rename_folder(path: str, caller: Caller, folder_id: str, name: str) -> dict:
         return {"id": folder_id, "name": name, "parent_id": row["parent_id"]}
 
 
-def folder_subtree(db: Connection, workspace: str, folder_id: str) -> list[Row]:
-    """按深度从浅到深返回目标目录及其全部后代目录。"""
-    rows = db.execute(
+def folder_subtrees(db: Connection, workspace: str, roots: set[str]) -> list[Row]:
+    """Read disjoint folder trees in parent-first order."""
+    if not roots:
+        return []
+    return db.execute(
         """
         WITH RECURSIVE subtree(id, name, parent_id, depth) AS (
             SELECT id, name, parent_id, 0 FROM folders
-            WHERE workspace = %s AND id = %s
+            WHERE workspace = %s AND id = ANY(%s)
             UNION ALL
             SELECT f.id, f.name, f.parent_id, s.depth + 1
             FROM folders f JOIN subtree s ON f.parent_id = s.id
@@ -96,11 +98,20 @@ def folder_subtree(db: Connection, workspace: str, folder_id: str) -> list[Row]:
         )
         SELECT id, name, parent_id, depth FROM subtree ORDER BY depth ASC, name ASC, id ASC
         """,
-        (workspace, folder_id, workspace),
+        (workspace, list(roots), workspace),
     ).fetchall()
+
+
+def folder_subtree(db: Connection, workspace: str, folder_id: str) -> list[Row]:
+    rows = folder_subtrees(db, workspace, {folder_id})
     if not rows:
         raise HTTPException(404, "Folder not found")
     return rows
+
+
+def remove_folder_nodes(db: Connection, workspace: str, folder_ids: list[str]) -> None:
+    if folder_ids:
+        db.execute("DELETE FROM folders WHERE workspace = %s AND id = ANY(%s)", (workspace, folder_ids))
 
 
 def folder_delete_preview(path: str, caller: Caller, folder_id: str) -> dict:
@@ -163,6 +174,5 @@ def delete_folder_tree(path: str, caller: Caller, folder_id: str, remove_doc) ->
             raise HTTPException(403, "Folder contains documents owned by another user")
         for doc in docs:
             remove_doc(db, doc["id"])
-        for node in reversed(nodes):
-            db.execute("DELETE FROM folders WHERE id = %s AND workspace = %s", (node["id"], caller.workspace))
+        remove_folder_nodes(db, caller.workspace, folder_ids)
         return len(docs)

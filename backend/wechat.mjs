@@ -1,4 +1,5 @@
-import { record } from './agent-trace.mjs';
+import { record, traceId } from './agent-trace.mjs';
+import { localTerminalEnabled } from './console-listener.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { outgoingReply } from './reply.mjs';
@@ -52,7 +53,7 @@ async function sendWechatText(api, event, key, text) {
     throw Error('微信回复未获受理，请检查原会话');
   }
   record('delivery', receipt.state);
-  console.log('微信回复已提交：' + receipt.state);
+  if (!localTerminalEnabled || !traceId()) console.log('微信回复已提交：' + receipt.state);
 }
 
 async function dispatch(data, account, scope, api, handle) {

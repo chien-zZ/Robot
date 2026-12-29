@@ -14,10 +14,17 @@ export function httpErrorFromData(status, data, { acceptDetail = false } = {}) {
     : (acceptDetail && typeof data?.detail === 'string' && data.detail.trim() ? data.detail : '');
   const message = raw || defaultHttpMessage(status);
   const extras = { status };
+  if (typeof data?.code === 'string' && data.code.trim()) extras.code = data.code.trim();
   if (status === 422 && data && typeof data === 'object') {
     if (typeof data.field === 'string') extras.field = data.field;
     if (Number.isInteger(data.candidateIndex) && data.candidateIndex >= 0) extras.candidateIndex = data.candidateIndex;
     if (typeof data.candidateId === 'string') extras.candidateId = data.candidateId;
+  }
+  if (status === 502 && data && typeof data === 'object') {
+    if (data.execution && typeof data.execution === 'object') extras.execution = data.execution;
+    if (Array.isArray(data.warnings)) {
+      extras.warnings = data.warnings.filter(item => typeof item === 'string' && item.trim());
+    }
   }
   return Object.assign(Error(message), extras);
 }

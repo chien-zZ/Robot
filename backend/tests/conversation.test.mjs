@@ -1,3 +1,4 @@
+import { withDeliveryReview } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -16,10 +17,10 @@ for (const platform of ['qq', 'wechat']) {
     const handle = createHandler(async input => {
       if (input.text === '周五去杭州') await gate.promise;
       return config;
-    }, await applicationPool(t), async (text, current, history) => {
+    }, await applicationPool(t), withDeliveryReview(async (text, current, history) => {
       messages.push([text, history]);
       return text === '周五去杭州' ? '推荐西湖' : '收到';
-    });
+    }));
     const first = handle({ ...event, platform }, sent);
     const second = handle({ ...event, platform, id: '2', text: '你推荐哪里？' }, sent);
     await handle({ ...event, platform, chat: 'b', sender: 'b', text: '另一个好友' }, sent);
@@ -34,10 +35,10 @@ for (const platform of ['qq', 'wechat']) {
 
 test('同号跨平台、机器人、群和私聊隔离；同群成员可区分', async t => {
   const requests = [];
-  const handle = createHandler(config, await applicationPool(t), async (text, current, history) => {
+  const handle = createHandler(config, await applicationPool(t), withDeliveryReview(async (text, current, history) => {
     requests.push({ text, history });
     return '好';
-  });
+  }));
   const group = { ...event, kind: 'group', mentions: ['owner'] };
   for (const changes of [{}, { platform: 'wechat' }, { account: 'owner2' }, group, { ...group, chat: 'b' }]) {
     await handle({ ...event, ...changes }, sent);

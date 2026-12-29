@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { record } from './agent-trace.mjs';
+import { record, traceId } from './agent-trace.mjs';
+import { localTerminalEnabled } from './console-listener.mjs';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { outgoingReply } from './reply.mjs';
@@ -53,7 +54,7 @@ function attach(socket, handle) {
   async function send(event, text) {
     const group = event.kind === 'group';
     await sendText(request, group, event.chat, text);
-    console.log(group ? 'QQ 已确认群聊自动回复' : 'QQ 已确认好友私聊自动回复');
+    if (!localTerminalEnabled || !traceId()) console.log(group ? 'QQ 已确认群聊自动回复' : 'QQ 已确认好友私聊自动回复');
   }
   socket.on('message', async bytes => {
     try {

@@ -135,20 +135,26 @@
   }
 }
 
-.account-rows {
+.bounded-scroll.account-rows {
   min-width: 0;
-  overflow-x: auto;
+  border-radius: var(--radius-md);
+  scroll-padding-block-start: 2.5rem;
+  scrollbar-width: thin;
 }
 
 .account-table {
   width: 100%;
   table-layout: auto;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   text-align: start;
   overflow-wrap: anywhere;
 }
 
 .account-table th {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
   padding: .5rem .75rem;
   background: var(--bg-elevated);
   border-block-end: 1px solid var(--separator);
@@ -173,13 +179,15 @@
 .account-table tbody tr:last-child td { border-block-end: 0; }
 .account-table td:first-child { padding: .25rem 0; }
 
-.account-table tbody tr { transition: background-color 120ms ease; }
-.account-table tr:has(.robot-select:hover) { background: var(--hover-bg); }
-.account-table tr:has(.robot-select[aria-pressed=true]) { background: var(--selected-bg); }
+.account-table tbody td { transition: background-color 120ms ease; }
+.account-table tr:has(.robot-select:hover) td { background: var(--hover-bg); }
+.account-table tr:has(.robot-select[aria-pressed=true]) td { background: var(--selected-bg); }
+.account-table tr:has(.robot-select:hover) td:first-child,
 .account-table tr:has(.robot-select[aria-pressed=true]) td:first-child {
   border-start-start-radius: var(--radius-md);
   border-end-start-radius: var(--radius-md);
 }
+.account-table tr:has(.robot-select:hover) td:last-child,
 .account-table tr:has(.robot-select[aria-pressed=true]) td:last-child {
   border-start-end-radius: var(--radius-md);
   border-end-end-radius: var(--radius-md);
@@ -347,6 +355,15 @@
   color: var(--text-secondary);
 }
 
+.bounded-scroll.directory-items {
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-inline-end: var(--space-xs);
+  border-radius: var(--radius-md);
+  scrollbar-width: thin;
+}
+
 .contact {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -480,6 +497,7 @@
 
 @media (max-width: 68rem) {
   .robot-workspace { grid-template-columns: minmax(0, 1fr); }
+  .bounded-scroll.account-rows { max-block-size: calc(var(--data-scroll-limit) * 0.75); }
 }
 
 @media (max-width: 56rem) {

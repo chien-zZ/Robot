@@ -1,5 +1,7 @@
-import { record } from './agent-trace.mjs';
+import { record, registerTraceSecrets } from './agent-trace.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { ModelBudgetExceeded } from './model-budget.mjs';
+import { isNbilitySol, normalizeEffort } from './model-reasoning.mjs';
 
 export const DEFAULT_TTFT_TIMEOUT_MS = 15000;
 export const DEFAULT_NON_STREAM_TIMEOUT_MS = 45000;
@@ -7,6 +9,7 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 20000;
 export const DEFAULT_COOLDOWN_MS = 60000;
 export const AUTH_COOLDOWN_MS = 300000;
 export const MAX_FAILOVER_ATTEMPTS = 5;
+const NBILITY_SOL_STREAM_TTFT_MS = 60000;
 
 const networkErrorCodes = new Set([
   'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'EPIPE',
@@ -30,6 +33,7 @@ function normalizeCandidate(item, index) {
     apiKey: typeof item?.apiKey === 'string' ? item.apiKey : '',
     secret: typeof item?.secret === 'string' ? item.secret : '',
     protocol,
+    reasoningEffort: normalizeEffort(item?.reasoningEffort),
     webSearch: protocol === 'responses' && Boolean(item?.webSearch),
     enabled: item?.enabled !== false,
     ...(ttft ? { ttftTimeoutMs: ttft } : {}),
@@ -59,6 +63,7 @@ export function normalizePool(settings = {}) {
     apiKey: typeof settings?.LLM_API_KEY === 'string' ? settings.LLM_API_KEY : (settings?.apiKey ?? ''),
     secret: typeof settings?.secret === 'string' ? settings.secret : '',
     protocol,
+    reasoningEffort: normalizeEffort(settings?.reasoningEffort),
     webSearch,
     enabled: true,
   }];
@@ -134,7 +139,11 @@ export function createCooldownStore() {
 }
 
 export const poolCooldown = createCooldownStore();
-export function resetPoolCooldown() { poolCooldown.reset(); }
+export const reviewPoolCooldown = createCooldownStore();
+export function resetPoolCooldown() {
+  poolCooldown.reset();
+  reviewPoolCooldown.reset();
+}
 
 export function orderCandidates(candidates, cooldown = poolCooldown, now = Date.now()) {
   const enabled = candidates.filter(candidate => candidate.enabled !== false);
@@ -151,6 +160,84 @@ export function orderCandidates(candidates, cooldown = poolCooldown, now = Date.
 
 export function createModelSession() {
   return { candidate: null, pinned: false };
+}
+
+const generationPurposes = new Set([
+  'answer', 'knowledge_answer', 'tool_summary', 'preference', 'web_intent', 'travel_plan',
+  'completion_verify', 'search_supplement', 'rewrite', 'completion_repair',
+]);
+const reviewPurposes = new Set(['task_intent', 'completion_check', 'audit', 'reaudit']);
+
+export function modelRoleForPurpose(purpose, probeRole = 'generation') {
+  if (probeRole !== 'generation' && probeRole !== 'review') throw Error('未知的模型角色');
+  if (purpose === 'connection_test') return probeRole;
+  if (generationPurposes.has(purpose)) return 'generation';
+  if (reviewPurposes.has(purpose)) return 'review';
+  throw Error('未知的模型请求用途');
+}
+
+export function normalizeReviewPool(settings) {
+  if (settings.reviewPool == null) return null;
+  if (!Array.isArray(settings.reviewPool)) throw Error('审核候选列表无效');
+  return normalizePool({ pool: settings.reviewPool }).map(item => ({ ...item, webSearch: false }));
+}
+
+const reviewSession = Symbol('reviewSession');
+
+// Historical stage consumers group connection tests under probe, regardless of the candidate role.
+export function modelRole(purpose) {
+  return purpose === 'connection_test' ? 'probe' : modelRoleForPurpose(purpose);
+}
+
+function selection(role, pool, session, cooldown, secrets) {
+  return {
+    role, pool, session, cooldown, secrets,
+    acceptsCandidate(candidate) {
+      if (candidate.enabled === false) return false;
+      if (pool.includes(candidate)) return true;
+      // A previous responder invocation can have pinned an equivalent object.
+      return session.pinned && session.candidate === candidate && pool.some(item => isDeepStrictEqual(item, candidate));
+    },
+  };
+}
+
+// A turn can span several responder invocations. Only the history access check is shared.
+export function modelRoute({
+  purpose, probeRole, pool, reviewPool,
+  modelSession = createModelSession(), cooldown = poolCooldown, reviewCooldown = reviewPoolCooldown,
+}) {
+  const role = modelRoleForPurpose(purpose, probeRole);
+  const probe = purpose === 'connection_test';
+  const selected = role === 'generation' ? pool : reviewPool ?? (probe ? [] : pool);
+  if (!Array.isArray(selected)) throw Error('模型候选列表无效');
+  registerTraceSecrets([...(pool ?? []), ...(reviewPool ?? [])].map(item => item.apiKey));
+  const candidates = role === 'review' ? selected.map(item => ({ ...item, webSearch: false })) : selected;
+  if (probe) {
+    if (candidates.length !== 1) throw Error('连接测试需要单个候选模型');
+    return { role, pool: [{ ...candidates[0], enabled: true }], session: createModelSession(), cooldown: createCooldownStore() };
+  }
+  if (role === 'generation') return { role, pool, session: modelSession, cooldown };
+  const session = modelSession[reviewSession] ??= {
+    ...createModelSession(),
+    get assertHistory() { return modelSession.assertHistory; },
+  };
+  return { role, pool: candidates, session, cooldown: reviewCooldown };
+}
+
+export function createModelSelection(settings, { modelSession = createModelSession(), cooldown, reviewCooldown, probeRole } = {}) {
+  const pool = normalizePool(settings);
+  const reviewPool = normalizeReviewPool(settings);
+  const secrets = [...new Set([...pool, ...(reviewPool ?? [])].map(candidate => candidate.apiKey).filter(Boolean))];
+  const routes = new Map();
+  return purpose => {
+    const role = modelRoleForPurpose(purpose, probeRole);
+    const probe = purpose === 'connection_test';
+    if (!probe && routes.has(role)) return routes.get(role);
+    const route = modelRoute({ purpose, probeRole, pool, reviewPool, modelSession, cooldown, reviewCooldown });
+    const selected = selection(role, route.pool, route.session, route.cooldown, secrets);
+    if (!probe) routes.set(role, selected);
+    return selected;
+  };
 }
 
 export function classifyFailoverError(error, parentSignal) {
@@ -182,11 +269,13 @@ export function classifyFailoverError(error, parentSignal) {
   return { eligible: false, reason: 'non_failover' };
 }
 
-async function runAttempt(candidate, { parentSignal, stream, pinned, pin, runCandidate }) {
+async function runAttempt(candidate, { parentSignal, stream: mode, pinned, pin, runCandidate }) {
+  const stream = typeof mode === 'function' ? mode(candidate) : mode;
   const controller = new AbortController();
   const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
-  const ttftTimeoutMs = candidate.ttftTimeoutMs ?? DEFAULT_TTFT_TIMEOUT_MS;
-  const nonStreamTimeoutMs = Math.max(ttftTimeoutMs, DEFAULT_NON_STREAM_TIMEOUT_MS);
+  const ttftTimeoutMs = candidate.ttftTimeoutMs ??
+    (stream && isNbilitySol(candidate) ? NBILITY_SOL_STREAM_TTFT_MS : DEFAULT_TTFT_TIMEOUT_MS);
+  const nonStreamTimeoutMs = Math.max(candidate.ttftTimeoutMs ?? DEFAULT_TTFT_TIMEOUT_MS, DEFAULT_NON_STREAM_TIMEOUT_MS);
   let timer = null;
 
   const armTimer = (ms, label) => {
@@ -210,6 +299,7 @@ async function runAttempt(candidate, { parentSignal, stream, pinned, pin, runCan
   try {
     return await runCandidate(candidate, {
       signal,
+      stream,
       ttftTimeoutMs,
       idleTimeoutMs: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       nonStreamTimeoutMs,

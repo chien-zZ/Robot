@@ -4,7 +4,11 @@ import psycopg
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from conftest import TOKEN
+from disposable_postgres import isolated_database, migrate, uri
+from fastapi.testclient import TestClient
 
+from myproject_kb.api import create_app
 from myproject_kb.db import connect
 from myproject_kb.search import dense_candidates, document_scope
 from myproject_kb.parsing import (
@@ -19,6 +23,45 @@ from myproject_kb.parsing import (
 )
 
 from test_service import ask, claims, docx, pdf, upload
+
+
+def test_migration_is_repeatable_and_keeps_documents(pg_cluster):
+    with isolated_database(pg_cluster, "template0") as options:
+        migrate(options, "0023_temporary_access")
+        database = uri(options)
+        with TestClient(create_app(database, TOKEN)) as client:
+            assert client.get("/readyz").json() == {"status": "ok"}
+            document = upload(client, "manual.md", b"Travel approvals require manager signoff.")
+            assert document.status_code == 200
+            old_id = document.json()["id"]
+            replaced = client.put(f"/v1/documents/{old_id}?filename=manual.md", headers=claims(), content=b"New travel procedure.")
+            assert replaced.status_code == 200 and replaced.json()["id"] != old_id
+            migrate(options)
+            migrate(options)
+            with psycopg.connect(database) as db:
+                assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0026_mcp_account_profile",)]
+                assert db.execute("SELECT COUNT(*) FROM travel_review_events").fetchone() == (0,)
+                assert db.execute("SELECT COUNT(*) FROM documents").fetchone() == (1,)
+                assert db.execute("SELECT count(*) FROM knowledge_replacements").fetchone() == (0,)
+            assert client.get("/readyz").json() == {"status": "ok"}
+
+
+def test_replacement_lineage_tracks_latest_then_expires_on_delete(client, database):
+    original = upload(client, "guide.txt", b"Original guide.").json()["id"]
+
+    def replace(source, text):
+        response = client.put(f"/v1/documents/{source}?filename=guide.txt", headers=claims(), content=text)
+        assert response.status_code == 200
+        return response.json()["id"]
+
+    second = replace(original, b"Second guide.")
+    assert replace(second, b"Second guide.") == second
+    latest = replace(second, b"Latest guide.")
+    with psycopg.connect(database, autocommit=True) as db:
+        assert dict(db.execute("SELECT previous_id,current_id FROM knowledge_replacements")) == {original: latest, second: latest}
+        assert client.delete(f"/v1/documents/{latest}", headers=claims()).status_code == 204
+        assert upload(client, "guide.txt", b"Original guide.").json()["id"] != original
+        assert db.execute("SELECT count(*) FROM knowledge_replacements").fetchone() == (0,)
 
 
 def test_deduplication_preserves_acl_and_is_concurrent(client):

@@ -29,7 +29,8 @@ start_other_services() {
 }
 
 check_console() {
-  port=$(python3 -c 'import json; print(int(json.load(open(".qq-console/settings.json"))["port"]))')
+  local port url running configured service
+  port=$(python3 scripts/setup_console.py --admin-port)
   url="http://127.0.0.1:$port/"
   curl -fsS --max-time 4 --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null "${url}healthz"
   curl -fsS --max-time 4 -o /dev/null "$url"

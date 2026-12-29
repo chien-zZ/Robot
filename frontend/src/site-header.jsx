@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import { Avatar, Button, Dropdown } from 'antd';
 import { ECHO_LOGO_URL } from './brand.js';
 import { accountDisplayName, accountInitial } from './chat-api.js';
+import { isTemporaryAccount, temporaryBadgeLabel, temporaryExpiryState } from './temporary-access.js';
 import { ShowcaseWorkspace } from './showcase-ui.jsx';
-import { AccountModalHost } from './chat-account-modals.jsx';
+import { AccountModalHost, CONNECTIONS_TITLE } from './chat-account-modals.jsx';
 
 const ICONS = {
   menu: 'M2.5 4.25h11M2.5 8h11M2.5 11.75h11',
@@ -15,6 +16,7 @@ const ICONS = {
   avatar: 'M2.75 4.75h2l1-1.5h4.5l1 1.5h2A1.25 1.25 0 0 1 14.5 6v6a1.25 1.25 0 0 1-1.25 1.25h-10.5'
     + 'A1.25 1.25 0 0 1 1.5 12V6a1.25 1.25 0 0 1 1.25-1.25ZM8 10.75a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
   password: 'M4.75 7.25V5.5a3.25 3.25 0 0 1 6.5 0v1.75m-7.5 0h8.5a1 1 0 0 1 1 1v4.5a1 1 0 0 1-1 1h-8.5a1 1 0 0 1-1-1v-4.5a1 1 0 0 1 1-1Z',
+  external: 'M6.5 3.5h6v6M12.25 3.75 6 10M10.5 12.5H4.25A1.25 1.25 0 0 1 3 11.25V5A1.25 1.25 0 0 1 4.25 3.75H5.5',
   logout: 'M6 2.75H3.75A1.25 1.25 0 0 0 2.5 4v8a1.25 1.25 0 0 0 1.25 1.25H6m4-8.5L13.25 8 10 11.25M13 8H6',
   chevron: 'M5.25 6.5 8 9.25 10.75 6.5',
 };
@@ -42,34 +44,41 @@ function canRestoreFocus(node) {
   return true;
 }
 
-function HeaderAccountMenu({ account, profile, loggingOut, onAccountAction }) {
-  const [menuOpen, setMenuOpen] = React.useState(false);
-  const [avatarFailed, setAvatarFailed] = React.useState(false);
-  const avatarUrl = profile?.avatarUrl || '';
-  const accountKey = account?.id || account?.email || 'account';
-
-  React.useEffect(() => { setAvatarFailed(false); }, [accountKey, avatarUrl]);
-
-  const displayName = accountDisplayName(account, profile);
-  const initial = accountInitial(account, profile);
+function accountMenuItems({ account, displayName, loggingOut, tempNowMs, crossEntry, connections }) {
+  const isTemp = isTemporaryAccount(account);
   const email = typeof account?.email === 'string' ? account.email.trim() : '';
-  const showSubEmail = Boolean(email && email !== displayName);
+  const showSubEmail = Boolean(!isTemp && email && email !== displayName);
+  const tempBadge = temporaryBadgeLabel(account);
+  const expiry = isTemp ? temporaryExpiryState(account, tempNowMs) : null;
 
-  const menuItems = [
+  const groupChildren = isTemp
+    ? (crossEntry?.href
+      ? [{ key: 'cross-entry', label: crossEntry.label, icon: <HeaderIcon name="external" className="account-menu-icon" /> }]
+      : [])
+    : [
+      { key: 'profile', label: '个人资料', icon: <HeaderIcon name="profile" className="account-menu-icon" /> },
+      { key: 'avatar', label: '更换头像', icon: <HeaderIcon name="avatar" className="account-menu-icon" /> },
+      { key: 'password', label: '修改密码', icon: <HeaderIcon name="password" className="account-menu-icon" /> },
+      ...(connections ? [{ key: 'connections', label: CONNECTIONS_TITLE, icon: <HeaderIcon name="external" className="account-menu-icon" /> }] : []),
+    ];
+
+  return [
     {
       type: 'group',
       key: 'identity-group',
       label: (
         <div className="account-dropdown-identity">
-          <span className="account-dropdown-name" title={displayName}>{displayName}</span>
+          <div className="account-dropdown-head">
+            <span className="account-dropdown-name" title={displayName}>{displayName}</span>
+            {isTemp ? <span className="account-dropdown-badge">{tempBadge}</span> : null}
+          </div>
           {showSubEmail ? <span className="account-dropdown-email" title={email}>{email}</span> : null}
+          {isTemp && expiry?.shortExpiry ? (
+            <span className="account-dropdown-email">有效期至 {expiry.shortExpiry}</span>
+          ) : null}
         </div>
       ),
-      children: [
-        { key: 'profile', label: '个人资料', icon: <HeaderIcon name="profile" className="account-menu-icon" /> },
-        { key: 'avatar', label: '更换头像', icon: <HeaderIcon name="avatar" className="account-menu-icon" /> },
-        { key: 'password', label: '修改密码', icon: <HeaderIcon name="password" className="account-menu-icon" /> },
-      ],
+      children: groupChildren,
     },
     { type: 'divider' },
     {
@@ -80,6 +89,20 @@ function HeaderAccountMenu({ account, profile, loggingOut, onAccountAction }) {
       disabled: loggingOut,
     },
   ];
+}
+
+function HeaderAccountMenu({ account, profile, loggingOut, tempNowMs, crossEntry, onAccountAction, connections }) {
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [avatarFailed, setAvatarFailed] = React.useState(false);
+  const isTemp = isTemporaryAccount(account);
+  const avatarUrl = isTemp ? '' : (profile?.avatarUrl || '');
+  const accountKey = account?.id || account?.email || 'account';
+
+  React.useEffect(() => { setAvatarFailed(false); }, [accountKey, avatarUrl]);
+
+  const displayName = accountDisplayName(account, profile);
+  const initial = accountInitial(account, profile);
+  const menuItems = accountMenuItems({ account, displayName, loggingOut, tempNowMs, crossEntry, connections });
 
   return (
     <div className="site-account-wrap">
@@ -130,6 +153,44 @@ function HeaderAccountMenu({ account, profile, loggingOut, onAccountAction }) {
   );
 }
 
+function ShowcaseNav({ showcaseView, onCaptureFocus, onOpenShowcase }) {
+  return (
+    <nav className="site-public-nav" aria-label="产品与案例展示">
+      <button
+        type="button"
+        className={`showcase-trigger${showcaseView === 'features' ? ' is-active' : ''}`}
+        aria-pressed={showcaseView === 'features'}
+        onPointerDown={onCaptureFocus}
+        onClick={event => onOpenShowcase('features', event)}
+      >
+        <HeaderIcon name="features" className="showcase-trigger-icon" />
+        <span>功能介绍</span>
+      </button>
+      <button
+        type="button"
+        className={`showcase-trigger${showcaseView === 'cases' ? ' is-active' : ''}`}
+        aria-pressed={showcaseView === 'cases'}
+        onPointerDown={onCaptureFocus}
+        onClick={event => onOpenShowcase('cases', event)}
+      >
+        <HeaderIcon name="cases" className="showcase-trigger-icon" />
+        <span>对话测试案例</span>
+      </button>
+      <button
+        type="button"
+        data-showcase-view="history"
+        className={`showcase-trigger${showcaseView === 'history' ? ' is-active' : ''}`}
+        aria-pressed={showcaseView === 'history'}
+        onPointerDown={onCaptureFocus}
+        onClick={event => onOpenShowcase('history', event)}
+      >
+        <HeaderIcon name="history" className="showcase-trigger-icon" />
+        <span>修复历史</span>
+      </button>
+    </nav>
+  );
+}
+
 export function SiteHeader({
   headerEl,
   brandTag = '',
@@ -145,12 +206,12 @@ export function SiteHeader({
   onCaptureFocus,
   onOpenShowcase,
   account,
-  profile,
-  loggingOut,
-  onAccountAction,
+  tempNowMs,
+  ...menuProps
 }) {
   if (!headerEl) return null;
   const hasAccount = Boolean(account);
+  const expiry = hasAccount && isTemporaryAccount(account) ? temporaryExpiryState(account, tempNowMs) : null;
   const headerClass = [
     'site-header',
     hasAccount ? 'is-signed-in' : '',
@@ -180,47 +241,20 @@ export function SiteHeader({
             {brandTag ? <span className="site-brand-tag">{brandTag}</span> : null}
           </div>
         </div>
-        <nav className="site-public-nav" aria-label="产品与案例展示">
-          <button
-            type="button"
-            className={`showcase-trigger${showcaseView === 'features' ? ' is-active' : ''}`}
-            aria-pressed={showcaseView === 'features'}
-            onPointerDown={onCaptureFocus}
-            onClick={event => onOpenShowcase('features', event)}
-          >
-            <HeaderIcon name="features" className="showcase-trigger-icon" />
-            <span>功能介绍</span>
-          </button>
-          <button
-            type="button"
-            className={`showcase-trigger${showcaseView === 'cases' ? ' is-active' : ''}`}
-            aria-pressed={showcaseView === 'cases'}
-            onPointerDown={onCaptureFocus}
-            onClick={event => onOpenShowcase('cases', event)}
-          >
-            <HeaderIcon name="cases" className="showcase-trigger-icon" />
-            <span>对话测试案例</span>
-          </button>
-          <button
-            type="button"
-            data-showcase-view="history"
-            className={`showcase-trigger${showcaseView === 'history' ? ' is-active' : ''}`}
-            aria-pressed={showcaseView === 'history'}
-            onPointerDown={onCaptureFocus}
-            onClick={event => onOpenShowcase('history', event)}
-          >
-            <HeaderIcon name="history" className="showcase-trigger-icon" />
-            <span>修复历史</span>
-          </button>
-        </nav>
+        <ShowcaseNav showcaseView={showcaseView} onCaptureFocus={onCaptureFocus} onOpenShowcase={onOpenShowcase} />
         <div className="site-header-end">
+          {expiry?.warning ? (
+            <span className="temp-expiry-pill" role="status" aria-live="polite" title={expiry.warningText}>
+              <span className="temp-expiry-prefix">临时访问将于 </span>
+              {expiry.minutesLeft} 分钟后到期
+            </span>
+          ) : null}
           {hasAccount ? (
             <HeaderAccountMenu
               key={account.id || account.email || 'account'}
               account={account}
-              profile={profile}
-              loggingOut={loggingOut}
-              onAccountAction={onAccountAction}
+              tempNowMs={tempNowMs}
+              {...menuProps}
             />
           ) : null}
         </div>
@@ -230,34 +264,7 @@ export function SiteHeader({
   );
 }
 
-export function SiteChrome({
-  headerEl,
-  overlayEl,
-  modalEl,
-  brandTag = '',
-  closeLabel = '返回',
-  showNavToggle = false,
-  navToggleId,
-  navToggleClassName,
-  navToggleLabel,
-  navControls,
-  navOpen = false,
-  navToggleRef,
-  onToggleNav,
-  sessionKey,
-  account,
-  profile,
-  profileState,
-  profileError,
-  activeModal,
-  loggingOut,
-  onAccountAction,
-  onRetryProfile,
-  onSaveProfile,
-  onUploadAvatar,
-  onChangePassword,
-  onCloseModal,
-}) {
+function useShowcase() {
   const [showcaseView, setShowcaseView] = React.useState(null);
   const capturedFocusRef = React.useRef(null);
   const triggerRef = React.useRef(null);
@@ -290,25 +297,48 @@ export function SiteChrome({
     }
   }, []);
 
+  return { showcaseView, setShowcaseView, captureFocus, openShowcase, closeShowcase };
+}
+
+export function SiteChrome({
+  headerEl,
+  overlayEl,
+  modalEl,
+  closeLabel = '返回',
+  sessionKey,
+  account,
+  profile,
+  profileState,
+  profileError,
+  activeModal,
+  loggingOut,
+  tempNowMs,
+  crossEntry,
+  onAccountAction,
+  onRetryProfile,
+  onSaveProfile,
+  onUploadAvatar,
+  onChangePassword,
+  onCloseModal,
+  connections,
+  ...navigation
+}) {
+  const { showcaseView, setShowcaseView, captureFocus, openShowcase, closeShowcase } = useShowcase();
+
   return (
     <>
       <SiteHeader
         headerEl={headerEl}
-        brandTag={brandTag}
-        showNavToggle={showNavToggle}
-        navToggleId={navToggleId}
-        navToggleClassName={navToggleClassName}
-        navToggleLabel={navToggleLabel}
-        navControls={navControls}
-        navOpen={navOpen}
-        navToggleRef={navToggleRef}
-        onToggleNav={onToggleNav}
+        {...navigation}
         showcaseView={showcaseView}
         onCaptureFocus={captureFocus}
         onOpenShowcase={openShowcase}
+        connections={Boolean(connections)}
         account={account}
         profile={profile}
         loggingOut={loggingOut}
+        tempNowMs={tempNowMs}
+        crossEntry={crossEntry}
         onAccountAction={onAccountAction}
       />
       <ShowcaseWorkspace
@@ -322,6 +352,7 @@ export function SiteChrome({
         modalEl={modalEl}
         sessionKey={sessionKey}
         activeModal={activeModal}
+        connections={connections}
         account={account}
         profile={profile}
         profileState={profileState}

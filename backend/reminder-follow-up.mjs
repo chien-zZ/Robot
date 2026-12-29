@@ -29,8 +29,10 @@ function requestedTime(match) {
 }
 
 async function reschedule(session, item, dueAt) {
-  const change = await session.run('reschedule_reminder', { code: item.code, dueAt });
-  if (!change.ok) return { reply: change.error.message };
+  const change = await session.run('reschedule_reminder', {
+    code: item.code, dueAt, expectedDueAt: item.dueAt, expectedVersion: session.versionOf?.(item.code),
+  });
+  if (!change.ok) return { reply: change.error.message, stale: ['REMINDER_CHANGED', 'REMINDER_NOT_FOUND'].includes(change.error.code) };
   const next = beijing.format(new Date(dueAt));
   return { reply: `已把「${item.text}」从北京时间 ${beijing.format(new Date(item.dueAt))} 改到 ${next}。\n编号 ${item.code}` };
 }
@@ -44,11 +46,15 @@ export async function reminderFollowUp(session, text, previous) {
   if (!result.ok) return { reply: result.error.message };
   const pending = result.data.reminders.filter(item => item.status === 'pending');
   if (proposal) {
-    const item = pending.find(row => row.code === proposal.code && row.dueAt === proposal.original);
-    return item ? reschedule(session, item, proposal.dueAt) : { reply: '这条提醒的状态或时间已变化，请先查看提醒。' };
+    const item = pending.find(row => row.code === proposal.code && row.dueAt === proposal.original &&
+      (proposal.version === undefined || session.versionOf?.(row.code) === proposal.version));
+    return item ? reschedule(session, item, proposal.dueAt) : { reply: '这条提醒的状态或时间已变化，请先查看提醒。', stale: true };
   }
   const linked = previous?.code;
   const item = linked ? pending.find(row => row.code === linked) : pending.length === 1 ? pending[0] : undefined;
+  if (linked && previous.version !== session.versionOf?.(linked)) {
+    return { reply: '这条提醒的状态或时间已变化，请先查看提醒。', stale: true };
+  }
   if (!item) {
     if (linked) return { reply: '刚才那条提醒已不在待发送列表中，请查看提醒后再试。' };
     if (pending.length) return { reply: `想改哪一条待发提醒？请带上事项和时间，例如“把${pending[0].text}的提醒改到11点”。` };
@@ -65,6 +71,6 @@ export async function reminderFollowUp(session, text, previous) {
   if (linked) return reschedule(session, item, dueAt);
   return {
     reply: `是把「${item.text}」从北京时间 ${original} 改到 ${time} 吗？请回复“确认”。`,
-    proposal: { code: item.code, original: item.dueAt, dueAt },
+    proposal: { code: item.code, original: item.dueAt, dueAt, version: session.versionOf?.(item.code) },
   };
 }

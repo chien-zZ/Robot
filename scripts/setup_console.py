@@ -19,6 +19,20 @@ def database_name():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def console_ports():
+    path = ROOT / "backend/console-ports.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def admin_port():
+    settings = json.loads((STATE / "settings.json").read_text(encoding="utf-8"))
+    port = settings.get("port")
+    if type(port) not in (int, float) or not 1 <= port <= 65535 or int(port) != port:
+        raise SystemExit("管理台配置中的 port 无效")
+    ports = console_ports()
+    return ports["defaultAdminPort"] if port == ports["legacyAdminPort"] else int(port)
+
+
 def save(path, data):
     temporary = path.with_suffix(".new")
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as stream:
@@ -55,7 +69,8 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
     settings_path = STATE / "settings.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {
         "databasePassword": secrets.token_hex(24),
-        "key": secrets.token_hex(32), "slots": [], "wechat": False, "port": 8080, "databasePort": 25433,
+        "key": secrets.token_hex(32), "slots": [], "wechat": False,
+        "port": console_ports()["defaultAdminPort"], "databasePort": 25433,
     }
     instances = settings["slots"]
     if slots is None:
@@ -91,22 +106,36 @@ def prepare(slots=None, removing=None, forget=None, enable_wechat=False):
     print(f"管理实例 {slots} 个。启动配置已写入 .qq-console/compose.json。")
 
 
-def database_image():
+def database_config():
     compose_path = STATE / "compose.json"
     if not compose_path.is_file():
-        return DATABASE_IMAGE
-    # Keep the image associated with an existing data directory.
+        return DATABASE_IMAGE, DATABASE_VOLUME
     deployed = json.loads(compose_path.read_text(encoding="utf-8"))
-    return deployed["services"]["database"]["image"]
+    volume = deployed["volumes"]["database"] or {}
+    if volume.get("external") is True:
+        name = volume.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", name):
+            raise SystemExit("Compose 外部数据库卷名称无效，请核对部署配置。")
+    elif not volume or volume.get("name") == DATABASE_VOLUME:
+        # Older Compose files used the project-scoped default volume.
+        name = DATABASE_VOLUME
+    else:
+        raise SystemExit("自定义数据库卷必须在 Compose 中明确声明为外部卷。")
+    return deployed["services"]["database"]["image"], name
+
+
+def database_image():
+    return database_config()[0]
 
 
 def write_compose(settings):
+    image, volume_name = database_config()
     services = {"database": {
-        "image": database_image(), "restart": "unless-stopped",
+        "image": image, "restart": "unless-stopped",
         "environment": {"POSTGRES_DB": database_name(), "POSTGRES_PASSWORD": settings["databasePassword"]},
         "ports": [f"127.0.0.1:{settings['databasePort']}:5432"], "volumes": ["database:/var/lib/postgresql/data"],
     }}
-    volumes = {"database": {"external": True, "name": DATABASE_VOLUME}}
+    volumes = {"database": {"external": True, "name": volume_name}}
     for slot in settings["slots"]:
         if slot.get("removing"):
             continue
@@ -143,6 +172,7 @@ if __name__ == "__main__":
     operation.add_argument("--deploy-database", action="store_true")
     operation.add_argument("--database-name", action="store_true")
     operation.add_argument("--database-image", action="store_true")
+    operation.add_argument("--admin-port", action="store_true")
     args = parser.parse_args()
     if args.deploy_database:
         from setup_console_upgrade import upgrade_console
@@ -152,5 +182,7 @@ if __name__ == "__main__":
         print(database_name())
     elif args.database_image:
         print(database_image())
+    elif args.admin_port:
+        print(admin_port())
     else:
         prepare(args.slots, args.mark_removing, args.forget, args.enable_wechat)

@@ -1,10 +1,13 @@
 import { httpErrorFromData, NETWORK_ERROR_MESSAGE, requestJson } from './http.js';
+import { notifySessionChange } from './session-changes.js';
 
 export const LEGACY_THREAD_ID = 'legacy';
 export const LEGACY_THREAD_LABEL = '历史对话';
 export const NEW_THREAD_LABEL = '新话题';
 export const DURABLE_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled', 'interrupted']);
 export const RETRYABLE_STATUSES = new Set(['failed', 'cancelled', 'interrupted']);
+export const ACTION_STATUSES = new Set(['pending', 'running', 'completed', 'declined', 'cancelled', 'stale', 'reconciliation']);
+export const PROGRESS_ACCEPT = 'application/x-ndjson; progress=1';
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 export const AVATAR_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 export const DISPLAY_NAME_RULE = '显示名称应为 1–60 个字符，且不能包含控制字符。';
@@ -47,6 +50,8 @@ export function threadLabel(thread) {
 export function accountDisplayName(account, profile) {
   const name = typeof profile?.displayName === 'string' ? profile.displayName.trim() : '';
   if (name) return name;
+  const tempName = typeof account?.temporaryAccess?.name === 'string' ? account.temporaryAccess.name.trim() : '';
+  if (tempName) return tempName;
   const email = typeof account?.email === 'string' ? account.email.trim() : '';
   return email || '当前账号';
 }
@@ -76,6 +81,14 @@ export function validDurableThread(item) {
   );
 }
 
+function validProgressSnapshot(progress) {
+  if (progress === undefined || progress === null) return true;
+  if (typeof progress !== 'object' || Array.isArray(progress)) return false;
+  const validAttempt = progress.attempt === null
+    || (Number.isSafeInteger(progress.attempt) && progress.attempt >= 1);
+  return validAttempt && Array.isArray(progress.steps);
+}
+
 export function validDurableRequest(item) {
   return Boolean(
     item
@@ -87,8 +100,59 @@ export function validDurableRequest(item) {
     && typeof item.createdAt === 'string'
     && typeof item.updatedAt === 'string'
     && (item.answer === null || typeof item.answer === 'string')
-    && (item.error === null || typeof item.error === 'string'),
+    && (item.error === null || typeof item.error === 'string')
+    && validProgressSnapshot(item.progress)
+    && (
+      item.travelRequestId === undefined
+      || item.travelRequestId === null
+      || (typeof item.travelRequestId === 'string' && Boolean(item.travelRequestId.trim()))
+    )
+    && (item.retryable === undefined || typeof item.retryable === 'boolean')
+    && (item.actionAvailable === undefined || typeof item.actionAvailable === 'boolean'),
   );
+}
+
+function validPendingWebAction(item) {
+  return Number.isSafeInteger(item.version)
+    && item.version >= 1
+    && typeof item.tool === 'string' && Boolean(item.tool.trim())
+    && typeof item.workspace === 'string' && Boolean(item.workspace.trim())
+    && typeof item.target === 'string' && Boolean(item.target.trim())
+    && typeof item.impact === 'string' && Boolean(item.impact.trim())
+    && typeof item.expiresAt === 'string'
+    && item.arguments !== undefined;
+}
+
+export function parseWebAction(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  if (typeof item.id !== 'string' || !item.id.trim()) return null;
+  if (typeof item.requestId !== 'string' || !item.requestId.trim()) return null;
+  if (!ACTION_STATUSES.has(item.status)) return null;
+  if (item.decisionRequestId !== undefined
+    && (typeof item.decisionRequestId !== 'string' || !item.decisionRequestId.trim())) {
+    return null;
+  }
+  const base = {
+    id: item.id,
+    requestId: item.requestId,
+    status: item.status,
+    ...(item.decisionRequestId ? { decisionRequestId: item.decisionRequestId } : {}),
+  };
+  if (item.status !== 'pending') return base;
+  if (!validPendingWebAction(item)) return null;
+  return {
+    ...base,
+    version: item.version,
+    ...(typeof item.taskId === 'string' ? { taskId: item.taskId } : {}),
+    ...(typeof item.stepId === 'string' ? { stepId: item.stepId } : {}),
+    ...(typeof item.threadId === 'string' ? { threadId: item.threadId } : {}),
+    tool: item.tool,
+    arguments: item.arguments,
+    expiresAt: item.expiresAt,
+    workspace: item.workspace,
+    target: item.target,
+    impact: item.impact,
+  };
 }
 
 export function parseDurableSnapshot(data) {
@@ -100,8 +164,10 @@ export function parseDurableSnapshot(data) {
     throw Error('会话状态返回格式异常，请稍后重试。');
   }
   const retryable = typeof data.retryable === 'boolean'
-    ? data.retryable
-    : RETRYABLE_STATUSES.has(data.request.status);
+    ? (data.retryable && data.request.retryable !== false)
+    : (typeof data.request.retryable === 'boolean'
+      ? data.request.retryable
+      : RETRYABLE_STATUSES.has(data.request.status));
   return { request: data.request, thread, retryable };
 }
 
@@ -222,7 +288,7 @@ export async function deleteThread(threadId, signal) {
   return data.threadId;
 }
 
-async function openStreamFetch(url, options) {
+export async function openStreamFetch(url, options) {
   try {
     return await fetch(url, options);
   } catch (cause) {
@@ -231,17 +297,16 @@ async function openStreamFetch(url, options) {
   }
 }
 
-export function openDurableChatStream({ requestId, question, threadId, mode, signal }) {
+export function openDurableChatStream({ requestId, question, threadId, signal }) {
   const payload = {
     lifecycle: 'durable',
     requestId,
     question,
     ...(threadId ? { threadId } : {}),
-    ...(mode ? { mode } : {}),
   };
   return openStreamFetch('/api/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    headers: { 'Content-Type': 'application/json', Accept: PROGRESS_ACCEPT },
     body: JSON.stringify(payload),
     signal,
   });
@@ -250,7 +315,7 @@ export function openDurableChatStream({ requestId, question, threadId, mode, sig
 export function openResumeStream(requestId, signal) {
   return openStreamFetch(`/api/chat/requests/${encodeURIComponent(requestId)}/resume`, {
     method: 'GET',
-    headers: { Accept: 'application/x-ndjson' },
+    headers: { Accept: PROGRESS_ACCEPT },
     signal,
   });
 }
@@ -258,7 +323,36 @@ export function openResumeStream(requestId, signal) {
 export function openRetryStream(requestId, signal) {
   return openStreamFetch(`/api/chat/requests/${encodeURIComponent(requestId)}/retry`, {
     method: 'POST',
-    headers: { Accept: 'application/x-ndjson' },
+    headers: { Accept: PROGRESS_ACCEPT },
+    signal,
+  });
+}
+
+export async function fetchWebAction(requestId, signal) {
+  const data = await requestJson(`/api/chat/requests/${encodeURIComponent(requestId)}/action`, { signal });
+  if (data?.action === null) return null;
+  const action = parseWebAction(data?.action);
+  if (!action || action.requestId !== requestId) throw Error('操作授权状态返回格式异常，请稍后重试。');
+  return action;
+}
+
+export async function declineWebAction(requestId, { actionId, expectedVersion, eventId }, signal) {
+  const data = await requestJson(`/api/chat/requests/${encodeURIComponent(requestId)}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ actionId, expectedVersion, eventId, decision: 'decline' }),
+    signal,
+  });
+  const action = parseWebAction(data?.action);
+  if (!action || action.requestId !== requestId || action.id !== actionId) throw Error('操作拒绝响应格式异常，请刷新状态核对。');
+  return action;
+}
+
+export function openApproveWebActionStream(requestId, { actionId, expectedVersion, eventId }, signal) {
+  return openStreamFetch(`/api/chat/requests/${encodeURIComponent(requestId)}/action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: PROGRESS_ACCEPT },
+    body: JSON.stringify({ actionId, expectedVersion, eventId, decision: 'approve' }),
     signal,
   });
 }
@@ -317,10 +411,12 @@ export async function uploadAvatar(file, signal) {
 }
 
 export async function changePassword(currentPassword, newPassword, signal) {
-  return requestJson('/api/me/password', {
+  const result = await requestJson('/api/me/password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ currentPassword, newPassword }),
     signal,
   });
+  notifySessionChange();
+  return result;
 }

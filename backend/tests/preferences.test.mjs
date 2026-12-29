@@ -1,3 +1,4 @@
+import { withDeliveryReview } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -11,11 +12,11 @@ const base = { platform: 'qq', account: 'bot', kind: 'friend', chat: 'a', sender
 test('档案跨重开和256轮裁剪；改口及遗忘清理关联问答，保留独立事实、其他档案和他人记录', async t => {
   const database = await applicationPool(t);
   let context;
-  const answer = async (question, current, history, instructions) => {
+  const answer = withDeliveryReview(async (question, current, history, instructions) => {
     assert.equal(instructions, undefined);
     context = JSON.stringify(history);
     return question.includes('帮我选') ? '订高铁，办理口令是蓝莓。' : '好。';
-  };
+  });
   let handle = createHandler(config, database, answer);
   let sequence = 0;
   async function say(text, changes = {}) {

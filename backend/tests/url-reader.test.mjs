@@ -11,6 +11,7 @@ const response = (statusCode, headers, body = '') => Object.assign(Readable.from
 
 test('公开网页读取固定已校验的地址，跟随跳转并提取标题及正文', async () => {
   const hosts = [];
+  let charges = 0;
   const result = await readPublicUrl({ url }, {
     async resolve(host) {
       hosts.push(host);
@@ -23,12 +24,24 @@ test('公开网页读取固定已校验的地址，跟随跳转并提取标题�
         + '<script>脚本</script><p>11 月 21 日</p></article></body></html>';
       return response(200, { 'content-type': 'text/html', 'content-encoding': 'gzip' }, gzipSync(page));
     },
+    takeDispatch() { charges++; },
   });
   assert.deepEqual(hosts, ['public.example.org', 'notice.example.org']);
+  assert.equal(charges, 1);
   assert.deepEqual(result, {
     tool: 'read_url', ok: true, error: null,
     data: { url: 'https://notice.example.org/end', title: '公告 & 指南', text: '报名截止\n11 月 21 日', truncated: false },
   });
+});
+
+test('revocation after address resolution prevents the URL request and its charge', async () => {
+  let revoked = false;
+  const denied = Object.assign(Error('scope expired'), { status: 409 });
+  await assert.rejects(readPublicUrl({ url }, {
+    async resolve() { revoked = true; return [publicIp]; },
+    async assertAccess() { if (revoked) throw denied; },
+    requestPage: assert.fail, takeDispatch: assert.fail,
+  }), denied);
 });
 
 test('本机、特殊地址、用户凭据、非网络协议及混合 DNS 地址均被拒绝', async () => {

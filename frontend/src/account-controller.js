@@ -1,5 +1,6 @@
 import { logoutSession } from './auth.js';
 import { changePassword, fetchProfile, updateProfile, uploadAvatar } from './chat-api.js';
+import { authErrorReason, isTemporaryAccount } from './temporary-access.js';
 
 export const EMPTY_PROFILE = { displayName: null, avatarUrl: null };
 
@@ -47,7 +48,7 @@ export function createAccountController({
     } catch (failure) {
       if (epoch !== getEpoch() || reqId !== profileReqId) return;
       profileController = null;
-      if (failure.status === 401) return onExpired('登录会话已过期，请重新登录。');
+      if (failure.status === 401) return onExpired(authErrorReason(failure), failure);
       onPatch({ profileState: 'error', profileError: failure.message || '个人资料加载失败，请稍后重试。' });
     }
   }
@@ -69,7 +70,7 @@ export function createAccountController({
       if (epoch !== getEpoch()) return { stale: true };
       writeController = null;
       if (err.status === 401) {
-        onExpired('登录会话已过期，请重新登录。');
+        onExpired(authErrorReason(err), err);
         return { stale: true };
       }
       throw err;
@@ -93,7 +94,7 @@ export function createAccountController({
       if (epoch !== getEpoch()) return { stale: true };
       writeController = null;
       if (err.status === 401) {
-        onExpired('登录会话已过期，请重新登录。');
+        onExpired(authErrorReason(err), err);
         return { stale: true };
       }
       throw err;
@@ -115,7 +116,7 @@ export function createAccountController({
       if (epoch !== getEpoch()) return { stale: true };
       writeController = null;
       if (err.status === 401) {
-        onExpired('登录会话已过期，请重新登录。');
+        onExpired(authErrorReason(err), err);
         return { stale: true };
       }
       throw err;
@@ -123,7 +124,8 @@ export function createAccountController({
   }
 
   async function handleAction(key) {
-    if (key === 'profile' || key === 'avatar' || key === 'password') {
+    if (['profile', 'avatar', 'password', 'connections'].includes(key)) {
+      if (isTemporaryAccount(getAccount())) return;
       onPatch({ activeModal: key, drawerOpen: false });
       if (key === 'profile' && getProfileState() === 'error') loadProfile(getEpoch());
       return;

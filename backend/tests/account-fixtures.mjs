@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { accountAuth } from '../console-auth.mjs';
 
 const admin = { id: 'c211ded8-82f0-431c-a40e-8423ede64132', email: 'admin@example.test', role: 'admin' };
@@ -8,19 +9,43 @@ const passwordHash = 'scrypt$v1$391ec3d16a46747217c5615b5ff71064$1e81791c9717c8f
 export const adminLogin = { email: admin.email, password };
 export const passwordsMissingOneClass = ['1234567!', 'Abcdefg!', 'Abcdefg8'];
 
+export async function accountClient(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const request = (path, { method = 'GET', body, raw, cookie, site = origin, headers } = {}) => fetch(origin + path, {
+    method, headers: { Origin: site, ...(cookie && { Cookie: cookie }), ...(body && { 'Content-Type': 'application/json' }), ...headers },
+    body: raw ?? (body && JSON.stringify(body)),
+  });
+  const post = (path, body, cookie) => request(path, { method: 'POST', body, cookie });
+  return { origin, request, post };
+}
+
 export function accountFixture(sendCode = async () => {}, options) {
-  const users = new Map([[admin.email, { ...admin, password_hash: passwordHash }]]);
+  const active = { status: 'active', must_change_password: false, credential_version: 0 };
+  const users = new Map([[admin.email, { ...admin, ...active, password_hash: passwordHash }]]);
   const accounts = {
     credentials: async email => users.get(email),
     account: async id => [...users.values()].find(user => user.id === id),
+    recordLogin: async (id, version, matches) => [...users.values()].find(user =>
+      matches && user.id === id && user.status === 'active' && user.credential_version === version),
     async register(email, hash, displayName) {
       if (users.has(email)) return undefined;
-      const user = { id: crypto.randomUUID(), email, role: 'user', password_hash: hash, display_name: displayName };
+      const user = { id: crypto.randomUUID(), email, role: 'user', ...active, password_hash: hash, display_name: displayName };
       users.set(email, user);
       return user;
     },
   };
-  return { auth: accountAuth(accounts, sendCode, options), users };
+  return { auth: accountAuth(accounts, sendCode, options), users, register: accounts.register };
+}
+
+export async function legacyAccountAuth(pool) {
+  const { auth, users } = accountFixture();
+  const account = users.get(adminLogin.email);
+  await pool.query("INSERT INTO console_accounts(id,email,role,password_hash) VALUES ($1,$2,'admin',$3)",
+    [account.id, account.email, account.password_hash]);
+  return auth;
 }
 
 export async function loginCookie(origin, data = adminLogin) {

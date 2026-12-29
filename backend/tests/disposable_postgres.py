@@ -16,22 +16,41 @@ from psycopg.conninfo import make_conninfo
 from sqlalchemy import URL, create_engine
 
 ROOT = Path(__file__).resolve().parents[2]
+WINDOWS_DESKTOP_PIPE = "npipe:////./pipe/dockerDesktopLinuxEngine"
+WINDOWS_ENGINE_PIPE = "npipe:////./pipe/docker_engine"
 
 
-def migrate(options):
+def migrate(options, target="head"):
     engine = create_engine(URL.create("postgresql+psycopg", **options), hide_parameters=True)
     config = Config()
     config.set_main_option("script_location", (ROOT / "backend/console-db").as_posix().replace("%", "%%"))
     try:
         with engine.begin() as connection:
             config.attributes["connection"] = connection
-            command.upgrade(config, "head")
+            command.upgrade(config, target)
     finally:
         engine.dispose()
 
 
 def docker(*args):
     return subprocess.run(["docker", *args], check=True, capture_output=True, encoding="utf-8", timeout=180).stdout.strip()
+
+
+def docker_endpoint():
+    """Resolve an accessible Windows endpoint before creating the disposable container."""
+    if os.name != "nt":
+        return ()
+    probe = ("version", "--format", "{{.Server.Version}}")
+    try:
+        docker(*probe)
+    except subprocess.CalledProcessError as exc:
+        error = exc.stderr.casefold()
+        if WINDOWS_DESKTOP_PIPE.casefold() not in error or "permission denied" not in error:
+            raise
+        endpoint = ("--host", WINDOWS_ENGINE_PIPE)
+        docker(*endpoint, *probe)
+        return endpoint
+    return ()
 
 
 def uri(opts):
@@ -65,11 +84,12 @@ def test_cluster():
     password = secrets.token_hex(24)
     created = False
     try:
-        docker("create", "--name", name, "--tmpfs", "/var/lib/postgresql/data",
+        endpoint = docker_endpoint()
+        docker(*endpoint, "create", "--name", name, "--tmpfs", "/var/lib/postgresql/data",
                "-e", f"POSTGRES_PASSWORD={password}", "-p", "127.0.0.1::5432", DATABASE_IMAGE)
         created = True
-        docker("start", name)
-        port = int(docker("port", name, "5432/tcp").rsplit(":", 1)[-1])
+        docker(*endpoint, "start", name)
+        port = int(docker(*endpoint, "port", name, "5432/tcp").rsplit(":", 1)[-1])
         options = dict(host="127.0.0.1", port=port, username="postgres", password=password, database="postgres")
         wait_for_database(options)
         with psycopg.connect(uri(options), autocommit=True) as db:
@@ -80,15 +100,15 @@ def test_cluster():
         raise RuntimeError(f"Disposable PostgreSQL Docker command failed (exit {exc.returncode}): {exc.stderr}") from None
     finally:
         if created:
-            docker("rm", "-f", name)
+            docker(*endpoint, "rm", "-f", name)
 
 
 @contextmanager
-def isolated_database(cluster):
+def isolated_database(cluster, template="echo_test_template"):
     name = f"echo_test_{uuid4().hex}"
     identifier = sql.Identifier(name)
     with psycopg.connect(uri(cluster), autocommit=True) as db:
-        db.execute(sql.SQL("CREATE DATABASE {} TEMPLATE echo_test_template").format(identifier))
+        db.execute(sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(identifier, sql.Identifier(template)))
     try:
         yield {**cluster, "database": name}
     finally:

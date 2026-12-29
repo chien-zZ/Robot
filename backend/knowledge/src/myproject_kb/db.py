@@ -10,7 +10,23 @@ from psycopg import IsolationLevel
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
-KNOWLEDGE_REVISIONS = {"0009_knowledge_storage", "0010_workflow_storage"}
+KNOWLEDGE_REVISIONS = {
+    "0009_knowledge_storage", "0010_workflow_storage", "0011_account_management", "0012_travel_bindings", "0013_travel_tasks",
+    "0014_travel_resume",
+    "0015_travel_review",
+    "0016_travel_revision",
+    "0017_web_travel_intent",
+    "0018_web_travel_continuation",
+    "0019_mcp",
+    "0020_web_progress",
+    "0021_tool_policy",
+    "0022_web_tasks",
+    "0023_temporary_access",
+    "0024_mcp_actions",
+    "0025_knowledge_history",
+    "0026_mcp_account_profile",
+}
+WRITE_LOCK_SQL = "SELECT pg_advisory_xact_lock(4411084)"
 
 Row = dict[str, Any]
 Connection = psycopg.Connection[Row]
@@ -59,6 +75,6 @@ def check_revision(db: Connection) -> None:
 def write_transaction(database: str) -> Iterator[Connection]:
     with connect(database) as db:
         # Serialize mutations across ingest, folder edits and embedding backfill.
-        db.execute("SELECT pg_advisory_xact_lock(4411084)")
+        db.execute(WRITE_LOCK_SQL)
         check_revision(db)
         yield db

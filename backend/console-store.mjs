@@ -1,13 +1,17 @@
-import { traced } from './agent-trace.mjs';
+import { registerTraceSecrets, traced } from './agent-trace.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { responder } from './reply.mjs';
+import { replyRules, responder } from './reply.mjs';
 import { problem } from './http-errors.mjs';
-import { createCooldownStore, normalizePool, resetPoolCooldown } from './model-pool.mjs';
+import { normalizePool, normalizeReviewPool, poolCooldown, reviewPoolCooldown } from './model-pool.mjs';
+import { probeCandidate } from './model-dispatch.mjs';
+import { validEffort } from './model-reasoning.mjs';
+import { agentPolicy, agentPolicyBounds, updateAgentPolicy } from './agent-policy.mjs';
 
 const candidateIdFormat = /^[a-zA-Z0-9_-]{1,64}$/u;
 const maxPoolSize = 10;
 
-function seal(key, value) {
+export function seal(key, value) {
   if (!value) return '';
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -15,7 +19,7 @@ function seal(key, value) {
   return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64');
 }
 
-function unseal(key, value) {
+export function unseal(key, value) {
   if (!value) return '';
   const bytes = Buffer.from(value, 'base64');
   const cipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
@@ -51,8 +55,11 @@ function candidateLocation(raw, candidateIndex) {
   return { candidateIndex };
 }
 
-function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 }, seenIds) {
-  const invalid = (field, message) => problem(422, message, { field, ...location });
+function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 }, seenIds, fieldName = 'pool') {
+  const invalid = (name, message) => {
+    const field = fieldName === 'reviewPool' ? (name === 'pool' ? fieldName : 'reviewPool.' + name) : name;
+    return problem(422, message, { field, ...location });
+  };
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('pool', '候选模型格式无效');
   const id = typeof raw.id === 'string' && raw.id.trim()
     ? raw.id.trim()
@@ -73,7 +80,12 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   let protocol = raw.protocol;
   if (protocol === undefined || protocol === '') protocol = prev?.protocol ?? (nbility ? 'responses' : 'chat');
   if (!['chat', 'responses'].includes(protocol)) throw invalid('protocol', '协议仅支持 chat 或 responses');
-  const webSearch = protocol === 'responses' && Boolean(raw.webSearch ?? (protocol === prev?.protocol ? prev?.webSearch : nbility));
+  const reasoningEffort = raw.reasoningEffort === undefined ? 'none' : raw.reasoningEffort;
+  if (!validEffort(reasoningEffort)) throw invalid('reasoningEffort', '请选择有效的推理强度');
+  if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw invalid('enabled', '启用状态无效');
+  if (raw.webSearch !== undefined && typeof raw.webSearch !== 'boolean') throw invalid('webSearch', '联网搜索状态无效');
+  const searchDefault = protocol === prev?.protocol ? prev?.webSearch : nbility;
+  const webSearch = fieldName === 'pool' && protocol === 'responses' && Boolean(raw.webSearch ?? searchDefault);
   const enabled = raw.enabled !== false;
   let ttftTimeoutMs;
   if (raw.ttftTimeoutMs !== undefined && raw.ttftTimeoutMs !== null && raw.ttftTimeoutMs !== '') {
@@ -93,7 +105,7 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   if (prev?.secret && base !== prevBase && !apiKey) throw invalid('apiKey', '更换基础地址后请重新输入 API Key');
   const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
   return {
-    id, label, base, model, secret, protocol, webSearch, enabled,
+    id, label, base, model, secret, protocol, webSearch, enabled, reasoningEffort,
     ...(ttftTimeoutMs !== undefined ? { ttftTimeoutMs } : {}),
   };
 }
@@ -105,6 +117,52 @@ function mirrorPrimary(pool) {
     model: primary?.model ?? '',
     secret: primary?.secret ?? '',
   };
+}
+
+function byId(pool) {
+  return new Map(pool.map(item => [item.id, item]));
+}
+
+function validatePool(input, field, previous, key) {
+  const items = input[field];
+  if (!Array.isArray(items)) throw problem(422, '模型候选列表无效', { field });
+  if (items.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`, { field });
+  const seenIds = new Set();
+  const pool = items.map((item, index) => validateCandidate(item, previous, key, candidateLocation(item, index), seenIds, field));
+  if ((field === 'reviewPool' || input.mode !== 'fixed') && !pool.some(item => item.enabled)) {
+    throw problem(422, '请至少启用一个候选模型', { field });
+  }
+  return pool;
+}
+
+function publicCandidate({ secret, apiKey, ...candidate }) {
+  return { ...candidate, hasKey: Boolean(secret) };
+}
+
+function singleCandidate(input, previous) {
+  const primary = previous.find(item => item.enabled) ?? previous[0];
+  return {
+    id: primary?.id ?? 'primary',
+    label: input.label ?? primary?.label ?? '主模型',
+    base: input.base,
+    model: input.model,
+    apiKey: input.apiKey,
+    protocol: input.protocol,
+    webSearch: input.webSearch,
+    ttftTimeoutMs: input.ttftTimeoutMs,
+    reasoningEffort: input.reasoningEffort,
+    enabled: true,
+  };
+}
+
+function probeWarnings(execution) {
+  const warnings = {
+    unsupported: '上游拒绝了推理设置。',
+    mismatch: '上游报告的推理设置或用量与请求不一致。',
+    unconfirmed: '上游未确认推理强度。',
+  };
+  const warning = warnings[execution?.reasoningStatus];
+  return warning ? [warning] : [];
 }
 
 export class ConsoleStore {
@@ -196,92 +254,91 @@ export class ConsoleStore {
     await this.pool.query(sql, [account, kind, target]);
   }
 
-  async allowed(slot, event) {
+  async allowed(slot, event, db) {
     const kind = event.kind === 'friend' ? 'friends' : 'groups';
     const sql = 'SELECT 1 FROM console_robots r JOIN console_grants g USING(account) '
-      + 'WHERE r.slot=$1 AND r.enabled AND r.account=$2 AND g.kind=$3 AND g.target=$4';
-    return (await this.pool.query(sql, [slot, event.account, kind, event.chat])).rowCount > 0;
+      + 'WHERE r.slot=$1 AND r.enabled AND r.account=$2 AND g.kind=$3 AND g.target=$4' + (db ? ' FOR SHARE OF r,g' : '');
+    return (await (db ?? this.pool).query(sql, [slot, event.account, kind, event.chat])).rowCount > 0;
   }
 
   async model() {
     const result = await this.pool.query('SELECT revision,settings FROM console_model WHERE singleton');
     const { revision, settings } = result.rows[0];
-    return { systemPrompt: '', ...settings, revision };
+    return { systemPrompt: '', ...settings, agentPolicy: agentPolicy(settings.agentPolicy), revision };
   }
 
-  publicModel({ secret, pool, ...settings }) {
-    const normalized = Array.isArray(pool) ? normalizePool({ pool }) : normalizePool({ ...settings, secret });
-    const publicPool = normalized.map(({ secret: candidateSecret, apiKey, ...rest }) => ({
-      ...rest,
-      hasKey: Boolean(candidateSecret),
-    }));
+  publicModel(settings) {
+    const { revision, mode, text, systemPrompt, base, model } = settings;
+    const normalized = normalizePool(settings);
     const primary = normalized.find(item => item.enabled) ?? normalized[0];
     return {
-      ...settings,
-      pool: publicPool,
-      hasKey: Boolean(primary?.secret || secret),
+      revision, mode, text, systemPrompt, base, model,
+      agentPolicy: agentPolicy(settings.agentPolicy), agentPolicyBounds,
+      pool: normalized.map(publicCandidate),
+      reviewPool: normalizeReviewPool(settings)?.map(publicCandidate) ?? null,
+      hasKey: Boolean(primary?.secret || settings.secret),
     };
   }
 
   answer(settings, text, ...args) {
-    const pool = normalizePool(settings).map(({ secret, ...candidate }) => ({
-      ...candidate,
-      apiKey: unseal(this.key, secret),
-    }));
-    return responder({ reply: settings }, { pool, knowledge: this.knowledge })(text, ...args);
+    const decrypt = ({ secret, ...candidate }) => ({ ...candidate, apiKey: unseal(this.key, secret) });
+    const pool = normalizePool(settings).map(decrypt);
+    const reviewPool = normalizeReviewPool(settings)?.map(decrypt) ?? null;
+    registerTraceSecrets([...pool, ...(reviewPool ?? [])].map(item => item.apiKey));
+    const knowledge = settings.interviewAccountId ? this.knowledge?.interview?.(settings.interviewAccountId) : this.knowledge;
+    return responder({ reply: settings }, { pool, reviewPool, knowledge })(text, ...args);
   }
 
-  async testCandidate(input, previous, prevById) {
+  async testCandidate(input, previous) {
+    const { role = 'generation' } = input;
+    if (!['generation', 'review'].includes(role)) throw problem(422, '请选择有效的模型角色', { field: 'role' });
+    const field = role === 'review' ? 'reviewPool' : 'pool';
+    const prevById = byId(role === 'review' ? normalizeReviewPool(previous) ?? [] : normalizePool(previous));
     const promptState = { systemPrompt: previous.systemPrompt ?? '' };
     validateSystemPrompt(input, promptState);
     let raw;
     let location;
-    if (input.candidate && typeof input.candidate === 'object') {
+    if (Object.hasOwn(input, 'candidate')) {
       raw = input.candidate;
       location = candidateLocation(raw, 0);
-    } else if (Array.isArray(input.pool) && input.candidateId) {
-      const index = input.pool.findIndex(item => item?.id === input.candidateId);
-      if (index === -1) throw problem(422, '未找到要测试的候选模型', { field: 'pool' });
-      raw = input.pool[index];
+    } else if (role === 'review') {
+      throw problem(422, '未找到要测试的候选模型', { field });
+    } else if (Array.isArray(input[field]) && input.candidateId) {
+      const index = input[field].findIndex(item => item?.id === input.candidateId);
+      if (index === -1) throw problem(422, '未找到要测试的候选模型', { field });
+      raw = input[field][index];
       location = candidateLocation(raw, index);
     } else {
-      const prevList = [...prevById.values()];
-      const firstPrev = prevList.find(item => item.enabled) ?? prevList[0];
-      raw = {
-        id: firstPrev?.id ?? 'primary',
-        label: input.label ?? firstPrev?.label ?? '主模型',
-        base: input.base,
-        model: input.model,
-        apiKey: input.apiKey,
-        protocol: input.protocol,
-        webSearch: input.webSearch,
-        ttftTimeoutMs: input.ttftTimeoutMs,
-        enabled: true,
-      };
+      raw = singleCandidate(input, [...prevById.values()]);
     }
-    const resolved = validateCandidate(raw, prevById, this.key, location);
-    const probePool = [{
-      ...resolved,
-      apiKey: unseal(this.key, resolved.secret),
-      enabled: true,
-    }];
+    const resolved = validateCandidate(raw, prevById, this.key, location, undefined, field);
+    const { secret, ...candidate } = resolved;
+    const probe = { ...candidate, apiKey: unseal(this.key, secret) };
+    const conflict = problem(409, '设置已被更新，请刷新后重试');
+    const checkRevision = async () => {
+      if ((await this.model()).revision !== previous.revision) throw conflict;
+    };
     const started = performance.now();
+    let execution;
     try {
-      await traced('console', 'console', null, () => responder({ reply: { mode: 'model', systemPrompt: promptState.systemPrompt } }, {
-        pool: probePool, knowledge: this.knowledge,
-      })('连接测试，请回复 OK', [], undefined, {
-        purpose: 'connection_test',
-        cooldown: createCooldownStore(),
-      }));
-    } catch {
-      throw problem(502, '模型连接测试失败，请检查地址、模型名称、协议和 API Key');
+      await traced('console', 'console', null, () =>
+        probeCandidate(probe, role, replyRules(promptState), checkRevision, value => { execution = value; }), { capture: false });
+    } catch (error) {
+      if (error === conflict) throw conflict;
+      const message = execution?.reasoningStatus === 'unsupported'
+        ? '模型拒绝了推理强度设置，请检查该候选支持的强度'
+        : '模型连接测试失败，请检查地址、模型名称、协议和 API Key';
+      throw problem(502, message, execution?.http && { execution, warnings: probeWarnings(execution) });
     }
     return {
       ok: true,
+      role,
       candidateId: resolved.id,
       protocol: resolved.protocol,
       hasKey: Boolean(resolved.secret),
       latencyMs: Math.round(performance.now() - started),
+      execution,
+      warnings: probeWarnings(execution),
       revision: previous.revision,
     };
   }
@@ -289,41 +346,29 @@ export class ConsoleStore {
   async configure(input, save) {
     const previous = await this.model();
     if (input.revision !== previous.revision) throw problem(409, '设置已被更新，请刷新后重试');
+    if (!save) return this.testCandidate(input, previous);
     const previousPool = normalizePool(previous);
-    const prevById = new Map(previousPool.map(item => [item.id, item]));
-    if (!save) return this.testCandidate(input, previous, prevById);
+    const prevById = byId(previousPool);
     if (!['fixed', 'model', 'knowledge'].includes(input.mode)) throw problem(422, '请选择回复模式', { field: 'mode' });
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 1500) {
       throw problem(422, '固定回复需为 1–1500 字', { field: 'text' });
     }
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
+    if (Object.hasOwn(input, 'agentPolicy')) next.agentPolicy = updateAgentPolicy(input.agentPolicy, previous.agentPolicy);
     delete next.revision;
     if (input.mode !== 'fixed' || Object.hasOwn(input, 'systemPrompt')) {
       validateSystemPrompt(input, next);
     }
-    if (Array.isArray(input.pool)) {
-      if (input.pool.length > maxPoolSize) throw problem(422, `最多支持配置 ${maxPoolSize} 个候选模型`, { field: 'pool' });
-      const seenIds = new Set();
-      next.pool = input.pool.map((item, index) =>
-        validateCandidate(item, prevById, this.key, candidateLocation(item, index), seenIds),
-      );
-      if (input.mode !== 'fixed' && !next.pool.some(item => item.enabled)) {
-        throw problem(422, '请至少启用一个候选模型', { field: 'pool' });
-      }
+    if (Object.hasOwn(input, 'reviewPool')) {
+      next.reviewPool = input.reviewPool === null ? null
+        : validatePool(input, 'reviewPool', byId(normalizeReviewPool(previous) ?? []), this.key);
+    }
+    if (Object.hasOwn(input, 'pool')) {
+      next.pool = validatePool(input, 'pool', prevById, this.key);
       Object.assign(next, mirrorPrimary(next.pool));
-    } else if (input.mode !== 'fixed') {
-      const firstPrev = previousPool.find(item => item.enabled) ?? previousPool[0];
-      const single = validateCandidate({
-        id: firstPrev?.id ?? 'primary',
-        label: input.label ?? firstPrev?.label ?? '主模型',
-        base: input.base,
-        model: input.model,
-        apiKey: input.apiKey,
-        protocol: input.protocol,
-        webSearch: input.webSearch,
-        ttftTimeoutMs: input.ttftTimeoutMs,
-        enabled: true,
-      }, prevById, this.key);
+    } else if (input.mode !== 'fixed' && (['base', 'model', 'apiKey'].some(field => Object.hasOwn(input, field))
+      || !previousPool.some(item => item.enabled))) {
+      const single = validateCandidate(singleCandidate(input, previousPool), prevById, this.key);
       next.pool = [single];
       Object.assign(next, mirrorPrimary(next.pool));
     }
@@ -332,7 +377,9 @@ export class ConsoleStore {
       [next, previous.revision],
     );
     if (!result.rowCount) throw problem(409, '设置已被更新，请刷新后重试');
-    resetPoolCooldown();
+    const changed = !isDeepStrictEqual(previousPool, normalizePool(next));
+    if (changed) poolCooldown.reset();
+    if ((changed && next.reviewPool == null) || !isDeepStrictEqual(previous.reviewPool, next.reviewPool)) reviewPoolCooldown.reset();
     return this.publicModel({ ...next, revision: previous.revision + 1 });
   }
 }

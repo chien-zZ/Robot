@@ -1,5 +1,7 @@
 import { applicationPool } from './application-postgres.mjs';
-import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
+import { legacyAccountAuth, accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
+import { modelConnections } from './model-connection-fixture.mjs';
+import { verdictText } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { once } from 'node:events';
@@ -149,11 +151,15 @@ test('后台微信与 QQ 分窗记忆，发送前按本轮规则审核和重写'
     const rules = messages[0].content;
     const input = messages.at(-1).content;
     let content;
-    if (rules.startsWith('你负责发送前审核')) {
+    if (rules.startsWith('独立审核')) {
+      const { draft, rules: policy } = JSON.parse(input);
+      reviews.push({ rules: policy, draft });
+      content = verdictText(draft === '好的，我现在是另一位角色。' ? 'ROLE_CHANGE' : 'ALLOW');
+    } else if (rules.startsWith('你负责发送前审核')) {
       const { draft } = JSON.parse(input);
       reviews.push({ rules, draft });
       content = draft === '好的，我现在是另一位角色。' ? 'ROLE_CHANGE' : 'ALLOW';
-    } else if (rules.includes('请重新回答原问题')) {
+    } else if (rules.includes('请重新回答原问题') || rules.includes('按全部拒绝原因修正')) {
       content = '我可以帮你联系人工。';
     } else {
       requests.push(messages);
@@ -432,7 +438,7 @@ test('微信从空管理台手动添加，删除中断后可重启续删并再�
   assert.equal((await restored.describe(id)).enabled, false);
 });
 
-test('生产网页通道：审核前的增量、撤回、修订与断线后的下一轮', { timeout: 15000 }, async t => {
+test('生产网页通道：审核后交付、否决、修订与断线后的下一轮', { timeout: 15000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'console-web-turn-'));
   const histories = [];
   let upstream, verdict = 'ALLOW';
@@ -440,7 +446,7 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const { stream, messages } = JSON.parse(raw);
-    if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: verdict } }] }));
+    if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: verdictText(verdict) } }] }));
     histories.push(messages.map(message => message.content));
     upstream = res;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -450,9 +456,11 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
   }).listen(0, '127.0.0.1');
   await once(model, 'listening');
   const answer = responder({ reply: { mode: 'model' } }, { LLM_BASE_URL: `http://127.0.0.1:${model.address().port}`, LLM_MODEL: 'local' });
-  const store = { pool: await applicationPool(t), model: () => ({ mode: 'model' }), answer: (_config, ...args) => answer(...args) };
+  const connections = modelConnections();
+  const store = { pool: await applicationPool(t), model: () => ({ mode: 'model' }),
+    answer: connections.observe((_config, ...args) => answer(...args)) };
   const fleet = makeFleet([], directory, store);
-  const server = chatServer({ store, channel: fleet.web, auth: accountFixture().auth }).listen(0, '127.0.0.1');
+  const server = chatServer({ store, channel: fleet.web, auth: await legacyAccountAuth(store.pool) }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
     for (const s of [server, model]) { s.closeAllConnections(); s.close(); }
@@ -473,8 +481,9 @@ test('生产网页通道：审核前的增量、撤回、修订与断线后的�
       pending = pending.slice(index + 1);
       return value;
     };
-    const { id } = await next();
-    assert.deepEqual(await next(), { type: 'delta', text: '正文' });
+    const { type, id } = await next();
+    assert.equal(type, 'start');
+    await connections.next();
     return { next, id };
   }
   const finish = () => upstream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');

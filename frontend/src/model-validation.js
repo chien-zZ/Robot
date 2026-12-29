@@ -1,4 +1,8 @@
-export const CANDIDATE_FIELDS = new Set(['label', 'base', 'model', 'protocol', 'ttftTimeoutMs', 'apiKey']);
+import { AGENT_POLICY_FIELDS } from './model-agent-policy.js';
+
+export const CANDIDATE_FIELDS = new Set([
+  'label', 'base', 'model', 'protocol', 'reasoningEffort', 'ttftTimeoutMs', 'apiKey',
+]);
 const GENERAL_FIELDS = new Set(['mode', 'text', 'systemPrompt']);
 
 function controlTarget(node) {
@@ -23,10 +27,21 @@ function resolveCandidate(candidates, error) {
   return null;
 }
 
-export function locateModelValidationError(error, candidates) {
+export function candidateField(error, role) {
   const field = typeof error?.field === 'string' ? error.field : '';
+  if (role !== 'review') return field;
+  if (field === 'reviewPool') return 'pool';
+  return field.replace(/^reviewPool\./, '');
+}
+
+export function locateModelValidationError(error, candidates, role) {
+  const field = candidateField(error, role);
   if (!field) return null;
   if (GENERAL_FIELDS.has(field)) return { scope: 'general', field };
+  if (field === 'agentPolicy') return { scope: 'agentPolicy', field: 'agentPolicy' };
+  if (field.startsWith('agentPolicy.') && AGENT_POLICY_FIELDS.has(field.slice('agentPolicy.'.length))) {
+    return { scope: 'agentPolicy', field };
+  }
   const hasCandidateKey = Number.isInteger(error.candidateIndex) || Boolean(error.candidateId);
   if (CANDIDATE_FIELDS.has(field) || field === 'id' || (field === 'pool' && hasCandidateKey)) {
     const match = resolveCandidate(candidates, error);
@@ -43,10 +58,11 @@ export function locateModelValidationError(error, candidates) {
   return null;
 }
 
-export function clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCard) {
+export function clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCard, policyCtrl) {
   controlTarget(mode)?.removeAttribute('aria-invalid');
-  text.removeAttribute('aria-invalid');
-  prompt.removeAttribute('aria-invalid');
+  text?.removeAttribute('aria-invalid');
+  prompt?.removeAttribute('aria-invalid');
+  policyCtrl?.clearError?.();
   for (const item of state.candidates) {
     if (!item.invalidField && item.statusSource !== 'validation') continue;
     item.invalidField = '';
@@ -59,9 +75,16 @@ export function clearSaveValidationErrors(state, poolList, mode, text, prompt, s
   }
 }
 
-export function applySaveValidationError({ state, poolList, mode, text, prompt, feedback, error, syncCard }) {
+export function applySaveValidationError({
+  state, poolList, mode, text, prompt, policyCtrl, feedback, error, syncCard,
+}) {
   const message = error.message;
-  const located = locateModelValidationError(error, state.candidates);
+  const located = locateModelValidationError(error, state.candidates, state.role);
+  if (located?.scope === 'agentPolicy') {
+    policyCtrl?.showError?.(located.field, message);
+    feedback.textContent = message;
+    return;
+  }
   if (located?.scope === 'candidate') {
     const item = state.candidates[located.candidateIndex];
     if (item) {
@@ -69,6 +92,7 @@ export function applySaveValidationError({ state, poolList, mode, text, prompt, 
       item.statusTone = 'error';
       item.statusSource = 'validation';
       item.statusText = message;
+      item.testReport = null;
       syncCard(poolList, item);
       const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === item.id);
       const fieldNode = located.field ? controlTarget(card?.querySelector(`[data-field="${located.field}"]`)) : card;

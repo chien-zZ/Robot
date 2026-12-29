@@ -342,7 +342,10 @@ function PasswordForm({ onChangePassword, onClose }) {
   );
 }
 
+export const CONNECTIONS_TITLE = '授权列表';
+
 const MODAL_TITLES = {
+  connections: CONNECTIONS_TITLE,
   profile: '个人资料',
   avatar: '更换头像',
   password: '修改密码',
@@ -350,7 +353,7 @@ const MODAL_TITLES = {
 
 export function AccountModalHost({
   modalEl, sessionKey, activeModal, account, profile, profileState, profileError,
-  onRetryProfile, onSaveProfile, onUploadAvatar, onChangePassword, onClose,
+  onRetryProfile, onSaveProfile, onUploadAvatar, onChangePassword, onClose, connections,
 }) {
   const title = MODAL_TITLES[activeModal] || '';
   return (
@@ -366,6 +369,7 @@ export function AccountModalHost({
       getContainer={modalEl ? () => modalEl : undefined}
       classNames={MODAL_CLASS_NAMES}
     >
+      {activeModal === 'connections' ? connections : null}
       {activeModal === 'profile' ? (
         <ProfileForm
           key={`profile-${sessionKey}`}

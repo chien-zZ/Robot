@@ -599,3 +599,88 @@ test('管理端与对话端登录兼容旧版历史密码（超长、短密、�
     assert.deepEqual(logins, [{ email: 'legacy@example.test', password: item.password }]);
   }
 });
+
+test('管理端与对话端在登录或 /api/me 返回 mustChangePassword 时立即阻断受保护内容并完成强制改密', async t => {
+  // 1) Admin login returns mustChangePassword: true -> zero protected requests before password change
+  const adminSeen = [];
+  const adminPwdPosts = [];
+  let failCurrentOnce = true;
+  const admin = mountPage(t, {
+    html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/',
+    fetchImpl: async (url, init) => {
+      adminSeen.push(url);
+      if (url === '/api/me') return json({ message: '请登录账号' }, 401);
+      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
+      if (url === '/api/login') {
+        return json({ id: 'u1', email: 'reset-user@example.test', role: 'user', mustChangePassword: true });
+      }
+      if (url === '/api/me/password' && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        adminPwdPosts.push(body);
+        if (failCurrentOnce) {
+          failCurrentOnce = false;
+          return json({ message: '当前密码错误。', field: 'currentPassword' }, 422);
+        }
+        return json({ ok: true });
+      }
+      return json({ message: 'should not call ' + url }, 500);
+    },
+  });
+  await tick();
+  admin.document.querySelector('#auth-email').value = 'reset-user@example.test';
+  admin.document.querySelector('#auth-password').value = 'TempPass-2026!';
+  admin.document.querySelector('#credentials').dispatchEvent(new admin.window.Event('submit', { cancelable: true }));
+  await tick();
+  assert.equal(admin.document.querySelector('#shell').hidden, true);
+  assert.deepEqual(admin.navigated, []);
+  assert.match(admin.document.querySelector('#login-title').textContent, /请先更改临时密码/);
+  assert.equal(adminSeen.some(u => u.includes('/api/bots') || u.includes('/api/me/profile') || u.includes('/api/admin/users')), false);
+
+  // Same as temporary password is rejected locally
+  admin.document.querySelector('#auth-temp-password').value = 'TempPass-2026!';
+  admin.document.querySelector('#auth-new-password').value = 'TempPass-2026!';
+  admin.document.querySelector('#auth-confirm-password').value = 'TempPass-2026!';
+  admin.document.querySelector('#credentials').dispatchEvent(new admin.window.Event('submit', { cancelable: true }));
+  assert.match(admin.document.querySelector('#auth-new-password-error').textContent, /不能与临时密码相同/);
+  assert.equal(adminPwdPosts.length, 0);
+
+  // Server 422 field error maps to currentPassword, then retry succeeds -> returns to login prefilled
+  admin.document.querySelector('#auth-new-password').value = 'BrandNew-2026!';
+  admin.document.querySelector('#auth-confirm-password').value = 'BrandNew-2026!';
+  admin.document.querySelector('#credentials').dispatchEvent(new admin.window.Event('submit', { cancelable: true }));
+  await tick();
+  assert.match(admin.document.querySelector('#auth-temp-password-error').textContent, /当前密码错误/);
+
+  admin.document.querySelector('#credentials').dispatchEvent(new admin.window.Event('submit', { cancelable: true }));
+  await tick();
+  assert.deepEqual(adminPwdPosts.at(-1), { currentPassword: 'TempPass-2026!', newPassword: 'BrandNew-2026!' });
+  assert.match(admin.document.querySelector('#login-title').textContent, /登录回声/);
+  assert.equal(admin.document.querySelector('#auth-email').value, 'reset-user@example.test');
+  assert.match(admin.document.querySelector('#auth-status').textContent, /请使用新密码重新登录/);
+
+  // 2) Chat /api/me returns mustChangePassword: true -> zero protected chat/profile requests + logout works
+  const chatSeen = [];
+  let chatLogoutCalls = 0;
+  const chat = mountPage(t, {
+    html: chatHtml, bundle: chatBundle, url: 'http://127.0.0.1:9090/',
+    fetchImpl: async url => {
+      chatSeen.push(url);
+      if (url === '/api/me') return json({ id: 'u2', email: 'chat-temp@example.test', role: 'user', mustChangePassword: true });
+      if (url === '/api/auth/config') return json({ adminUrl: 'http://127.0.0.1:8080/admin' });
+      if (url === '/api/logout') {
+        chatLogoutCalls += 1;
+        return json({ ok: true });
+      }
+      return json({ message: 'should not call ' + url }, 500);
+    },
+  });
+  await tick();
+  assert.equal(chat.document.querySelector('main.chat').hidden, true);
+  assert.match(chat.document.querySelector('#login-title').textContent, /请先更改临时密码/);
+  assert.equal(chatSeen.some(u => u.includes('/api/chat') || u.includes('/api/me/profile')), false);
+  chat.document.querySelector('#auth-password-logout').click();
+  await tick();
+  assert.equal(chatLogoutCalls, 1);
+  assert.match(chat.document.querySelector('#login-title').textContent, /登录回声/);
+  assert.match(chat.document.querySelector('#auth-status').textContent, /已退出登录/);
+});

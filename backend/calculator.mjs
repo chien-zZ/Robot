@@ -1,7 +1,18 @@
 import { ToolError, toolFailure, toolSuccess } from './tool-result.mjs';
 
 const dayMs = 86_400_000;
+const decimalToken = /^(?:\d+(?:\.\d*)?|\.\d+)$/u;
 const dateField = { type: 'string', description: '公历日期 YYYY-MM-DD。涉及今天时先调用 get_current_time。' };
+export const calculateToolName = 'calculate';
+const output = (fields, optional) => ({ type: 'object', properties: { ...fields, ...optional },
+  required: Object.keys(fields), additionalProperties: false });
+const string = { type: 'string' };
+export const calculatorResultSchemas = {
+  [calculateToolName]: output({ expression: string, result: { type: ['number', 'string'] }, rounded: { type: 'boolean' } },
+    { formattedResult: string }),
+  add_days: output({ date: string, weekday: string }),
+  days_between: output({ days: { type: 'integer' } }),
+};
 
 function definition(name, description, properties, required) {
   return { type: 'function', name, description, strict: false,
@@ -9,7 +20,7 @@ function definition(name, description, properties, required) {
 }
 
 export const calculatorTools = [
-  definition('calculate', '计算十进制四则表达式，支持括号和后缀百分号。按指定小数位四舍五入，金额按分取两位。'
+  definition(calculateToolName, '计算十进制四则表达式，支持括号和后缀百分号。按指定小数位四舍五入，金额按分取两位。'
     + '结果可能是数字或为保留精度的十进制字符串；若有 formattedResult，显示时使用它。',
     { expression: { type: 'string', description: '例如 268 * 85% / 3。百分号表示除以 100。' },
       decimalPlaces: { type: 'integer', minimum: 0, maximum: 12, description: '保留小数位数。默认最多 12 位。' } }, ['expression']),
@@ -33,15 +44,34 @@ function combine(left, op, right) {
   }
 }
 
-function evaluate(expression) {
+export function normalizeNumericText(text) {
+  // Width variants and decimal digits can normalize. Compatibility numerals such as ² retain their meaning.
+  return text.replace(/[\u3000\uFF01-\uFF5E\p{Nd}−]/gu, char => char === '−' ? '-' : char.normalize('NFKC'));
+}
+
+export function calculationOperands(expression) {
+  const literals = [];
+  try {
+    evaluate(expression, literals);
+  } catch (error) {
+    if (error instanceof ToolError) return [];
+    throw error;
+  }
+  return literals.map(({ decimal, negative, percent }) =>
+    percent > 1 ? null : (negative ? '-' : '') + decimal + (percent ? '%' : ''));
+}
+
+function evaluate(expression, literals) {
   if (typeof expression !== 'string' || expression.length > 256) throw new ToolError('INVALID_EXPRESSION', '请输入 256 字符以内的算式。');
-  const normalized = expression.normalize('NFKC').replaceAll('×', '*').replaceAll('÷', '/').replaceAll('−', '-');
+  const normalized = normalizeNumericText(expression).replaceAll('×', '*').replaceAll('÷', '/');
   const tokens = normalized.match(/\d+(?:\.\d*)?|\.\d+|[^\s]/gu) ?? [];
   let pos = 0;
   function operand() {
     const token = tokens[pos++];
+    const start = literals?.length;
     if (token === '+' || token === '-') {
       const [n, d] = operand();
+      if (token === '-' && literals && literals.length === start + 1) literals[start].negative = !literals[start].negative;
       return [token === '-' ? -n : n, d];
     }
     let fraction;
@@ -49,13 +79,16 @@ function evaluate(expression) {
       fraction = parse(1);
       if (tokens[pos++] !== ')') throw new ToolError('INVALID_EXPRESSION', '算式的括号不匹配。');
     } else {
-      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(token)) throw new ToolError('INVALID_EXPRESSION', '算式中需要数字或括号。');
+      if (!decimalToken.test(token)) throw new ToolError('INVALID_EXPRESSION', '算式中需要数字或括号。');
       const [whole, decimal = ''] = token.split('.');
       fraction = [BigInt(whole + decimal), 10n ** BigInt(decimal.length)];
+      literals?.push({ decimal: token.replace(/\.$/u, ''), negative: false, percent: 0 });
     }
     if (tokens[pos] === '%') {
       pos++;
       fraction[1] *= 100n;
+      // A sign or percentage on a compound expression is an operation on the result, not on each literal.
+      if (literals && literals.length === start + 1) literals[start].percent++;
     }
     return fraction;
   }
@@ -108,7 +141,7 @@ export function runCalculation(name, args) {
     const tool = calculatorTools.find(entry => entry.name === name);
     if (!tool || !args || typeof args !== 'object' || Array.isArray(args) ||
         Object.keys(args).some(key => !Object.hasOwn(tool.parameters.properties, key))) throw new ToolError('INVALID_ARGUMENTS', '计算参数无效。');
-    if (name === 'calculate') return toolSuccess(name, calculate(args));
+    if (name === calculateToolName) return toolSuccess(name, calculate(args));
     if (name === 'days_between') return toolSuccess(name, { days: (parseDate(args.endDate) - parseDate(args.startDate)) / dayMs });
     if (!Number.isSafeInteger(args.days)) throw new ToolError('INVALID_ARGUMENTS', '自然日偏移须为整数。');
     const date = new Date(parseDate(args.date) + args.days * dayMs);

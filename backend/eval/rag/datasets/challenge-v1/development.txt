@@ -1,0 +1,11 @@
+id|question|probe|first|second|facts
+C01|我司异地调动安置补贴的申请时限是多久，周转房能住多长时间？|周转房|move.submit|housing.stay|报到后30天内申请、每户限住六周
+C02|我司单人搬迁的异地调动安置补贴上限是多少，搬家托运免费几公斤？|搬家托运|move.cap|freight.weight|3500元、每人三十公斤
+C03|申请我司异地调动安置补贴要交什么租房凭证，租赁备案去哪办？|租赁备案|move.proof|rental.stamp|备案合同、园区物业服务中心
+C04|家属随迁的异地调动安置补贴在我司由谁复核，孩子的入学咨询找谁？|入学咨询|move.review|family.child|调入地人事经理、教育联络岗
+C05|我司计划外课程走外部培训费用报销要先找谁批准，学时录入归谁管？|学时录入|course.plan|study.hours|学习发展部事前批准、参训人本人
+C06|按我司外部培训费用报销规定，发票抬头填什么，税号在哪查？|税号|course.invoice|finance.vat|签约主体全称、财务门户企业名录
+C07|我司外部培训费用报销跨年结算的截止日是哪天，结业证书的电子版交给谁？|结业证书|course.cutoff|records.certificate|次年1月15日、部门档案员
+C08|我司办公设备送修申请属于紧急维修时要电话通知谁，备用机最多能借多久？|备用机|repair.emergency|loan.period|值班工程师、七天
+C09|我司办公设备送修申请在保修期内要附什么，工作日服务台收件到几点？|服务台|repair.warranty|support.window|购机凭证、工作日十八点
+C10|我司办公设备送修申请选异地寄修的话运费谁出，数据备份最迟何时完成？|数据备份|repair.remote|security.backup|资产组、机器离开工位前

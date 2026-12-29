@@ -253,15 +253,19 @@ test('启用开关切换主用标记、顺序边界禁用、最大候选上限�
   toggle1.onchange();
   const afterDisable = ui.view.querySelectorAll('.pool-card');
   assert.equal(afterDisable[0].dataset.enabled, 'false');
-  assert.equal(afterDisable[0].querySelector('.pool-rank').textContent, '#1');
+  assert.equal(afterDisable[0].querySelector('.pool-rank').textContent, '#1 已停用');
+  assert.equal(afterDisable[0].querySelector('.pool-rank').dataset.role, 'disabled');
   assert.equal(afterDisable[1].querySelector('.pool-rank').textContent, '#2 主用');
   assert.equal(afterDisable[1].querySelector('.pool-rank').dataset.primary, 'true');
+  assert.equal(afterDisable[1].querySelector('.pool-rank').dataset.role, 'primary');
 
   // Reorder down moves candidate 1 below candidate 2
   afterDisable[0].querySelector('button[aria-label="下移候选 1"]').click();
   const afterMove = ui.view.querySelectorAll('.pool-card');
   assert.equal(afterMove[0].dataset.id, 'cand-2');
+  assert.equal(afterMove[0].querySelector('.pool-rank').textContent, '#1 主用');
   assert.equal(afterMove[1].dataset.id, 'cand-1');
+  assert.equal(afterMove[1].querySelector('.pool-rank').textContent, '#2 已停用');
 
   // Stale in-flight test resolved after save does not overwrite fresh saved card status
   afterMove[0].querySelector('button[data-action=test]').click();

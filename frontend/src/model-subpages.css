@@ -1,0 +1,249 @@
+/* Model Settings Sub-Navigation & Secondary Routes */
+.model-pages {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  max-width: 100%;
+  padding: .25rem;
+  margin-block-end: var(--space-md);
+  border: 1px solid var(--separator);
+  border-radius: calc(var(--control-radius) + .25rem);
+  background: var(--bg-subtle);
+}
+
+.model-pages a {
+  display: grid;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 2.375rem;
+  padding-inline: clamp(.5rem, 2.2vw, 1.125rem);
+  border-radius: var(--control-radius);
+  color: var(--text-secondary);
+  font-size: .9rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.model-pages a:hover {
+  background: var(--hover-bg);
+  color: var(--text-primary);
+}
+
+.model-pages a[aria-current],
+.model-pages a[aria-current]:hover {
+  background: var(--bg-elevated);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
+@media (prefers-color-scheme: dark) {
+  .model-pages a[aria-current],
+  .model-pages a[aria-current]:hover {
+    background: var(--selected-bg);
+    box-shadow: inset 0 0 0 1px var(--accent-ring);
+  }
+}
+
+.model-placeholder h2 {
+  margin: 0;
+  padding-block-end: 0;
+  border-block-end: 0;
+}
+
+.model-readonly h2 {
+  margin-block-end: var(--space-md);
+}
+
+.model .model-embedding-loading[role=status]:not(:empty) {
+  display: grid;
+  gap: var(--space-sm);
+  margin-block-start: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.model .model-embedding-loading p {
+  margin: 0;
+  font-size: .875rem;
+}
+
+.model .model-embedding-card[role=status]:not(:empty),
+.model .model-embedding-empty[role=status]:not(:empty) {
+  display: grid;
+  gap: var(--space-xs);
+  margin-block-start: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.model .model-embedding-empty p {
+  margin: 0;
+  font-size: .92rem;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.model-embedding-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.model-embedding-name {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: .98rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.model-tag-muted {
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+
+.model .model-embedding-note {
+  color: var(--text-secondary);
+  font-size: .82rem;
+  line-height: 1.5;
+}
+
+.model-debug-desc {
+  margin-block-end: var(--space-md);
+  color: var(--text-secondary);
+  font-size: .875rem;
+  line-height: 1.6;
+}
+
+.model-debug-controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-md);
+}
+
+.model .model-debug-controls label {
+  margin-block-end: 0;
+  flex: 0 1 16rem;
+}
+
+.model .model-debug-controls .select-box {
+  width: 100%;
+}
+
+.model .model-debug-status[role=status][data-state=result]:not(:empty) {
+  display: grid;
+  gap: var(--space-md);
+  margin-block-start: var(--space-lg);
+  padding: var(--space-md);
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-weight: 400;
+}
+
+.model-debug-summary {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.model-debug-result-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.model-debug-result-head strong {
+  font-size: .95rem;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.model-debug-meta {
+  margin: 0;
+  font-size: .82rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.model .model-findings {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-sm);
+}
+
+.model-finding-item {
+  align-content: start;
+  padding: var(--space-sm) .75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  gap: var(--space-xs);
+}
+
+.model-finding-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .25rem;
+}
+
+.model-finding-reason {
+  font-size: .76rem;
+  font-weight: 450;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+@media (pointer: coarse), (max-width: 48rem) {
+  .model-pages a {
+    min-block-size: max(2.75rem, 44px);
+  }
+}
+
+@media (max-width: 48rem) {
+  .model-debug-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-sm);
+  }
+
+  .model-debug-controls button {
+    justify-self: start;
+  }
+
+  .model .model-findings {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+
+  .model-findings .model-finding-item {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-sm);
+    border-radius: 0;
+    padding: var(--space-sm) .75rem;
+  }
+
+  .model-findings .model-finding-item + .model-finding-item {
+    border-block-start: 1px solid var(--separator);
+  }
+
+  .model-findings .model-finding-value {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+  }
+}

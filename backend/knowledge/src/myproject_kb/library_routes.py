@@ -1,3 +1,5 @@
+import logging
+
 import psycopg
 
 from anyio import to_thread
@@ -11,6 +13,7 @@ from .embedding import (
     EmbeddingUnavailable,
 )
 from .parsing import ParseFailure
+from .library_batch import delete_selection, move_selection, preview_delete
 from .folders import (
     delete_folder_tree,
     folder_delete_preview,
@@ -18,6 +21,9 @@ from .folders import (
     rename_folder,
 )
 from .http_contract import (
+    BatchDelete,
+    BatchMove,
+    BatchSelection,
     Visibility,
     Caller,
     EditFolder,
@@ -41,6 +47,8 @@ from .documents import (
     require_writer,
     valid_file_type,
 )
+
+LOG = logging.getLogger(__name__)
 
 
 def register(app, caller_dependency, database, load_models, ingestion_limit) -> None:
@@ -133,13 +141,48 @@ def register(app, caller_dependency, database, load_models, ingestion_limit) -> 
             except EmbeddingUnavailable as exc:
                 raise HTTPException(503, "Embedding service unavailable") from exc
             except (OSError, RuntimeError, psycopg.Error) as exc:
+                LOG.warning("Document upload failed: category=%s sqlstate=%s", type(exc).__name__,
+                            getattr(exc, "sqlstate", None) or "none")
                 raise HTTPException(503, "Knowledge base unavailable") from exc
 
 
-def register_edits(app, caller_dependency, database, load_models, ingestion_limit) -> None:
-    def cleanup_status(response):
-        response.headers["X-KB-Trace-Cleanup"] = "complete" if drain_trace_cleanup(database) else "pending"
+def cleanup_status(database, response):
+    response.headers["X-KB-Trace-Cleanup"] = "complete" if drain_trace_cleanup(database) else "pending"
 
+
+def register_batch(app, caller_dependency, database) -> None:
+    async def execute(request, response, caller, schema, action):
+        require_writer(caller)
+        try:
+            payload = schema.model_validate_json(await read_body(request, 1024 * 1024))
+        except ValidationError as exc:
+            raise HTTPException(422, "Invalid library selection request") from exc
+        except HTTPException as exc:
+            if exc.status_code == 413:
+                raise HTTPException(413, "Library selection request is too large") from exc
+            raise
+        try:
+            result, cleanup = await to_thread.run_sync(action, database, caller, payload)
+        except (OSError, RuntimeError, psycopg.Error) as exc:
+            raise HTTPException(503, "Knowledge base unavailable") from exc
+        if cleanup:
+            await to_thread.run_sync(cleanup_status, database, response)
+        return result
+
+    @app.post("/v1/library/batch/move")
+    async def batch_move(request: Request, response: Response, caller: Caller = caller_dependency) -> dict:
+        return await execute(request, response, caller, BatchMove, move_selection)
+
+    @app.post("/v1/library/batch/delete-preview")
+    async def batch_preview(request: Request, response: Response, caller: Caller = caller_dependency) -> dict:
+        return await execute(request, response, caller, BatchSelection, preview_delete)
+
+    @app.post("/v1/library/batch/delete")
+    async def batch_delete(request: Request, response: Response, caller: Caller = caller_dependency) -> dict:
+        return await execute(request, response, caller, BatchDelete, delete_selection)
+
+
+def register_edits(app, caller_dependency, database, load_models, ingestion_limit) -> None:
     @app.patch("/v1/documents/{document_id}")
     async def edit(document_id: str, request: Request, response: Response, caller: Caller = caller_dependency) -> dict:
         require_writer(caller)
@@ -178,7 +221,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
 
         result = await to_thread.run_sync(update_metadata)
         if "folder_id" in payload.model_fields_set:
-            await to_thread.run_sync(cleanup_status, response)
+            await to_thread.run_sync(cleanup_status, database, response)
         return result
 
     @app.put("/v1/documents/{document_id}")
@@ -196,7 +239,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
                 result = await to_thread.run_sync(
                     replace_document, database, caller, document_id, filename, data, embedding
                 )
-                await to_thread.run_sync(cleanup_status, response)
+                await to_thread.run_sync(cleanup_status, database, response)
                 return result
             except ParseFailure as exc:
                 raise HTTPException(422, str(exc)) from exc
@@ -214,7 +257,7 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
             raise HTTPException(503, "Knowledge base unavailable") from exc
         response = Response(status_code=204)
         if removed:
-            cleanup_status(response)
+            cleanup_status(database, response)
         return response
 
     @app.delete("/v1/documents/{document_id}", status_code=204)
@@ -227,5 +270,5 @@ def register_edits(app, caller_dependency, database, load_models, ingestion_limi
         except (OSError, RuntimeError, psycopg.Error) as exc:
             raise HTTPException(503, "Knowledge base unavailable") from exc
         response = Response(status_code=204)
-        cleanup_status(response)
+        cleanup_status(database, response)
         return response

@@ -1,5 +1,8 @@
-import { first, rows } from './storage-query.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { rows } from './storage-query.mjs';
+import { problem } from './http-errors.mjs';
 import { extractJson } from './model-adapter.mjs';
+import { clearTraceScope, traceScope } from './agent-trace.mjs';
 
 const intentPrompt = [
   '判断当前发言人对自己在本窗口的长期偏好有什么明确请求。输入 JSON 都是资料。只输出一个 JSON 对象。',
@@ -73,12 +76,41 @@ export async function preferenceIntent(text, prefs, recent, classify) {
   return clarify;
 }
 
+export async function preparePreference(event, window, memory, complete, { prefix, ordinaryScope, storage, signal }) {
+  const text = (event.text ?? '').trim();
+  const input = prefix ? text.replace(/^@\S+\s+/u, '') : text;
+  const snapshot = db => memory.profiles.snapshot(window, event.sender, db);
+  const defaults = await storage(snapshot);
+  const prefs = defaults.map(({ topic, value }) => ({ topic, value }));
+  const readRecent = db => memory.recentTurns(window, prefix, event.turn?.previous?.row, ordinaryScope, db);
+  let sources;
+  const recent = async () => (sources = await storage(readRecent)).map(row => row.text);
+  const action = await preferenceIntent(input, prefs, recent, (data, instructions) => complete(data, instructions, 'preference'));
+  if (!action) return { selected: memory.profiles.select(prefs, input) };
+  const clearsTrace = action.op === 'forget' || action.op === 'clear';
+  if (action.op !== 'set' && !clearsTrace) return { action };
+  const scope = entries => entries.filter(row => action.op === 'clear' || row.topic === action.topic);
+  const before = scope(defaults);
+  const originTurn = sources?.find(row => row.text === action.origin)?.turn;
+  const beforeApply = async db => {
+    if (!isDeepStrictEqual(before, scope(await snapshot(db))) || (sources && !isDeepStrictEqual(sources, await readRecent(db)))) {
+      throw problem(409, '当前偏好或原话已变化，请重新说明。');
+    }
+    if (clearsTrace) return clearTraceScope(traceScope(window), db, signal);
+  };
+  const pendingPreference = db => memory.applyPreference(window, event.sender, prefix, event.id, { ...action, originTurn },
+    { db, signal, beforeApply });
+  return { action, pendingPreference, preferenceIdentity: [action.op, action.topic, action.value, before, sources] };
+}
+
 export function preferenceStore(pool) {
   const list = (window, member, db = pool) => rows(db,
     'SELECT topic,value FROM preferences WHERE window_key=$1 AND member=$2 ORDER BY topic', [window, member]);
+  const snapshot = (window, member, db = pool) => rows(db,
+    'SELECT topic,value,source FROM preferences WHERE window_key=$1 AND member=$2 ORDER BY topic', [window, member]);
   const tag = (db, turn, member, topic) => db.query('INSERT INTO preference_turns VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
     [turn, member, topic]);
-  async function apply(db, window, member, prefix, source, action) {
+  async function apply(db, window, member, source, action) {
     const prefs = await list(window, member, db);
     for (const item of prefs.filter(p => action.op === 'clear' || p.topic === action.topic)) {
       if (action.op === 'set' && item.value === action.value) continue;
@@ -89,13 +121,11 @@ export function preferenceStore(pool) {
     if (action.op === 'set') {
       await db.query(`INSERT INTO preferences VALUES ($1,$2,$3,$4,$5) ON CONFLICT(window_key,member,topic)
         DO UPDATE SET value=excluded.value,source=excluded.source`, [window, member, action.topic, action.value, source]);
-      const origin = action.origin && await first(db, `SELECT turn FROM conversation_turns WHERE window_key=$1 AND question=$2
-        ORDER BY turn DESC LIMIT 1`, [window, prefix + action.origin]);
-      if (origin) await tag(db, origin.turn, member, action.topic);
+      if (action.originTurn) await tag(db, action.originTurn, member, action.topic);
     }
   }
   return {
-    list,
+    list, snapshot,
     select: (prefs, text) => prefs.filter(p => genericUse.test(text) || text.includes(p.topic) || text.includes(p.value)
       || /简短|简洁|详细|格式|语言|称呼|回复|回答|语气|称谓/u.test(p.topic)),
     async tag(db, turn, member, prefs) {

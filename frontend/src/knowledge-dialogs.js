@@ -1,10 +1,9 @@
 import { button, element as el } from './ui.js';
+import { enhanceSelect } from './select.js';
 import {
   ACCEPTED_TYPES,
   createFolder,
-  deleteFolder,
   editDocument,
-  folderDeletePreview,
   formatBytes,
   listAllFolders,
   renameFolder,
@@ -13,7 +12,7 @@ import {
   validateUploadFile,
 } from './knowledge-api.js';
 
-function folderTreeOptions(folders) {
+export function folderTreeOptions(folders) {
   const children = new Map();
   for (const folder of folders) {
     const key = folder.parent_id ?? '';
@@ -92,106 +91,6 @@ export function folderNameDialog(ui, onDone) {
       dialog.showModal();
       input.focus();
       input.select();
-    },
-  };
-}
-
-export function deleteFolderDialog(ui, onDone) {
-  const dialog = el('dialog', null, 'confirmation kb-dialog kb-delete-folder-dialog');
-  const heading = el('h2');
-  const summary = el('p', null, 'kb-delete-summary');
-  const listWrap = el('div', null, 'kb-delete-preview');
-  const error = el('p', null, 'kb-dialog-error');
-  error.setAttribute('role', 'alert');
-  const cancel = button('取消', () => dialog.close());
-  const confirm = button('确认删除文件夹', async () => {
-    if (!currentFolder) return;
-    cancel.disabled = confirm.disabled = true;
-    confirm.textContent = '正在删除…';
-    error.textContent = '';
-    try {
-      await deleteFolder(currentFolder.id);
-      dialog.close();
-      if (ui.fresh()) await onDone(currentFolder);
-    } catch (failure) {
-      if (failure.status === 401) { dialog.close(); if (ui.fresh()) ui.fail(failure); }
-      else error.textContent = failure.message;
-    } finally {
-      cancel.disabled = false;
-      confirm.disabled = blocked;
-      confirm.textContent = '确认删除文件夹';
-    }
-  }, 'danger');
-  const actions = el('div', null, 'actions');
-  actions.append(cancel, confirm);
-  dialog.append(heading, summary, listWrap, error, actions);
-  let currentFolder = null;
-  let blocked = false;
-  let token = 0;
-  dialog.oncancel = event => { if (confirm.textContent === '正在删除…') event.preventDefault(); };
-
-  function renderPreview(preview) {
-    blocked = preview.blocked_count > 0;
-    confirm.disabled = blocked;
-    listWrap.replaceChildren();
-    if (preview.document_count === 0 && preview.subfolder_count === 0) {
-      summary.textContent = '该文件夹为空，删除后不会影响其他知识库文档。';
-      return;
-    }
-    const parts = [];
-    if (preview.subfolder_count > 0) parts.push(`${preview.subfolder_count} 个子文件夹`);
-    if (preview.document_count > 0) parts.push(`${preview.document_count} 份文档`);
-    summary.textContent = `删除「${preview.folder.name}」会同步删除其中的 ${parts.join('和 ')}，且无法恢复。`;
-    if (blocked) {
-      error.textContent = `包含 ${preview.blocked_count} 份其他归属者的文档，当前无法删除此文件夹。`;
-    }
-    if (preview.documents.length > 0) {
-      const caption = el('p', '以下文件将被同步删除：', 'kb-preview-caption');
-      const ul = el('ul', null, 'kb-delete-list');
-      for (const doc of preview.documents) {
-        const li = el('li');
-        const pathPrefix = doc.folder_path.length ? `${doc.folder_path.join(' / ')} / ` : '';
-        li.append(el('strong', pathPrefix + doc.name));
-        if (doc.name !== doc.filename) li.append(el('small', doc.filename));
-        ul.append(li);
-      }
-      listWrap.append(caption, ul);
-    } else if (preview.subfolders.length > 0) {
-      const caption = el('p', '以下空子文件夹将被同步删除：', 'kb-preview-caption');
-      const ul = el('ul', null, 'kb-delete-list');
-      for (const sub of preview.subfolders) ul.append(el('li', sub.path.join(' / ')));
-      listWrap.append(caption, ul);
-    }
-  }
-
-  async function loadPreview(folder) {
-    const reqToken = ++token;
-    summary.textContent = '正在检查文件夹内将被同步删除的内容…';
-    listWrap.replaceChildren();
-    error.textContent = '';
-    blocked = true;
-    confirm.disabled = true;
-    try {
-      const preview = await folderDeletePreview(folder.id);
-      if (reqToken !== token || !dialog.open) return;
-      renderPreview(preview);
-    } catch (failure) {
-      if (reqToken !== token || !dialog.open) return;
-      if (failure.status === 401) { dialog.close(); if (ui.fresh()) ui.fail(failure); return; }
-      summary.textContent = '无法获取待删除文件清单。';
-      error.textContent = failure.message;
-      listWrap.replaceChildren(button('重新检查', () => loadPreview(folder)));
-    }
-  }
-
-  return {
-    dialog,
-    open(folder) {
-      currentFolder = folder;
-      heading.textContent = `删除文件夹「${folder.name}」？`;
-      dialog.showModal();
-      cancel.focus();
-      loadPreview(folder);
     },
   };
 }
@@ -279,6 +178,18 @@ export function uploadDialog(ui, onDone) {
   };
 }
 
+function populateFolderSelect(select, options, value = '') {
+  select.replaceChildren();
+  for (const item of options) {
+    const option = el('option', item.label);
+    option.value = item.id;
+    if (item.disabled) option.disabled = true;
+    select.append(option);
+  }
+  select.value = value;
+  select.dispatchEvent(new select.ownerDocument.defaultView.Event('change'));
+}
+
 export function editDocumentDialog(ui, onDone) {
   const dialog = el('dialog', null, 'confirmation kb-dialog');
   const form = el('form', null, 'kb-dialog-form');
@@ -287,9 +198,20 @@ export function editDocumentDialog(ui, onDone) {
   const nameInput = el('input');
   Object.assign(nameInput, { type: 'text', required: true, maxLength: 200 });
   nameField.append(nameInput);
-  const folderField = el('label', '所属文件夹', 'kb-field');
+
+  const folderGroup = el('div', null, 'kb-field');
+  const folderLabel = el('label', '所属文件夹', 'kb-field');
   const folderSelect = el('select');
-  folderField.append(folderSelect);
+  folderSelect.setAttribute('aria-label', '所属文件夹');
+  folderLabel.append(enhanceSelect(folderSelect));
+  const folderStatusRow = el('div', null, 'kb-picker-feedback');
+  folderStatusRow.hidden = true;
+  const folderError = el('p', null, 'kb-dialog-error');
+  folderError.setAttribute('role', 'alert');
+  const retryFolders = button('重试加载目录', () => loadFolders(), 'secondary kb-inline-retry');
+  folderStatusRow.append(folderError, retryFolders);
+  folderGroup.append(folderLabel, folderStatusRow);
+
   const error = el('p', null, 'kb-dialog-error');
   error.setAttribute('role', 'alert');
   const cancel = button('取消', () => dialog.close());
@@ -297,20 +219,54 @@ export function editDocumentDialog(ui, onDone) {
   submit.type = 'submit';
   const actions = el('div', null, 'actions');
   actions.append(cancel, submit);
-  form.append(heading, nameField, folderField, error, actions);
+  form.append(heading, nameField, folderGroup, error, actions);
   dialog.append(form);
+
   let targetDoc = null;
+  let foldersState = 'idle';
+  let loadSeq = 0;
+
+  async function loadFolders() {
+    if (!targetDoc) return;
+    const doc = targetDoc;
+    const seq = ++loadSeq;
+    foldersState = 'loading';
+    folderStatusRow.hidden = true;
+    folderError.textContent = '';
+    populateFolderSelect(folderSelect, [{ id: '', label: '正在加载目录…' }], '');
+    folderSelect.disabled = true;
+    try {
+      const folders = await listAllFolders();
+      if (!dialog.open || seq !== loadSeq || targetDoc?.id !== doc.id) return;
+      populateFolderSelect(folderSelect, folderTreeOptions(folders), doc.folder_id || '');
+      folderSelect.disabled = false;
+      foldersState = 'ready';
+    } catch (failure) {
+      if (!dialog.open || seq !== loadSeq || targetDoc?.id !== doc.id) return;
+      if (failure.status === 401) { dialog.close(); if (ui.fresh()) ui.fail(failure); return; }
+      foldersState = 'error';
+      populateFolderSelect(folderSelect, [{ id: '', label: '目录暂不可用（保持原位置）' }], '');
+      folderSelect.disabled = true;
+      folderError.textContent = `目录列表加载失败，仍可直接保存新名称：${failure.message}`;
+      folderStatusRow.hidden = false;
+    }
+  }
+
   dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
   form.onsubmit = async event => {
     event.preventDefault();
+    if (!targetDoc) return;
     const name = nameInput.value.trim();
     if (!name) { error.textContent = '请输入文档展示名称。'; return; }
-    const folderId = folderSelect.value || null;
     const patch = {};
     if (name !== targetDoc.name) patch.name = name;
-    if (folderId !== (targetDoc.folder_id || null)) patch.folder_id = folderId;
+    if (foldersState === 'ready') {
+      const folderId = folderSelect.value || null;
+      if (folderId !== (targetDoc.folder_id || null)) patch.folder_id = folderId;
+    }
     if (!Object.keys(patch).length) { dialog.close(); return; }
     cancel.disabled = submit.disabled = true;
+    retryFolders.disabled = true;
     submit.textContent = '正在保存…';
     error.textContent = '';
     try {
@@ -322,35 +278,20 @@ export function editDocumentDialog(ui, onDone) {
       else error.textContent = failure.message;
     } finally {
       cancel.disabled = submit.disabled = false;
+      retryFolders.disabled = false;
       submit.textContent = '保存修改';
     }
   };
+
   return {
     dialog,
     async open(doc) {
       targetDoc = doc;
       nameInput.value = doc.name;
       error.textContent = '';
-      folderSelect.replaceChildren(el('option', '正在加载目录…'));
-      folderSelect.disabled = true;
       dialog.showModal();
       nameInput.focus();
-      try {
-        const folders = await listAllFolders();
-        if (!dialog.open || targetDoc?.id !== doc.id) return;
-        folderSelect.replaceChildren();
-        for (const item of folderTreeOptions(folders)) {
-          const option = el('option', item.label);
-          option.value = item.id;
-          folderSelect.append(option);
-        }
-        folderSelect.value = doc.folder_id || '';
-        folderSelect.disabled = false;
-      } catch (failure) {
-        if (!dialog.open) return;
-        if (failure.status === 401) { dialog.close(); if (ui.fresh()) ui.fail(failure); return; }
-        error.textContent = '目录列表加载失败，仍可修改名称：' + failure.message;
-      }
+      await loadFolders();
     },
   };
 }

@@ -252,8 +252,13 @@ def insert_document(
 
 def remove_document(db: Connection, document_id: str) -> None:
     """调用方先校验所有权，再在同一事务中删掉原文和索引。"""
-    db.execute("DELETE FROM documents WHERE id = %s", (document_id,))
-    enqueue_trace_cleanup(db)
+    remove_documents(db, [document_id])
+
+
+def remove_documents(db: Connection, document_ids: list[str]) -> None:
+    if document_ids:
+        db.execute("DELETE FROM documents WHERE id = ANY(%s)", (document_ids,))
+        enqueue_trace_cleanup(db)
 
 
 def insert_folder(path: str, caller: Caller, parent_id: str | None, name: str) -> dict:
@@ -312,6 +317,7 @@ def replace_document(
     with write_transaction(path) as db:
         # 并发编辑位置或展示名称时，采用写锁内最新元数据。若已被删除或替换，返回 404。
         previous = owned_document(db, caller, document_id)
+        scope = (caller.workspace, previous["visibility"], previous["acl_scope"], digest)
         if find_duplicate(db, scope):
             raise HTTPException(409, "Same content already exists")
         result = insert_document(
@@ -325,6 +331,10 @@ def replace_document(
             previous["display_name"] or previous["filename"],
             vectors,
         )
+        # 在删除原件前转移整条版本链。直接删除会级联移除所有关联。
+        if db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] >= "0025_knowledge_history":
+            db.execute("UPDATE knowledge_replacements SET current_id=%s WHERE current_id=%s", (result["id"], document_id))
+            db.execute("INSERT INTO knowledge_replacements(previous_id,current_id) VALUES (%s,%s)", (document_id, result["id"]))
         remove_document(db, document_id)
         return result
 
@@ -333,6 +343,7 @@ def citation(row: dict) -> dict:
     values = row.copy()
     values.pop("chunk_id", None)
     values.pop("features", None)
+    values.pop("support", None)
     values.pop("folder_id", None)
     # 旧片段或没有标题的原文继续使用原来的引用格式。
     if section_path := json.loads(values.pop("section_path", "[]")):

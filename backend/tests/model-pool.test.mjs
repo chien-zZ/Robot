@@ -92,8 +92,8 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
   const sent = [];
   await handle(qqEvent('1', '以后帮我推荐一下午饭？'), text => sent.push(text));
   assert.deepEqual(sent, ['备模型正常回复 secret-one secret-two']);
-  // First call (preference) failed on c1, switched to c2, then answer + audit stayed pinned on c2 (never hit c1 again)
-  assert.deepEqual(calls.map(c => c.model), ['m1', 'm2', 'm2', 'm2']);
+  // Generation and review each fail over once. The answer stays pinned to the preference candidate.
+  assert.deepEqual(calls.map(c => c.model), ['m1', 'm2', 'm2', 'm1', 'm2']);
 
   const { rows: [trace] } = await db.query('SELECT id FROM trace LIMIT 1');
   const { rows: captured } = await db.query('SELECT content FROM body');
@@ -373,7 +373,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   assert.equal(tooBig.status, 413);
 });
 
-test('预算公平性：起手跨 2 个故障候选切换至第 3 个候选仅计 1 次逻辑预算', async t => {
+test('起手跨 2 个故障候选切换至第 3 个候选，按 3 次 POST 计费', async t => {
   const cooldown = createCooldownStore();
   const pool = [
     { id: 'c1', label: 'A', base: 'https://a.test/v1', model: 'a', protocol: 'chat', enabled: true },
@@ -381,7 +381,7 @@ test('预算公平性：起手跨 2 个故障候选切换至第 3 个候选仅�
     { id: 'c3', label: 'C', base: 'https://c.test/v1', model: 'c', protocol: 'chat', enabled: true },
   ];
   let budgetCalls = 0;
-  t.mock.method(globalThis, 'fetch', async url => {
+  const post = t.mock.method(globalThis, 'fetch', async url => {
     if (url.startsWith('https://a.test')) throw new TypeError('connect ECONNREFUSED');
     if (url.startsWith('https://b.test')) return Response.json({ error: { message: '502' } }, { status: 502 });
     return chatOk('来自 C');
@@ -391,7 +391,8 @@ test('预算公平性：起手跨 2 个故障候选切换至第 3 个候选仅�
     takeModelCall() { budgetCalls++; },
   });
   assert.equal(reply, '来自 C');
-  assert.equal(budgetCalls, 1);
+  assert.equal(budgetCalls, post.mock.callCount());
+  assert.equal(budgetCalls, 3);
 });
 
 test('content_filter 拦截与全冷却均失效场景：前者不切模，后者按最先到期依次尝试后兜底', async t => {
@@ -455,6 +456,7 @@ test('SSE 仅持续发送 keep-alive 注释帧时仍触发 TTFT 超时并切换�
     { id: 'ok2', label: '正常备选', base: 'https://ok2.test/v1', model: 'm2', protocol: 'chat', enabled: true, ttftTimeoutMs: 500 },
   ];
   const visited = [];
+  const charged = [];
   let keepAliveCancelled = false;
   t.mock.method(globalThis, 'fetch', async url => {
     visited.push(url);
@@ -479,11 +481,12 @@ test('SSE 仅持续发送 keep-alive 注释帧时仍触发 TTFT 超时并切换�
   });
   const deltas = [];
   const turn = { delta: part => deltas.push(part), step() {}, block() {} };
-  const reply = await responder(config, { pool })('你好', [], undefined, { turn, cooldown });
+  const reply = await responder(config, { pool })('你好', [], undefined, { turn, cooldown, takeModelCall: purpose => charged.push(purpose) });
   assert.equal(reply, '备选成功');
   assert.equal(keepAliveCancelled, true);
   assert.deepEqual(deltas, ['备选成功']);
   assert.deepEqual(visited, ['https://ka1.test/v1/chat/completions', 'https://ok2.test/v1/chat/completions']);
+  assert.deepEqual(charged, visited.map(() => 'answer'));
 });
 
 test('单候选测试透传草稿 systemPrompt，且 responses 协议 404 不静默降级至 chat', async t => {

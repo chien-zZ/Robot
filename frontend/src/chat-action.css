@@ -1,0 +1,289 @@
+.turn-action-slot {
+  margin-block-start: var(--space-sm);
+}
+
+.turn-action-slot:empty {
+  display: none;
+}
+
+.web-action-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-sm);
+  padding: .875rem 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.04);
+}
+
+.web-action-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.web-action-title {
+  font-size: .875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.web-action-refresh-btn {
+  margin-inline-start: auto;
+}
+
+.web-action-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: .15rem .6rem;
+  border-radius: 999px;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.web-action-pill.is-accent {
+  background: var(--selected-bg);
+  color: var(--accent);
+}
+
+.web-action-pill.is-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.web-action-pill.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.web-action-pill.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.web-action-summary {
+  margin: 0;
+  font-size: .85rem;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.web-action-meta {
+  display: grid;
+  gap: .4rem;
+  margin: 0;
+  padding: .65rem .8rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.04);
+  font-size: .83rem;
+}
+
+.web-action-meta > div {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-items: baseline;
+  gap: .25rem .65rem;
+  min-width: 0;
+}
+
+.web-action-meta dt {
+  color: var(--text-secondary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.web-action-meta dd {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.web-action-target {
+  font-weight: 600;
+}
+
+.web-action-params {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .45rem;
+  padding: .65rem .8rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: 0 1px 2px rgba(16, 24, 20, 0.04);
+}
+
+.web-action-section-label {
+  margin: 0;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.web-action-params-empty {
+  margin: 0;
+  font-size: .82rem;
+  color: var(--text-secondary);
+}
+
+.web-action-args {
+  display: grid;
+  gap: .35rem;
+  margin: 0;
+}
+
+.web-action-arg-row {
+  display: grid;
+  grid-template-columns: minmax(4.5rem, 32%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: .25rem .75rem;
+  padding-block: .2rem;
+  min-width: 0;
+}
+
+.web-action-arg-row + .web-action-arg-row {
+  border-block-start: 1px solid var(--separator);
+  padding-block-start: .45rem;
+}
+
+.web-action-arg-row.is-multiline {
+  grid-template-columns: minmax(0, 1fr);
+  gap: .3rem;
+}
+
+.web-action-arg-row dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.web-action-arg-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.web-action-arg-val {
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.web-action-json {
+  margin: 0;
+  padding: .5rem .65rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font: .8rem/1.5 ui-monospace, "Cascadia Code", Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.web-action-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-block-start: .15rem;
+}
+
+.web-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  min-height: 2.25rem;
+  padding: .35rem 1rem;
+  border-radius: var(--control-radius);
+  font-size: .84rem;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.web-action-approve-btn {
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.web-action-approve-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+.web-action-approve-btn:disabled {
+  background: var(--bg-elevated);
+  color: var(--text-tertiary);
+  border-color: var(--separator);
+  opacity: 1;
+}
+
+.web-action-decline-btn {
+  border: 1px solid var(--control-border);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.web-action-decline-btn:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.web-action-error-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.web-action-error {
+  margin: 0;
+  font-size: .83rem;
+  line-height: 1.5;
+  color: var(--danger);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 36rem) {
+  .web-action-card {
+    padding: .75rem .85rem;
+  }
+
+  .web-action-meta > div:first-child,
+  .web-action-meta.is-compact > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .15rem;
+  }
+
+  .web-action-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .web-action-btn,
+  .web-action-refresh-btn,
+  .web-action-retry-btn {
+    min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) {
+  .web-action-btn,
+  .web-action-refresh-btn,
+  .web-action-retry-btn {
+    min-height: 44px;
+  }
+}

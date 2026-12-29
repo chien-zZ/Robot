@@ -25,8 +25,8 @@
 }
 
 .tag.warn {
-  background: rgba(180, 83, 9, 0.12);
-  color: #9a3412;
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .tag.danger {
@@ -43,14 +43,35 @@
   cursor: pointer;
 }
 
-.kb-batch-summary { margin: 0; font-size: .85rem; font-weight: 550; color: var(--text-primary); }
+.kb-batch-summary {
+  margin: 0;
+  font-size: .85rem;
+  font-weight: 550;
+  color: var(--text-primary);
+}
 .kb-batch-summary:empty { display: none; }
+.kb-batch-summary[data-tone] {
+  padding: .625rem .875rem;
+  border-radius: var(--radius-md);
+}
+.kb-batch-summary[data-tone="success"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.kb-batch-summary[data-tone="info"] {
+  background: var(--surface-tint);
+  color: var(--text-primary);
+}
+.kb-batch-summary[data-tone="warning"] {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.kb-batch-summary[data-tone="error"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.kb-dialog-hint[data-tone="success"] { color: var(--success); font-weight: 550; }
+.kb-dialog-hint[data-tone="warning"] { color: var(--warn); font-weight: 550; }
+.kb-dialog-hint[data-tone="error"] { color: var(--danger); font-weight: 550; }
 .kb-tree-note-error { color: var(--danger); }
 .kb-dropzone.disabled { opacity: .55; cursor: not-allowed; }
-
-@media (prefers-color-scheme: dark) {
-  .tag.warn {
-    background: rgba(251, 191, 36, 0.16);
-    color: #fcd34d;
-  }
-}

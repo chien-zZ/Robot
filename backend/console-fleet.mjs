@@ -13,12 +13,22 @@ function webChannel(replies, store) {
   return {
     threads: replies.threads,
     reserve: (id, thread, messageId) => replies.reserve(webConversation(id, thread), messageId),
-    async answer(id, messageId, text, settings, turn, thread) {
+    async answer(id, messageId, text, settings, turn, thread, mcpAccess) {
       let answer;
       const saved = (row, db) => turn?.completeSaved ? turn.completeSaved(row, db) : replies.threads.note(id, thread, db);
       // Durable requests release their claim in the same transaction as the terminal status.
       const release = turn?.completeSaved ? undefined : () => replies.release(webConversation(id, thread), messageId);
       const event = { ...webConversation(id, thread), sender: id, id: messageId, text, settings, turn, saved, release, webReserved: true };
+      if (!turn?.completeSaved) {
+        event.signal = mcpAccess?.signal;
+        event.assertWrite = mcpAccess?.assertWrite;
+      }
+      if (turn?.knowledgeHandoff) event.knowledgeHandoff = turn.knowledgeHandoff;
+      if (store.mcp && mcpAccess && !mcpAccess.viewer?.temporary) {
+        const actor = { id, version: mcpAccess.credentialVersion, viewer: mcpAccess.viewer };
+        event.mcp = (signal, loop) => store.mcp.turn(actor, messageId, signal, loop, turn?.authority?.assertAccess);
+        event.mcpDelivery = mcpAccess.delivery;
+      }
       await handle(event,
         reply => { if (turn?.signal?.aborted) return false; answer = reply; }, turn ? () => !turn.signal.aborted : undefined);
       if (typeof answer !== 'string') throw problem(502, '网页未收到回复，请重试。');
@@ -49,13 +59,13 @@ function contacts(rows, kind, grants) {
 }
 
 function managedHandler(slot, platform, { replies, store, current, accountKey }) {
-  const allowed = event => store.allowed(slot, { ...event, account: accountKey(slot, event.account) });
+  const allowed = (event, db) => store.allowed(slot, { ...event, account: accountKey(slot, event.account) }, db);
   const handle = replies.handler(async event => {
     if (!await allowed(event)) return null;
     return { [platform]: { friends: [event.chat], groups: [event.chat] }, reply: await store.model() };
   }, (text, cfg, ...args) => store.answer(cfg.reply, text, ...args), reviewReply, slot);
   return (event, send) => {
-    const authorized = async () => (await current(slot)).account === event.account && await allowed(event);
+    const authorized = async db => await allowed(event, db) && (await current(slot)).account === event.account;
     return handle(event, async text => {
       if (!await authorized()) return false;
       await send(text);
@@ -166,7 +176,7 @@ export function makeFleet(slots, directory, store, connect = connectQQ, wechat, 
   const clients = new Map();
   const isWechat = slot => Boolean(wx.adapter && slot === wx.adapter.slot);
   const accountKey = (slot, account) => isWechat(slot) ? 'wechat:' + account : account;
-  const replies = replyRuntime(store.pool);
+  const replies = replyRuntime(store.pool, store.knowledge?.travelDemo === true);
   const context = { replies, store, current, accountKey };
   function add(slot) {
     if (clients.has(slot.id)) return;

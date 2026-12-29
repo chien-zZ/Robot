@@ -1,4 +1,4 @@
-import { api, button, element as el, visibleRows } from './ui.js';
+import { api, button, element as el, scrollRegion, visibleRows } from './ui.js';
 import { confirmation } from './confirmation.js';
 import { chatHistory } from './history.js';
 import { enhanceSelect } from './select.js';
@@ -117,9 +117,7 @@ export async function directory(ui, filter) {
       results.append(empty);
     }
     if (result.length) {
-      const items = el('div', null, 'directory-items');
-      items.setAttribute('role', 'region');
-      items.setAttribute('aria-label', '回复名单结果');
+      const items = scrollRegion('回复名单结果', 'directory-items');
       for (const row of result) items.append(contact(ui, row, query.get('kind'), prompt, history));
       results.append(items);
     }

@@ -7,6 +7,7 @@ trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
 mkdir -p scripts bin backend/console-db
 cp "$project/backend/console-db/database-name.json" backend/console-db/
+cp "$project/backend/console-ports.json" backend/
 cp "$project/start.sh" .
 cp "$project/scripts/"{prepare_console.sh,console_runtime.sh,setup_console.py} scripts/
 export REAL_PYTHON=$(command -v python3)
@@ -76,6 +77,16 @@ esac
 SH
 chmod +x bin/driver
 for name in sudo apt-get node npm uv install systemctl docker curl python3 sleep; do ln -s driver "bin/$name"; done
+expect_probes() {
+  printf 'http://127.0.0.1:%s/healthz\nhttp://127.0.0.1:%s/\n' "$1" "$1" | diff - <(tail -n 2 web.probes)
+}
+set_fixture_port() {
+  "$REAL_PYTHON" -c 'import json, sys; from pathlib import Path
+path = Path(".qq-console/settings.json")
+settings = json.loads(path.read_text(encoding="utf-8"))
+settings["port"] = int(sys.argv[1])
+path.write_text(json.dumps(settings, indent=2), encoding="utf-8")' "$1"
+}
 if bash start.sh; then exit 1; fi
 test ! -e .qq-console
 if bash start.sh --invalid; then exit 1; fi
@@ -87,7 +98,8 @@ grep -Fx "docker pull $database_image" commands.log
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
-printf '%s\n' 'http://127.0.0.1:8080/healthz' 'http://127.0.0.1:8080/' | diff - web.probes
+expect_probes 8888
+python3 -c 'import json; assert json.load(open(".qq-console/settings.json"))["port"] == 8888'
 python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
 cp .qq-console/settings.json original.json
 test ! -e .qq-console/admin-password.txt
@@ -95,6 +107,8 @@ bash start.sh --deploy
 test "$(grep -Fxc "docker pull $database_image" commands.log)" -eq 1
 cmp original.json .qq-console/settings.json
 test ! -e .qq-console/admin-password.txt
+set_fixture_port 8080
+cp .qq-console/settings.json legacy.json
 "$REAL_PYTHON" - <<'PY'
 import json
 from pathlib import Path
@@ -107,14 +121,21 @@ printf 'qq-01\n' >> running.services
 rm -f service.active qq.started
 : > commands.log
 bash start.sh
+expect_probes 8888
 bash start.sh
+expect_probes 8888
 test -e service.active
 deploy_only='npm --prefix .* (ci|run build)|uv |node|apt-get|python |install |python3 -m venv|systemctl (stop|restart|enable|daemon-reload)|docker (image|load|pull)'
 if grep -Eq "^($deploy_only)" commands.log; then
   echo 'Daily startup invoked a deployment command' >&2
   exit 1
 fi
-cmp original.json .qq-console/settings.json
+cmp legacy.json .qq-console/settings.json
+set_fixture_port 8210
+cp .qq-console/settings.json custom.json
+bash start.sh
+expect_probes 8210
+cmp custom.json .qq-console/settings.json
 test ! -e .qq-console/admin-password.txt
 rm service.active
 touch volume.missing

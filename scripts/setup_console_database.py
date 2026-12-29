@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from setup_console import DATABASE_VOLUME, PROJECT, STATE, database_name, prepare, write_compose
+from setup_console import DATABASE_VOLUME, PROJECT, STATE, database_config, database_name, prepare, write_compose
 
 LEGACY_DATABASE = "qq_console"
 PGDATA = "/var/lib/postgresql/data"
@@ -25,21 +25,27 @@ def text(*args):
     return docker(*args, stdout=subprocess.PIPE).stdout.decode("utf-8").strip()
 
 
-def database_volume(settings_path, marker):
+def database_volume(settings_path, marker, volume_name):
     volumes = text("volume", "ls", "--format", "{{.Name}}").splitlines()
     token = marker.read_text(encoding="ascii").strip() if marker.exists() else None
-    if DATABASE_VOLUME not in volumes:
+    if volume_name not in volumes:
         private = (settings_path, STATE / "compose.json", STATE / "admin-password.txt", *STATE.glob("*.sqlite3*"))
-        if any(path.exists() for path in private) or any(name.startswith(f"{PROJECT}_") for name in volumes):
+        if volume_name != DATABASE_VOLUME or any(path.exists() for path in private) or any(
+            name.startswith(f"{PROJECT}_") for name in volumes
+        ):
             raise SystemExit("已有管理台缺少数据库卷；请恢复原卷，部署不会创建替代卷。")
         if not token:
             token = secrets.token_hex(24)
             with marker.open("x", encoding="ascii") as stream:
                 stream.write(token)
         docker("volume", "create", "--label", f"{PROJECT_LABEL}={PROJECT}", "--label", "com.docker.compose.volume=database",
-               "--label", f"{BOOTSTRAP_LABEL}={token}", DATABASE_VOLUME)
-    labels = json.loads(text("volume", "inspect", "--format", "{{json .Labels}}", DATABASE_VOLUME)) or {}
-    if labels.get(PROJECT_LABEL) != PROJECT or labels.get("com.docker.compose.volume") != "database":
+               "--label", f"{BOOTSTRAP_LABEL}={token}", volume_name)
+    labels = json.loads(text("volume", "inspect", "--format", "{{json .Labels}}", volume_name)) or {}
+    owner = (labels.get(PROJECT_LABEL), labels.get("com.docker.compose.volume"))
+    if owner == (None, None) and volume_name != DATABASE_VOLUME and not token:
+        # A separately restored external volume must already belong to the selected Compose container.
+        verify_container(required=True, volume_name=volume_name)
+    elif owner != (PROJECT, "database"):
         raise SystemExit("数据库卷标签不匹配；请核对原部署的 Docker 主机与数据库卷。")
     if token and labels.get(BOOTSTRAP_LABEL) != token:
         raise SystemExit("首次初始化记录与数据库卷不匹配；请核对 Docker 主机与数据库卷。")
@@ -48,20 +54,26 @@ def database_volume(settings_path, marker):
     return bool(token)
 
 
-def verify_container(required=False):
-    containers = text("ps", "-aq", "--no-trunc", "--filter", f"volume={DATABASE_VOLUME}").splitlines()
+def verify_container(required=False, *, volume_name=None):
+    if volume_name is None:
+        volume_name = database_config()[1]
+    # An external volume may still be referenced by a stopped restore container.
+    status = "-aq" if volume_name == DATABASE_VOLUME else "-q"
+    containers = text("ps", status, "--no-trunc", "--filter", f"volume={volume_name}").splitlines()
     selected = text(*COMPOSE, "ps", "-aq", "database").splitlines()
     if not containers and not selected and not required:
         return None
-    if len(containers) == len(selected) == 1 and containers[0].startswith(selected[0]):
-        container = containers[0]
-        config = '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}'
-        directory = json.loads(text("inspect", "--format", config, container))
+    if len(selected) == 1:
+        container = text("inspect", "--format", "{{.Id}}", selected[0])
+        if any(other != container for other in containers) or (volume_name == DATABASE_VOLUME and containers != [container]):
+            raise SystemExit("数据库卷仍被其他容器使用；未启动数据库容器。")
+        labels = json.loads(text("inspect", "--format", "{{json .Config.Labels}}", container)) or {}
+        directory = labels.get("com.docker.compose.project.working_dir")
         mounts = json.loads(text("inspect", "--format", "{{json .Mounts}}", container))
-        if directory and Path(directory).resolve() == STATE.resolve() and any(
-            mount.get("Type") == "volume" and mount.get("Name") == DATABASE_VOLUME and mount.get("Destination") == PGDATA
-            for mount in mounts
-        ):
+        expected_project = labels.get(PROJECT_LABEL) == PROJECT and labels.get("com.docker.compose.service") == "database"
+        expected_mount = any(mount.get("Type") == "volume" and mount.get("Name") == volume_name
+                             and mount.get("Destination") == PGDATA for mount in mounts)
+        if expected_project and expected_mount and directory and Path(directory).resolve() == STATE.resolve():
             return container
     raise SystemExit("数据库容器、工作目录或数据卷不匹配；请核对 Compose 项目后重试。")
 
@@ -158,7 +170,8 @@ def deploy_database(mode="deploy", run_upgrade=None):
     settings_path = STATE / "settings.json"
     marker = STATE / "database.bootstrap"
     try:
-        fresh = database_volume(settings_path, marker)
+        _, volume_name = database_config()
+        fresh = database_volume(settings_path, marker, volume_name)
         if not fresh and not (STATE / "compose.json").is_file():
             raise SystemExit("已有管理台缺少 compose.json；请从备份恢复原配置和数据库镜像。")
         if not settings_path.is_file():
@@ -167,13 +180,13 @@ def deploy_database(mode="deploy", run_upgrade=None):
             write_compose(json.loads(settings_path.read_text(encoding="utf-8")))
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         canonical = database_name()
-        verify_compose_volume()
-        container = verify_container()
+        verify_compose_volume(volume_name)
+        container = verify_container(volume_name=volume_name)
         local_image = ("--pull", "never") if mode == "daily" else ()
         if not fresh:
             verify_pgdata(container, local_image)
         docker(*COMPOSE, "up", "-d", "--no-recreate", "--no-deps", *local_image, "database")
-        container = verify_container(required=True)
+        container = verify_container(required=True, volume_name=volume_name)
         identity = container_identity(container)
         options = dict(host="127.0.0.1", port=settings["databasePort"], user="postgres", password=settings["databasePassword"],
                        connect_timeout=5, autocommit=True)
@@ -198,11 +211,12 @@ def deploy_database(mode="deploy", run_upgrade=None):
         raise SystemExit(f"Docker 数据库步骤失败（退出码 {error.returncode}）；请检查上方错误后重试。") from None
 
 
-def verify_compose_volume():
+def verify_compose_volume(volume_name):
     config = json.loads(text(*COMPOSE, "config", "--format", "json"))
     volume = config.get("volumes", {}).get("database", {})
     mounts = config.get("services", {}).get("database", {}).get("volumes", [])
-    if volume.get("name") != DATABASE_VOLUME or not any(
+    external_ok = volume_name == DATABASE_VOLUME or volume.get("external") is True
+    if volume.get("name") != volume_name or not external_ok or not any(
         mount.get("type") == "volume" and mount.get("source") == "database" and mount.get("target") == PGDATA for mount in mounts
     ):
         raise SystemExit("Compose 数据库配置和已校验的数据卷不匹配；未启动数据库容器。")

@@ -135,7 +135,7 @@
 }
 
 .select-option[data-active=true]:not([aria-disabled=true]),
-.select-option:hover:not([aria-disabled=true]) {
+.select-popover:not([data-input=keyboard]) .select-option:hover:not([aria-disabled=true]) {
   background: var(--hover-bg);
 }
 
@@ -146,7 +146,7 @@
 }
 
 .select-option[aria-selected=true][data-active=true],
-.select-option[aria-selected=true]:hover {
+.select-popover:not([data-input=keyboard]) .select-option[aria-selected=true]:hover {
   background: color-mix(in srgb, var(--selected-bg) 82%, var(--accent) 18%);
 }
 

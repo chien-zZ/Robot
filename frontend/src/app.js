@@ -5,17 +5,26 @@ import { mountAdminChrome } from './admin-chrome.jsx';
 import { robots } from './robots.js';
 import { directory } from './directory.js';
 import { knowledge } from './knowledge.js';
-import { model } from './model.js';
+import { clearLibraryClipboard } from './knowledge-selection.js';
+import { modelSettings } from './model-pages.js';
+import { mcp } from './mcp.js';
 import { users } from './users.js';
 import { smtp } from './smtp.js';
 import { traces } from './traces.js';
+import { demoOverview, renderDemoForbidden } from './demo-overview.js';
+import {
+  authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isRegularAdmin,
+  isSameSessionIdentity, isTemporaryAccount, isTemporaryAuthError,
+} from './temporary-access.js';
 
 const $ = selector => document.querySelector(selector);
 const pages = {
+  demo: '演示概览',
   robots: '机器人', directory: '回复名单', knowledge: '知识库',
-  model: '模型设置', users: '用户管理', smtp: '发信设置', traces: '请求追踪',
+  model: '模型设置', mcp: 'MCP 配置', users: '用户管理', smtp: '发信设置', traces: '请求追踪',
 };
-const noBots = new Set(['traces', 'knowledge', 'users', 'smtp']);
+const demoPages = new Set(['demo', 'traces']);
+const noBots = new Set(['demo', 'traces', 'knowledge', 'users', 'smtp', 'mcp', 'model']);
 let selectedId, generation = 0, sessionEpoch = 0, timer, currentAccount = null;
 const filter = { kind: 'friends', term: '' };
 const navToggleRef = { current: null };
@@ -30,9 +39,24 @@ const chromeState = {
   loggingOut: false,
   navOpen: false,
   showNavToggle: false,
+  brandTag: '',
+  tempNowMs: Date.now(),
+  crossEntry: null,
 };
 
 let adminChrome;
+
+function syncNavForAccount(account) {
+  const demo = isDemoAdmin(account);
+  for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
+    const key = link.hash.slice(1);
+    link.hidden = demo ? !demoPages.has(key) : key === 'demo';
+  }
+}
+
+function canUseAdminConsole(account) {
+  return isRegularAdmin(account) || isDemoAdmin(account);
+}
 
 function syncChrome(patch = {}) {
   Object.assign(chromeState, patch);
@@ -55,6 +79,18 @@ function resetGate() {
   setNavOpen(false);
 }
 
+const tempMonitor = createTemporarySessionMonitor({
+  getAccount: () => currentAccount,
+  fetchSession,
+  onRefresh: fresh => {
+    currentAccount = fresh;
+    syncChrome({ account: fresh, tempNowMs: Date.now() });
+  },
+  onIdentityChange: fresh => routeForAccount(fresh),
+  onTick: nowMs => syncChrome({ tempNowMs: nowMs }),
+  onExpired: err => login(authErrorReason(err), '', { mode: 'pass' }),
+});
+
 const accountCtrl = createAccountController({
   getEpoch: () => sessionEpoch,
   getAccount: () => currentAccount,
@@ -71,8 +107,13 @@ const accountCtrl = createAccountController({
     }
     syncChrome(next);
   },
-  onExpired: error => login(error),
-  onLoggedOut: () => login('', '已退出登录。', { keepHash: false }),
+  onExpired: (error, err) => login(error, '', {
+    mode: isTemporaryAccount(currentAccount) || isTemporaryAuthError(err) ? 'pass' : 'login',
+  }),
+  onLoggedOut: () => login('', '已退出登录。', {
+    keepHash: false,
+    mode: isTemporaryAccount(currentAccount) ? 'pass' : 'login',
+  }),
   onPasswordChanged: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
   onLogoutError: error => fail(error),
 });
@@ -84,7 +125,10 @@ adminChrome = mountAdminChrome({
   modalEl: $('#account-modal-root'),
   navToggleRef,
   onToggleNav: () => setNavOpen(!chromeState.navOpen),
-  onAccountAction: key => accountCtrl.handleAction(key),
+  onAccountAction: key => {
+    if (key === 'cross-entry' && chromeState.crossEntry?.href) return navigateExternal(chromeState.crossEntry.href);
+    return accountCtrl.handleAction(key);
+  },
   onRetryProfile: () => accountCtrl.loadProfile(sessionEpoch),
   onSaveProfile: displayName => accountCtrl.saveProfile(displayName),
   onUploadAvatar: file => accountCtrl.saveAvatar(file),
@@ -94,6 +138,8 @@ adminChrome = mountAdminChrome({
 
 function clearAccountSession() {
   sessionEpoch += 1;
+  clearLibraryClipboard();
+  tempMonitor.stop();
   accountCtrl.abort();
   currentAccount = null;
   syncChrome({
@@ -105,26 +151,48 @@ function clearAccountSession() {
     activeModal: null,
     loggingOut: false,
     showNavToggle: false,
+    brandTag: '',
+    crossEntry: null,
     navOpen: false,
   });
 }
 
-function login(message = '', notice = '', { keepHash = true, email = '', focus = 'email' } = {}) {
+function login(message = '', notice = '', { keepHash = true, email = '', focus = 'email', mode = 'login' } = {}) {
   resetGate();
   clearAccountSession();
   if (isAdminPath()) window.history?.replaceState(null, '', keepHash ? '/' + location.hash : '/');
-  authGate.showLogin({ error: message, notice, email, focus });
+  authGate.showLogin({ error: message, notice, email, focus, mode });
 }
 
 async function routeForAccount(account, config = authGate.getConfig()) {
-  const prevId = currentAccount?.id;
-  const sameAccount = Boolean(prevId && prevId === account?.id && currentAccount?.email === account?.email);
+  if (account?.mustChangePassword) {
+    resetGate();
+    clearAccountSession();
+    currentAccount = account;
+    return authGate.showPasswordChange({
+      account,
+      onSuccess: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
+      onExpired: message => login(message),
+    });
+  }
+  const sameAccount = isSameSessionIdentity(currentAccount, account);
   if (!sameAccount) {
+    resetGate();
     sessionEpoch += 1;
+    clearLibraryClipboard();
+    tempMonitor.stop();
     accountCtrl.abort();
+    $('#view')?.replaceChildren();
+    const notice = $('#notice');
+    if (notice) {
+      notice.textContent = '';
+      delete notice.dataset.tone;
+    }
   }
   currentAccount = account;
-  if (account.role === 'admin') {
+  if (canUseAdminConsole(account)) {
+    const demo = isDemoAdmin(account);
+    syncNavForAccount(account);
     if (!isAdminPath()) window.history?.pushState(null, '', '/admin' + location.hash);
     syncChrome({
       sessionKey: sessionEpoch,
@@ -133,7 +201,11 @@ async function routeForAccount(account, config = authGate.getConfig()) {
       activeModal: null,
       loggingOut: false,
       showNavToggle: true,
+      brandTag: demo ? '演示管理台' : '管理台',
+      tempNowMs: Date.now(),
+      crossEntry: demo && config.chatUrl ? { label: '前往网页对话', href: config.chatUrl } : null,
     });
+    if (demo) tempMonitor.start();
     if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
     return load();
   }
@@ -149,23 +221,28 @@ async function routeForAccount(account, config = authGate.getConfig()) {
     activeModal: null,
     loggingOut: false,
     showNavToggle: false,
+    brandTag: '',
+    tempNowMs: Date.now(),
+    crossEntry: null,
   });
+  if (isTemporaryAccount(account)) tempMonitor.start();
   if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
   if (isAdminPath()) {
     return authGate.showNotice({
       eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
-      subtitle: '管理台仅限管理员账号访问。你可以前往网页对话，或退出后使用管理员账号登录。',
+      subtitle: '管理台仅限管理员账号或演示管理员通行证访问。你可以前往网页对话，或退出后切换身份登录。',
     });
   }
   authGate.showNotice({
     eyebrow: '已登录', heading: '当前账号已登录', account,
-    subtitle: '普通账号可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
+    subtitle: '普通账号与访客通行证可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
   });
 }
 
 async function handleLogout() {
+  const mode = isTemporaryAccount(currentAccount) ? 'pass' : 'login';
   await logoutSession();
-  login('', '已退出登录。', { keepHash: false });
+  login('', '已退出登录。', { keepHash: false, mode });
 }
 
 const authGate = createSessionGate({
@@ -173,43 +250,103 @@ const authGate = createSessionGate({
   appEl: $('#shell'),
   onSession: routeForAccount,
   onAuthenticated: routeForAccount,
-  onUnauthenticated: notice => login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : '')),
+  onUnauthenticated: (notice, _cfg, reason) => {
+    if (isTemporaryAuthError(reason)) return login(reason.message, '', { mode: 'pass' });
+    return login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : ''));
+  },
   onLogout: handleLogout,
 });
 
 async function fail(error, token = generation) {
   if (token !== generation) return;
   if (error.status === 401) {
-    const notice = $('#shell').hidden ? '' : '登录会话已过期，请重新登录。如有未保存的修改，请登录后重新提交。';
-    return login(notice);
+    const temp = isTemporaryAccount(currentAccount) || isTemporaryAuthError(error);
+    const fallback = $('#shell').hidden ? '' : '登录会话已过期，请重新登录。如有未保存的修改，请登录后重新提交。';
+    const message = temp ? authErrorReason(error, fallback) : fallback;
+    return login(message, '', { mode: temp ? 'pass' : 'login' });
   }
   if (error.status === 403) {
     try {
       const account = await fetchSession();
       if (token !== generation) return;
-      if (account.role !== 'admin') return routeForAccount(account);
+      if (account.mustChangePassword || !canUseAdminConsole(account)) return routeForAccount(account);
     } catch (meError) {
       if (token !== generation) return;
-      if (meError.status === 401) return login('登录会话已过期，请重新登录。');
+      if (meError.status === 401) {
+        const temp = isTemporaryAccount(currentAccount) || isTemporaryAuthError(meError);
+        return login(authErrorReason(meError), '', { mode: temp ? 'pass' : 'login' });
+      }
     }
-    $('#notice').textContent = '当前会话无权访问此页面。';
+    const notice = $('#notice');
+    notice.dataset.tone = 'error';
+    notice.textContent = '当前会话无权访问此页面。';
     return;
   }
-  $('#notice').textContent = error.message;
-  $('#notice').append(' ', button('重试', load));
+  const notice = $('#notice');
+  notice.dataset.tone = 'error';
+  notice.textContent = error.message;
+  notice.append(' ', button('重试', load));
+}
+
+function pageContext({ page, bots, view, pageActions, fresh, token, demo }) {
+  const failForToken = error => fail(error, token);
+  return {
+    selected: bots.find(b => b.slot === selectedId) ?? bots[0],
+    bots, view, pageActions, fresh, reload: load, fail: failForToken,
+    isDemoAdmin: demo,
+    chatUrl: authGate.getConfig().chatUrl || '',
+    adminUrl: authGate.getConfig().adminUrl || '',
+    async select(id) {
+      const keepRobotList = page === 'robots' && bots.some(bot => bot.slot === id);
+      selectedId = id;
+      filter.term = '';
+      const loaded = await load({ keepRobotList });
+      if (loaded && selectedId === id) view.querySelector('.robot-detail h2')?.focus();
+    },
+    async run(action) {
+      try {
+        await action();
+      } catch (error) {
+        if (fresh()) failForToken(error);
+      }
+    },
+    poll(ms, action) {
+      const tick = async () => {
+        if (!fresh()) return;
+        try { await action(); } catch (error) { if (fresh()) failForToken(error); }
+        if (fresh()) timer = setTimeout(tick, ms);
+      };
+      timer = setTimeout(tick, ms);
+    },
+  };
 }
 
 async function load({ keepRobotList = false } = {}) {
   const [route, query] = location.hash.slice(1).split('?');
-  const page = Object.hasOwn(pages, route) ? route : 'robots';
+  const demo = isDemoAdmin(currentAccount);
+  const requestedValid = Object.hasOwn(pages, route);
+  const page = requestedValid ? route : (demo ? 'demo' : 'robots');
+  if (!demo && page === 'demo') {
+    location.hash = 'robots';
+    return;
+  }
   const token = ++generation;
   clearTimeout(timer);
   const fresh = () => token === generation;
-  $('#notice').textContent = '';
+  const notice = $('#notice');
+  notice.textContent = '';
+  delete notice.dataset.tone;
   const pageActions = $('#context-actions');
   pageActions.replaceChildren();
   const view = $('#view');
   const scrollTop = page === 'robots' ? view.querySelector('.account-rows')?.scrollTop : undefined;
+  if (demo && !demoPages.has(page)) {
+    authGate.showApp();
+    $('#title').textContent = pages[page];
+    for (const link of document.querySelectorAll('#masthead-drawer nav a')) link.removeAttribute('aria-current');
+    renderDemoForbidden({ view }, pages[page]);
+    return fresh();
+  }
   if (keepRobotList) {
     view.querySelector('.robot-detail')?.setAttribute('inert', '');
     view.setAttribute('aria-busy', 'true');
@@ -226,9 +363,9 @@ async function load({ keepRobotList = false } = {}) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    const selected = bots.find(b => b.slot === selectedId) ?? bots[0];
+    const ui = pageContext({ page, bots, view, pageActions, fresh, token, demo });
     view.replaceChildren();
-    if (!selected && page === 'directory') {
+    if (!ui.selected && page === 'directory') {
       const empty = el('section', null, 'panel empty-state');
       empty.append(
         el('h2', '还没有可用的机器人实例'),
@@ -238,35 +375,17 @@ async function load({ keepRobotList = false } = {}) {
       view.append(empty);
       return;
     }
-    const failForToken = error => fail(error, token);
-    const ui = {
-      selected, bots, view, pageActions, fresh, reload: load, fail: failForToken,
-      async select(id) {
-        const keepRobotList = page === 'robots' && bots.some(bot => bot.slot === id);
-        selectedId = id;
-        filter.term = '';
-        const loaded = await load({ keepRobotList });
-        if (loaded && selectedId === id) view.querySelector('.robot-detail h2')?.focus();
-      },
-      async run(action) { try { await action(); } catch (error) { if (fresh()) failForToken(error); } },
-      poll(ms, action) {
-        const tick = async () => {
-          if (!fresh()) return;
-          try { await action(); } catch (error) { if (fresh()) failForToken(error); }
-          if (fresh()) timer = setTimeout(tick, ms);
-        };
-        timer = setTimeout(tick, ms);
-      },
-    };
-    if (page === 'robots') {
+    if (page === 'demo') await demoOverview(ui);
+    else if (page === 'robots') {
       robots(ui);
       const rows = view.querySelector('.account-rows');
       if (rows && scrollTop !== undefined) rows.scrollTop = scrollTop;
     }
     else if (page === 'directory') await directory(ui, filter);
     else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
-    else if (page === 'model') await model(ui);
-    else if (page === 'users') await users(ui);
+    else if (page === 'model') await modelSettings(ui, new URLSearchParams(query).get('view'));
+    else if (page === 'mcp') await mcp(ui);
+    else if (page === 'users') await users(ui, new URLSearchParams(query));
     else if (page === 'smtp') await smtp(ui);
     else await traces(ui, new URLSearchParams(query));
     return fresh();
@@ -295,12 +414,12 @@ window.addEventListener('keydown', event => {
   }
 });
 window.addEventListener('popstate', () => {
-  if (currentAccount?.role === 'admin' && isAdminPath() && !$('#shell').hidden) return;
+  if (canUseAdminConsole(currentAccount) && !currentAccount?.mustChangePassword && isAdminPath() && !$('#shell').hidden) return;
   if (currentAccount) routeForAccount(currentAccount);
   else authGate.check();
 });
 window.onhashchange = () => {
-  if (currentAccount?.role !== 'admin' || !isAdminPath()) return;
+  if (!canUseAdminConsole(currentAccount) || currentAccount?.mustChangePassword || !isAdminPath()) return;
   setNavOpen(false);
   load();
 };

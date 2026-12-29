@@ -75,7 +75,7 @@
 
 .auth-tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: .25rem;
   padding: .25rem;
   margin-block-end: var(--space-lg);
@@ -85,13 +85,23 @@
 
 .auth-tab {
   min-height: 2.375rem;
-  padding: .375rem var(--space-md);
+  padding: .375rem var(--space-sm);
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--text-secondary);
-  font-size: .9rem;
+  font-size: .875rem;
   font-weight: 500;
+}
+
+#auth-pass-code {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: .875rem;
+  letter-spacing: .02em;
+}
+#auth-pass-code::placeholder {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  letter-spacing: 0;
 }
 
 .auth-tab:hover:not([aria-selected="true"]) { color: var(--text-primary); }
@@ -203,8 +213,12 @@
   overflow-wrap: anywhere;
 }
 .auth-actions { margin-block-start: var(--space-lg); }
+.force-password-actions { display: grid; gap: var(--space-sm); margin-block-start: var(--space-xs); }
 .auth-link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .5rem 1.125rem; }
 .auth-link-btn:hover { color: var(--on-accent); text-decoration: none; }
 .masthead-account, .chat-account-email { color: var(--text-secondary); font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .masthead-account { margin-block-end: var(--space-xs); padding-inline: .875rem; }
-@media (max-width: 48rem) { .auth-tab { min-height: 2.75rem; } }
+@media (max-width: 48rem) {
+  .auth-tab { min-height: 2.75rem; }
+  #auth-pass-code { letter-spacing: 0; }
+}

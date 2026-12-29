@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apiPort, apps, host, listenFixed, shellLog } from '../local-dev.mjs';
-import { bundleOptions, ECHO_LOGO_SOURCE, ECHO_LOGO_URL } from './bundle-options.mjs';
+import {
+  bundleOptions, ECHO_LOGO_SOURCE, ECHO_LOGO_URL,
+  optionalTravelEntryPoints, travelDemoBundleOptions,
+} from './bundle-options.mjs';
 
 const altchaWorkerPath = fileURLToPath(import.meta.resolve('altcha/workers/pbkdf2'));
 const echoLogoPath = new URL(ECHO_LOGO_SOURCE, import.meta.url);
@@ -20,21 +23,26 @@ const source = `${label}前端`;
 const entries = bundleOptions.entryPoints.filter(file => name === 'chat' || !file.startsWith('src/chat.'));
 const types = { '.js': 'text/javascript', '.css': 'text/css' };
 const chatApiPaths = new Set([
-  '/api/chat', '/api/chat/history', '/api/chat/threads',
+  '/api/chat', '/api/chat/history', '/api/chat/threads', '/api/travel/approvals',
   '/api/me', '/api/me/profile', '/api/me/avatar', '/api/me/password',
+  '/api/me/mcp', '/api/me/mcp/oauth/callback', '/api/me/mcp/oauth/finish',
   '/api/login', '/api/logout',
   '/api/register', '/api/register/challenge', '/api/register/code', '/api/auth/config',
 ]);
 const chatApiPatterns = [
-  /^\/api\/chat\/requests\/[^/]+(?:\/(?:resume|retry|stop))?$/,
+  /^\/api\/me\/mcp\/[a-f0-9-]+\/(?:connect|revoke|oauth)$/i,
+  /^\/api\/chat\/requests\/[^/]+(?:\/(?:action|resume|retry|stop|travel(?:\/(?:resume|draft(?:\/(?:confirm|withdraw|revise))?))?))?$/,
   /^\/api\/chat\/threads\/[^/]+\/(?:pin|delete)$/,
+  /^\/api\/travel\/approvals\/[^/]+(?:\/approve)?$/,
 ];
 
 function isAllowedChatApiPath(path) {
   return chatApiPaths.has(path) || chatApiPatterns.some(pattern => pattern.test(path));
 }
-let files = new Map();
+let coreFiles = new Map();
+let travelFiles = new Map();
 let build;
+let travelBuild;
 
 function proxy(req, res, fallback) {
   const upstream = request({
@@ -75,6 +83,7 @@ const server = createServer(async (req, res) => {
     return proxy(req, res, JSON.stringify({
       chatUrl: `http://${reqHost}:${apps.chat.port}/`,
       adminUrl: `http://${reqHost}:${apps.admin.port}/admin`,
+      travelDemo: false,
     }));
   }
   if (path.startsWith('/api/') || path === '/healthz') return proxy(req, res);
@@ -99,8 +108,9 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-8' });
       return res.end(req.method === 'HEAD' ? undefined : logo);
     }
-    if (files.has(path)) {
-      return res.writeHead(200, { 'Content-Type': types[extname(path)] + '; charset=utf-8' }).end(files.get(path));
+    const asset = coreFiles.get(path) ?? travelFiles.get(path);
+    if (asset) {
+      return res.writeHead(200, { 'Content-Type': types[extname(path)] + '; charset=utf-8' }).end(asset);
     }
     res.writeHead(404).end();
   } catch {
@@ -111,24 +121,38 @@ const server = createServer(async (req, res) => {
 
 try {
   await listenFixed(server, port);
+  const collect = target => ({
+    name: 'dev-assets',
+    setup(builder) {
+      builder.onEnd(result => {
+        if (result.errors.length) return;
+        const next = new Map(result.outputFiles.map(file => ['/' + basename(file.path), file.contents]));
+        if (target === 'travel') travelFiles = next;
+        else coreFiles = next;
+      });
+    },
+  });
   build = await context({
     ...bundleOptions, entryPoints: entries, write: false, logLevel: 'info',
-    plugins: [{
-      name: 'dev-assets',
-      setup(builder) {
-        builder.onEnd(result => {
-          if (result.errors.length) return;
-          files = new Map(result.outputFiles.map(file => ['/' + basename(file.path), file.contents]));
-        });
-      },
-    }],
+    plugins: [collect('core')],
   });
   await build.rebuild();
   await build.watch();
+  const travelEntries = name === 'chat' ? optionalTravelEntryPoints() : [];
+  if (travelEntries.length) {
+    const opts = travelDemoBundleOptions({ entryPoints: travelEntries });
+    travelBuild = await context({
+      ...opts, write: false, logLevel: 'info',
+      plugins: [...opts.plugins, collect('travel')],
+    });
+    await travelBuild.rebuild();
+    await travelBuild.watch();
+  }
   shellLog('INFO', source, `http://${host}:${port}/，API 代理到 http://${host}:${apiPort}`);
 } catch (error) {
   shellLog('ERROR', source, error.message);
   await build?.dispose();
+  await travelBuild?.dispose();
   server.close();
   process.exitCode = 1;
 }

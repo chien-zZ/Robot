@@ -12,18 +12,21 @@ test('即使进程启用 LangSmith，Agent 模型和工具仍使用本地追踪'
     import { getCurrentRunTree } from 'langsmith/traceable';
     import { runResponseAgent } from './response-agent.mjs';
     let round = 0;
+    let executed = false;
+    const tool = { name: 'fixture_tool', id: 'one', async execute() {
+      assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
+      executed = true;
+      return { output: 'fixture result' };
+    } };
     const reply = await runResponseAgent({
       messages: [{ role: 'user', content: 'fixture' }],
       generate: async () => {
         assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
-        return round++ ? 'done' : [{ name: 'fixture_tool', id: 'one', args: {} }];
-      },
-      runTool: async () => {
-        assert.notEqual(getCurrentRunTree(true)?.tracingEnabled, true);
-        return { output: 'fixture result' };
+        return round++ ? 'done' : [tool];
       },
     });
     assert.equal(reply, 'done');
+    assert.equal(executed, true);
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', fixture], {
     cwd: new URL('../', import.meta.url),
@@ -116,10 +119,10 @@ test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保
   assert.equal(model.length, 3);
   assert.equal(rows.filter(row => row.stage === 'agent.before_model').length, 3);
   assert.equal(get('agent.wrap_tool_call').detail.tool, request.name);
-  assert.match(model[0].content.instructions, /support/u);
+  assert.ok(model.every(row => row.content === null));
   assert.deepEqual(get('tool.request').content, request);
   assert.equal(get('tool.result').content.ok, true);
-  assert.deepEqual(get('tool.destination').content, model[1].content.input.at(-1));
+  assert.equal(get('tool.destination').content.call_id, request.call_id);
   assert.equal(get('tool.destination').detail.nextAttempt, model[1].detail.attempt);
   assert.equal(model[2].detail.purpose, 'audit');
   assert.equal(get('delivery').status, 'confirmed');

@@ -3,6 +3,17 @@ const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const common = new Set('的 了 是 和 有 吗 呢 那 我 你 我们 多少 什么 这个 那个 最初 当时 现在 最后 最先 之前 后来'.split(' '));
 const memberPrefix = /^\[群成员 [0-9a-f]+\] /u;
 const decision = /改为|改成|改订|调整|取消|更正|决定|定为|定在|约定|确认|以.+为准/u;
+const noteSources = new WeakMap();
+
+export function memoryNote(content, userSources = []) {
+  const message = { role: 'user', content };
+  noteSources.set(message, userSources);
+  return message;
+}
+
+export function userTextSources(message) {
+  return noteSources.get(message) ?? (message.role === 'user' && typeof message.content === 'string' ? [message.content] : []);
+}
 
 function words(text) {
   const segments = segmenter.segment(text.replace(memberPrefix, '').slice(0, 1500).normalize('NFKC').toLowerCase());
@@ -77,5 +88,6 @@ export function buildContext(rows, question) {
   if (!split) return recent;
   const archive = rows.slice(0, split);
   const notes = { 分段摘要: digest(archive), 相关原文: evidence(archive, terms) };
-  return [{ role: 'user', content: '本窗口较早的聊天资料（来源按时间递增）\n' + JSON.stringify(notes) }, ...recent];
+  const userSources = [...notes.分段摘要, ...notes.相关原文].map(note => note.用户);
+  return [memoryNote('本窗口较早的聊天资料（来源按时间递增）\n' + JSON.stringify(notes), userSources), ...recent];
 }

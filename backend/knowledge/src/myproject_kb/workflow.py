@@ -3,15 +3,16 @@ import json
 import re
 import psycopg
 from collections.abc import Callable
+from contextlib import nullcontext
 from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langsmith import tracing_context
 
-from .db import check_revision, connect
+from .db import Connection, check_revision, connect
 from .folders import attach_folder_paths
-from .search import CITATION_FIELDS, document_scope, evidence
+from .search import CITATION_FIELDS, document_scope, evidence, question_scope
 from .vector_v1 import features
 
 REQUEST_PREFIX = re.compile(
@@ -72,14 +73,17 @@ def reference(row: dict) -> Reference:
 
 
 def visible_evidence(
-    database: str, acl: tuple[str, str], references: list[Reference], folder_id: str | None = None
+    database: str, acl: tuple[str, str], references: list[Reference], folder_id: str | None = None,
+    *, scope_question: str | None = None, transaction: Connection | None = None,
 ) -> list[dict] | None:
     """生成后复核所有送入模型的原文；任一文件移出所问分类时整份回答失效。"""
     if not references:
         return [] if references == [] else None
-    with connect(database, readonly=True) as db:
+    with nullcontext(transaction) if transaction is not None else connect(database, readonly=True) as db:
         check_revision(db)
         visible, params = document_scope(acl, None, folder_id)
+        if scope_question is not None:
+            visible, params = question_scope(visible, params, scope_question)
         rows = []
         for item in references:
             row = db.execute(

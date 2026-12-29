@@ -5,7 +5,7 @@ import hmac
 import json
 import os
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Literal
 from uuid import uuid4
 
@@ -87,6 +87,30 @@ def number(prefix):
     return f"{prefix}-{uuid4().hex}"
 
 
+def receipt_type(question):
+    topics = receipt_question_topics(question)
+    if len(topics) == 1 and topics[0] != INCOMPLETE_TRIP and not INCOMPLETE.search(question):
+        return topics[0]
+    return None
+
+
+def preview_citations(sources):
+    return [{key: value for key, value in citation(source).items() if key not in {"url", "source_url"}}
+            for source in sources]
+
+
+def draft_digest(row):
+    content = {key: row[key] for key in ("number", "workspace", "subject", "snapshot")}
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def draft_snapshot(prepared, version):
+    return {
+        "checklist": prepared["checklist"], "evidence": [reference(source) for source in prepared["citations"]],
+        "receipt": prepared["receipt"], "version": version,
+    }
+
+
 class Sandbox:
     def __init__(self, engine):
         self.engine = engine
@@ -105,6 +129,10 @@ class Sandbox:
             ).on_conflict_do_nothing(index_elements=[travel_tickets.c.operation_key]))
 
 
+def ticket_matches_draft(ticket, row):
+    return ticket is not None and all(ticket[field] == row[field] for field in ("workspace", "subject", "digest"))
+
+
 class TravelWorkflow:
     def __init__(self, database, engine):
         self.database = database
@@ -117,29 +145,53 @@ class TravelWorkflow:
                 require_revision(db, travel=True)
                 audit(db, actor, None, "draft", "denied")
             raise HTTPException(403, "Employee access required")
-        topics = receipt_question_topics(question)
-        ready = len(topics) == 1 and topics[0] != INCOMPLETE_TRIP and not INCOMPLETE.search(question)
+        prepared = self.prepare(actor, question)
+        return self.save_draft(actor, prepared)
+
+    def prepare(self, actor, question, *, resolve_dependencies=False, selected_receipt=None, transaction=None):
+        receipt = selected_receipt or receipt_type(question)
+        if not receipt:
+            return {"status": "clarification_required"}
         answer = answer_policy_question(
-            self.database, actor.acl, question, None, None, None, require_receipt_rule=True,
-        ) if ready else None
-        with business_transaction(self.engine) as db:
+            self.database, actor.acl, question, None, None, None,
+            require_receipt_rule=True, resolve_dependencies=resolve_dependencies, selected_receipt=selected_receipt,
+            transaction=transaction,
+        )
+        if answer is None:
+            return {"status": "insufficient_evidence"}
+        checklist, sources = answer
+        return {
+            "status": "grounded", "receipt": receipt, "checklist": checklist.split("\n\n"),
+            "citations": preview_citations(sources),
+        }
+
+    def save_draft(self, actor, prepared, *, operation_key=None, question=None, transaction=None):
+        with nullcontext(transaction) if transaction is not None else business_transaction(self.engine) as db:
             require_revision(db, travel=True)
-            if answer is None:
-                status = "insufficient_evidence" if ready else "clarification_required"
-                audit(db, actor, None, "draft", status)
-                return {"status": status}
-            checklist, sources = answer
-            refs = [reference(source) for source in sources]
-            if visible_evidence(self.database, actor.acl, refs) is None:
+            if actor.role != "employee":
+                raise HTTPException(403, "Employee access required")
+            if prepared["status"] != "grounded":
+                audit(db, actor, None, "draft", prepared["status"])
+                return prepared
+            snapshot = draft_snapshot(prepared, 1)
+            sources = visible_evidence(self.database, actor.acl, snapshot["evidence"], scope_question=question)
+            if not sources or (operation_key and preview_citations(sources) != prepared["citations"]):
                 audit(db, actor, None, "draft", "insufficient_evidence")
                 return {"status": "insufficient_evidence"}
-            snapshot = {"checklist": checklist.split("\n\n"), "evidence": refs, "receipt": topics[0], "version": 1}
+            if operation_key:
+                existing = db.execute(sa.select(travel_drafts).where(
+                    travel_drafts.c.operation_key == operation_key
+                ).with_for_update()).mappings().one_or_none()
+                if existing:
+                    if (existing["workspace"], existing["subject"]) != actor.acl or existing["snapshot"] != snapshot or existing["status"] != "draft":
+                        raise HTTPException(409, "Draft binding or state changed")
+                    return self.preview(existing, sources)
             row = {
                 "number": number("TRD"), "workspace": actor.workspace, "subject": actor.principal,
                 "snapshot": snapshot,
             }
-            digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-            row.update(digest=digest, status="draft", operation_key=uuid4().hex)
+            digest = draft_digest(row)
+            row.update(digest=digest, status="draft", operation_key=operation_key or uuid4().hex)
             db.execute(travel_drafts.insert().values(**row))
             audit(db, actor, row, "draft", "draft")
         return self.preview(row, sources)
@@ -238,7 +290,7 @@ class TravelWorkflow:
                 ticket = self.sandbox.lookup(key)
         except (TimeoutError, sa.exc.SQLAlchemyError):
             ticket = None
-        if ticket is not None and all(ticket[field] == row[field] for field in ("workspace", "subject", "digest")):
+        if ticket_matches_draft(ticket, row):
             return ticket, "recovered" if recovered else "delivered"
         return None, "pending"
 
@@ -246,8 +298,7 @@ class TravelWorkflow:
         return {
             "draft_number": row["number"], "status": row["status"], "digest": row["digest"],
             "checklist": row["snapshot"]["checklist"],
-            "citations": [{key: value for key, value in citation(source).items() if key not in {"url", "source_url"}}
-                          for source in sources],
+            "citations": preview_citations(sources),
             "ticket_number": row.get("ticket_number"),
         }
 

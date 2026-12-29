@@ -1,3 +1,4 @@
+import { verdictText } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
@@ -18,11 +19,17 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
   t.mock.method(console, 'warn', line => logs.push(line));
 
   const ids = new Map();
+  const audits = [];
   const bothStarted = Promise.withResolvers();
   t.after(() => bothStarted.resolve());
   const store = {
     model: async () => ({ mode: 'model' }),
-    answer: async (_settings, question) => {
+    answer: async (_settings, question, _history, _rules, { purpose }) => {
+      if (purpose === 'audit') {
+        const { question: original, draft } = JSON.parse(question);
+        audits.push({ question: original, draft, trace: traceId() });
+        return verdictText();
+      }
       ids.set(question, traceId());
       if (ids.size === 2) bothStarted.resolve();
       await bothStarted.promise;
@@ -59,6 +66,7 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
   })));
   assert.deepEqual(results.map(response => response.status), [200, 502]);
   assert.deepEqual(await results[0].json(), { answer: '回答' });
+  assert.deepEqual(audits, [{ question: questions[0], draft: '回答', trace: ids.get(questions[0]) }]);
   const requestIds = results.map(response => response.headers.get('X-Request-ID'));
   assert.notEqual(requestIds[0], requestIds[1]);
   assert.notEqual(ids.get(questions[0]), ids.get(questions[1]));

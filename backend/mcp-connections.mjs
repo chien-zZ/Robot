@@ -1,0 +1,186 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { problem } from './http-errors.mjs';
+import { seal, unseal } from './console-store.mjs';
+import { first, rows, withTransaction } from './storage-query.mjs';
+import { checkedServer, mcpId, requireAccess, resolveServer, revisionOf, stale } from './mcp-store.mjs';
+import { mcpInvalid } from './mcp-config.mjs';
+import { mcpAddresses } from './mcp-endpoint.mjs';
+import { requestMcp } from './mcp-http.mjs';
+
+const randomToken = () => randomBytes(32).toString('base64url');
+const digest = value => createHash('sha256').update(value).digest('base64url');
+const returnIdFor = (key, state) => createHmac('sha256', key).update('mcp-return\0' + state).digest('base64url');
+const validToken = token => typeof token === 'string' && /^[\x21-\x7e]{1,4096}$/u.test(token);
+const denied = () => problem(403, '当前账号无法连接该服务。');
+export const invalidOAuth = () => problem(422, '外部授权失败，请重新连接。', { code: 'MCP_OAUTH' });
+const hasPersonal = "EXISTS (SELECT 1 FROM mcp_tools t WHERE t.server_id=s.id AND t.state='approved' AND t.personal)";
+
+function expectAccount(actor, accountId) {
+  if (mcpId(accountId, 'accountId') !== actor.id) throw stale();
+}
+
+export function oauthResponse(query) {
+  const state = query.get('state');
+  if (!state || query.getAll('state').length !== 1) throw invalidOAuth();
+  if (query.has('error')) {
+    if (!query.get('error') || query.getAll('error').length !== 1 || query.has('code')) throw invalidOAuth();
+    return { error: 'access_denied', state };
+  }
+  const code = query.get('code');
+  if (!code || code.length > 4096 || query.getAll('code').length !== 1) throw invalidOAuth();
+  return { code, state };
+}
+
+async function requirePersonal(db, actor, id, revision) {
+  if (!await requireAccess(db, actor, false, true)) throw denied();
+  const server = await checkedServer(db, id, revision, true);
+  if (!server.enabled || !await first(db, 'SELECT 1 FROM mcp_servers s WHERE id=$1 AND ' + hasPersonal, [id])) throw denied();
+  return server;
+}
+
+function accountProfile(key, server, account, ...credentials) {
+  const { id, display_name: name } = account ?? {};
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.:@-]{0,127}$/u.test(id)) return;
+  if (typeof name !== 'string' || name !== name.trim() || !/^[\p{L}\p{N}][\p{L}\p{M}\p{N} ._'’·()（）-]{0,79}$/u.test(name)) return;
+  try { credentials.push(resolveServer(key, server).credential); }
+  catch { return; }
+  for (const value of [id, name]) {
+    if (/\p{Default_Ignorable_Code_Point}|bearer|password|secret|token|api[ _-]?key|authorization|^eyJ[\w-]+\./iu.test(value)) return;
+    if (credentials.some(secret => typeof secret === 'string' && secret && value.includes(secret))) return;
+  }
+  return { id, display_name: name };
+}
+
+function profileKey(key, owner, server, grant) {
+  return createHmac('sha256', key).update(['mcp-account', owner, server, grant].join('\0')).digest();
+}
+
+function publicConnection(key, owner, { grant_id, account_profile, secret, ...server }) {
+  if (!server.connected || !server.oauth || !grant_id || !account_profile) return server;
+  try {
+    const plaintext = unseal(profileKey(key, owner, server.id, grant_id), account_profile);
+    const account = accountProfile(key, { secret }, JSON.parse(plaintext));
+    if (account) server.boundAccount = { id: account.id, displayName: account.display_name };
+  } catch {
+    // A damaged or transplanted profile must never identify the grant.
+  }
+  return server;
+}
+
+async function replaceGrant(db, key, actor, server, secret, expiresAt, profile) {
+  if (!validToken(secret)) throw mcpInvalid('secret');
+  if (expiresAt != null && (typeof expiresAt !== 'string' || !(Date.parse(expiresAt) > Date.now()))) throw mcpInvalid('expiresAt');
+  actor.viewer.assertLive();
+  await db.query('DELETE FROM mcp_oauth_states WHERE account_id=$1 AND server_id=$2', [actor.id, server.id]);
+  // Whole-row JSON lookup keeps pre-migration databases usable without caching schema state.
+  const grant = await first(db, 'INSERT INTO mcp_grants(account_id,server_id,secret,expires_at) VALUES ($1,$2,$3,$4) ' +
+    'ON CONFLICT (account_id,server_id) DO UPDATE SET secret=excluded.secret,expires_at=excluded.expires_at,grant_id=excluded.grant_id ' +
+    "RETURNING grant_id, to_jsonb(mcp_grants) ? 'account_profile' AS supports_profile",
+  [actor.id, server.id, seal(key, secret), expiresAt == null ? null : new Date(expiresAt)]);
+  if (grant.supports_profile) {
+    const encrypted = profile ? seal(profileKey(key, actor.id, server.id, grant.grant_id), JSON.stringify(profile)) : null;
+    await db.query('UPDATE mcp_grants SET account_profile=$4 WHERE account_id=$1 AND server_id=$2 AND grant_id=$3',
+      [actor.id, server.id, grant.grant_id, encrypted]);
+  }
+  return { ok: true };
+}
+
+async function oauthAddresses(endpoint, signal) {
+  try {
+    return await Promise.race([mcpAddresses(endpoint, { signal }),
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(invalidOAuth()), { once: true }))]);
+  } catch { throw invalidOAuth(); }
+}
+
+async function exchange(key, server, code, verifier, actor, state) {
+  const { tokenEndpoint, clientId, redirectUri } = server.oauth;
+  const signal = AbortSignal.timeout(Math.min(server.execution_ms, 10000));
+  const addresses = await oauthAddresses(tokenEndpoint, signal);
+  const data = new URLSearchParams({ client_id: clientId, grant_type: 'authorization_code', redirect_uri: redirectUri,
+    resource: server.endpoint, code, code_verifier: verifier }).toString();
+  const response = await requestMcp(new URL(tokenEndpoint), {
+    addresses, signal, data, connectMs: server.connect_ms, method: 'token',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(data), accept: 'application/json' },
+    beforeSend: async (_, send) => {
+      actor.viewer.assertLive();
+      send();
+    },
+  });
+  try {
+    if (response.statusCode !== 200 || !/^application\/json\b/iu.test(response.headers['content-type'])) throw invalidOAuth();
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of response) {
+      bytes += chunk.length;
+      if (bytes > 16384) throw invalidOAuth();
+      chunks.push(chunk);
+    }
+    const token = JSON.parse(Buffer.concat(chunks).toString());
+    if (!validToken(token.access_token) || typeof token.token_type !== 'string' || !/^bearer$/iu.test(token.token_type) ||
+        !Number.isSafeInteger(token.expires_in) || token.expires_in <= 0) throw invalidOAuth();
+    const profile = accountProfile(key, server, token.mcp_account, token.access_token, token.refresh_token, token.id_token, code, verifier, state);
+    return { secret: token.access_token, expiresAt: new Date(Date.now() + token.expires_in * 1000).toISOString(), profile };
+  } finally { response.destroy(); }
+}
+
+async function beginOAuth(db, key, actor, server, host) {
+  const oauth = server.oauth;
+  if (!oauth || new URL(oauth.redirectUri).host !== host) throw invalidOAuth();
+  const signal = AbortSignal.timeout(server.connect_ms);
+  await Promise.all([oauth.authorizationEndpoint, oauth.tokenEndpoint].map(endpoint => oauthAddresses(endpoint, signal)));
+  const state = randomToken(), verifier = randomToken();
+  const url = new URL(oauth.authorizationEndpoint);
+  url.search = new URLSearchParams({ response_type: 'code', client_id: oauth.clientId, redirect_uri: oauth.redirectUri,
+    state, code_challenge_method: 'S256', code_challenge: digest(verifier), resource: server.endpoint,
+    ...(oauth.scope && { scope: oauth.scope }) });
+  await db.query('DELETE FROM mcp_oauth_states WHERE account_id=$1 AND server_id=$2', [actor.id, server.id]);
+  await db.query('INSERT INTO mcp_oauth_states(account_id,server_id,revision,credential_version,state_hash,verifier) VALUES ($1,$2,$3,$4,$5,$6)',
+    [actor.id, server.id, server.revision, actor.version, digest(state), seal(key, verifier)]);
+  return { authorizationUrl: url.href, returnId: returnIdFor(key, state) };
+}
+
+export function mcpConnections(pool, key) {
+  function change(actor, id, data, work) {
+    expectAccount(actor, data.accountId);
+    return withTransaction(pool, async db => work(db, await requirePersonal(db, actor, mcpId(id), revisionOf(data))));
+  }
+  return {
+    async list(actor, expectedAccountId) {
+      if (expectedAccountId !== undefined) expectAccount(actor, expectedAccountId);
+      if (!await requireAccess(pool, actor)) throw denied();
+      const servers = await rows(pool, 'SELECT s.id,s.name,s.revision,s.secret,s.oauth IS NOT NULL AS oauth,' +
+        "g.grant_id,to_jsonb(g)->>'account_profile' AS account_profile," +
+        'g.grant_id IS NOT NULL AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp()) AS connected,g.expires_at AS "expiresAt" ' +
+        'FROM mcp_servers s LEFT JOIN mcp_grants g ON g.server_id=s.id AND g.account_id=$1 ' +
+        'WHERE s.enabled AND s.deleted_at IS NULL AND ' + hasPersonal + ' ORDER BY s.name,s.id', [actor.id]);
+      return { accountId: actor.id, servers: servers.map(server => publicConnection(key, actor.id, server)) };
+    },
+    connect: (actor, id, data) => change(actor, id, data, (db, server) =>
+      replaceGrant(db, key, actor, server, data.secret, data.expiresAt)),
+    revoke: (actor, id, data) => change(actor, id, data, async (db, server) => {
+      await db.query('DELETE FROM mcp_oauth_states WHERE account_id=$1 AND server_id=$2', [actor.id, server.id]);
+      await db.query('DELETE FROM mcp_grants WHERE account_id=$1 AND server_id=$2', [actor.id, server.id]);
+      return { ok: true };
+    }),
+    oauth: (actor, id, data, host) => change(actor, id, data, (db, server) => beginOAuth(db, key, actor, server, host)),
+    async callback(actor, query, host) {
+      const { code, state: rawState } = oauthResponse(query);
+      const params = [actor.id, actor.version, digest(rawState)];
+      const state = await first(pool, `SELECT server_id,revision,account_id AS "accountId" FROM mcp_oauth_states
+        WHERE account_id=$1 AND credential_version=$2 AND state_hash=$3`,
+        params);
+      if (!state) throw stale();
+      const result = await change(actor, state.server_id, state, async (db, server) => {
+        const pending = await first(db, 'DELETE FROM mcp_oauth_states WHERE account_id=$1 AND credential_version=$2 AND state_hash=$3 ' +
+          'AND expires_at>clock_timestamp() RETURNING verifier', params);
+        if (!pending || !server.oauth || new URL(server.oauth.redirectUri).host !== host) throw stale();
+        // Commit the one-time deletion even if authorization was denied or the exchange fails.
+        if (!code) return;
+        const token = await exchange(key, server, code, unseal(key, pending.verifier), actor, rawState).catch(() => null);
+        if (token) return replaceGrant(db, key, actor, server, token.secret, token.expiresAt, token.profile);
+      });
+      actor.viewer.assertLive();
+      return { connected: Boolean(result), returnId: returnIdFor(key, rawState) };
+    },
+  };
+}

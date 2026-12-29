@@ -1,8 +1,13 @@
 import json
 
+import psycopg
 from anyio import to_thread
 from fastapi import HTTPException, Request
-from pydantic import ValidationError
+from psycopg.pq import TransactionStatus
+from psycopg.rows import dict_row
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from .chat import ChatClient, ChatUnavailable
 from .embedding import (
@@ -10,7 +15,7 @@ from .embedding import (
     EmbeddingUnavailable,
 )
 from .policy_answers import answer_policy_question
-from .search import ChunkNotFound, retrieve
+from .search import CANDIDATE_LIMIT, ChunkNotFound, retrieve
 from .workflow import TOOL_FAILURES, reference, visible_evidence
 from .http_contract import (
     REFUSAL,
@@ -21,6 +26,25 @@ from .http_contract import (
 from .documents import (
     citation,
 )
+
+
+class RankedEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    scope_question: str = Field(min_length=1, max_length=500, pattern=r"\S")
+
+
+class EvidenceReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    document_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    ordinal: int = Field(gt=0, le=999999999)
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ValidateEvidenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scope_question: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    references: list[EvidenceReference] = Field(min_length=1, max_length=2 * CANDIDATE_LIMIT)
 
 
 def refusal_answer(document_id, folder_id, chunk_ordinal, mode: str) -> dict:
@@ -60,6 +84,22 @@ async def configured_models(load_models) -> tuple[EmbeddingClient | None, ChatCl
     return EmbeddingClient.from_configuration(embedding), ChatClient.from_configuration(chat)
 
 
+def cited_extract(body, sources):
+    return {
+        "answer": body, "refused": False, "answer_mode": "extractive",
+        "citations": [citation(row) for row in sources], "answer_has_citation_markers": True,
+    }
+
+
+def supporting_excerpt(row):
+    start, end = row["support"]
+    text = row["text"]
+    # JavaScript string offsets count UTF-16 code units. Python string indexes count code points.
+    offset = len(text[:start].encode("utf-16-le")) // 2
+    quoted = text[start:end]
+    return {"text": quoted, "start": offset, "end": offset + len(quoted.encode("utf-16-le")) // 2}
+
+
 async def answer(
     database,
     load_models,
@@ -70,40 +110,24 @@ async def answer(
     chunk_ordinal: int | None,
 ) -> dict:
     """只用当前权限下的检索结果，并在模型调用结束后再次检查资料是否有效。"""
-    embedding, chat = await configured_models(load_models)
-    mode = "generated" if chat is not None else "extractive"
-    refusal = refusal_answer(document_id, folder_id, chunk_ordinal, mode)
     try:
-        local = await to_thread.run_sync(
-            answer_policy_question,
-            database,
-            caller.acl,
-            question,
-            document_id,
-            folder_id,
-            chunk_ordinal,
-        )
-        if local is not None:
-            body, sources = local
-            return {
-                "answer": body,
-                "refused": False,
-                "citations": [citation(row) for row in sources],
-                "answer_mode": "extractive",
-                "answer_has_citation_markers": True,
-            }
-        rows = await to_thread.run_sync(
-            retrieve,
-            database,
-            caller.acl,
-            question,
-            embedding,
-            document_id,
-            folder_id,
-            chunk_ordinal,
-        )
+        embedding, chat = await configured_models(load_models)
+        mode = "generated" if chat is not None else "extractive"
+        refusal = refusal_answer(document_id, folder_id, chunk_ordinal, mode)
+        if chat is None:
+            local = await to_thread.run_sync(
+                answer_policy_question, database, caller.acl, question, document_id, folder_id, chunk_ordinal,
+            )
+            if local is not None:
+                return cited_extract(*local)
+        rows = await to_thread.run_sync(lambda: retrieve(
+            database, caller.acl, question, embedding, document_id, folder_id, chunk_ordinal, ranked=chat is not None,
+        ))
         if not rows:
             return refusal
+        if "support" in rows[0]:
+            excerpt = supporting_excerpt(rows[0])
+            return cited_extract(f"{excerpt['text']} [1]", rows)
         if chat is None:
             return {
                 "answer": "\n\n".join(row["text"] for row in rows),
@@ -121,9 +145,9 @@ async def answer(
         # 不在网络调用期间持有读事务。即使某个片段未被模型引用，
         # 只要它被替换、删除或变得不可读，就不能返回模型已经看过的内容。
         references = [reference(row) for row in rows]
-        current = await to_thread.run_sync(
-            visible_evidence, database, caller.acl, references, folder_id
-        )
+        current = await to_thread.run_sync(lambda: visible_evidence(
+            database, caller.acl, references, folder_id, scope_question=question,
+        ))
         if current is None:
             if chunk_ordinal is not None:
                 raise ChunkNotFound
@@ -141,7 +165,64 @@ async def answer(
     return generated_answer(result, current, mode)
 
 
-def register(app, caller_dependency, database, load_models) -> None:
+def validate_current_evidence(database: str, engine: Engine, caller: Caller, payload: ValidateEvidenceRequest) -> bool:
+    with engine.connect() as checkout:
+        db = checkout.connection.driver_connection
+        if db.info.transaction_status != TransactionStatus.IDLE:
+            checkout.invalidate()
+            raise RuntimeError("Evidence validation requires an idle database connection")
+        row_factory = db.row_factory
+        try:
+            with checkout.begin():
+                checkout.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                db.row_factory = dict_row
+                try:
+                    return visible_evidence(
+                        database, caller.acl, [item.model_dump() for item in payload.references],
+                        scope_question=payload.scope_question.strip(), transaction=db,
+                    ) is not None
+                finally:
+                    db.row_factory = row_factory
+        except psycopg.Error as error:
+            # Raw driver queries bypass SQLAlchemy's disconnect handling.
+            checkout.invalidate(error)
+            raise
+
+
+def register_ranked_evidence(app, caller_dependency, database, load_models, validation_engine: Engine) -> None:
+    @app.post("/v1/evidence/ranked")
+    async def ranked_evidence(request: Request, caller: Caller = caller_dependency) -> dict:
+        try:
+            payload = RankedEvidenceRequest.model_validate_json(await read_body(request, 8192))
+        except ValidationError:
+            raise HTTPException(422, "Invalid evidence request") from None
+        try:
+            settings = await to_thread.run_sync(load_models, "embedding")
+            embedding = EmbeddingClient.from_configuration(settings[0])
+            rows = await to_thread.run_sync(lambda: retrieve(
+                database, caller.acl, payload.question.strip(), embedding,
+                ranked=True, scope_question=payload.scope_question.strip(),
+            ))
+        except (EmbeddingUnavailable, *TOOL_FAILURES):
+            raise HTTPException(503, "Knowledge base unavailable") from None
+        return {"citations": [citation(row) for row in rows], "references": [reference(row) for row in rows]}
+
+    @app.post("/v1/evidence/validate")
+    async def validate_evidence(request: Request, caller: Caller = caller_dependency) -> dict:
+        try:
+            payload = ValidateEvidenceRequest.model_validate_json(await read_body(request, 8192))
+        except ValidationError:
+            raise HTTPException(422, "Invalid evidence validation request") from None
+        try:
+            valid = await to_thread.run_sync(validate_current_evidence, database, validation_engine, caller, payload)
+        except (SQLAlchemyError, *TOOL_FAILURES):
+            raise HTTPException(503, "Knowledge base unavailable") from None
+        return {"valid": valid}
+
+
+def register(app, caller_dependency, database, load_models, *, validation_engine: Engine) -> None:
+    register_ranked_evidence(app, caller_dependency, database, load_models, validation_engine)
+
     @app.post("/v1/evidence")
     async def evidence(request: Request, caller: Caller = caller_dependency) -> dict:
         data = await read_body(request, 8192)
@@ -151,13 +232,20 @@ def register(app, caller_dependency, database, load_models) -> None:
                 raise ValueError
         except ValueError:
             raise HTTPException(422, "Invalid evidence request") from None
-        settings = await to_thread.run_sync(load_models, "embedding")
-        embedding = EmbeddingClient.from_configuration(settings[0])
+        question = payload.question.strip()
         try:
-            rows = await to_thread.run_sync(retrieve, database, caller.acl, payload.question.strip(), embedding)
+            rows = await to_thread.run_sync(lambda: retrieve(database, caller.acl, question, extract=True))
+            if not rows:
+                settings = await to_thread.run_sync(load_models, "embedding")
+                embedding = EmbeddingClient.from_configuration(settings[0])
+                rows = await to_thread.run_sync(retrieve, database, caller.acl, question, embedding)
         except (EmbeddingUnavailable, *TOOL_FAILURES):
             raise HTTPException(503, "Knowledge base unavailable") from None
-        return {"citations": [citation(row) for row in rows]}
+        response = {"citations": [citation(row) for row in rows]}
+        if rows and all("support" in row for row in rows):
+            excerpts = [supporting_excerpt(row) for row in rows]
+            response.update(excerpts=excerpts, grounded_answer="\n\n".join(item["text"] for item in excerpts))
+        return response
 
     @app.post("/v1/ask")
     async def ask(request: Request, caller: Caller = caller_dependency) -> dict:

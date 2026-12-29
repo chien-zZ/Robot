@@ -256,9 +256,17 @@ def test_failures(upgrade, rejected, revision, archives, versions, managed, befo
 
 
 def missing_volume(cutover, project, rejected):
-    cutover.DATABASE_VOLUME = f"{project}_missing"
-    rejected("缺少数据库卷")
-    assert cutover.DATABASE_VOLUME not in cutover.text("volume", "ls", "-q").splitlines()
+    missing = f"{project}_missing"
+    compose = cutover.STATE / "compose.json"
+    original = compose.read_bytes()
+    deployed = json.loads(original)
+    deployed["volumes"]["database"] = {"external": True, "name": missing}
+    setup.save(compose, deployed)
+    try:
+        rejected("缺少数据库卷")
+        assert missing not in cutover.text("volume", "ls", "-q").splitlines()
+    finally:
+        compose.write_bytes(original)
     print("PASS missing volume is never recreated for existing settings")
 
 
@@ -269,7 +277,7 @@ def consolidated(state, project, port):
     upgrade_console()
     password = json.loads(settings.read_text(encoding="utf-8"))["databasePassword"]
     options = dict(host="127.0.0.1", port=port, user="postgres", password=password, autocommit=True)
-    head = "0010_workflow_storage"
+    head = "0026_mcp_account_profile"
     archive, = (state / "backups").glob(f"managed-*/{head}.dump")
     stamp = archive.stat().st_mtime_ns
     with psycopg.connect(dbname=canonical, **options) as db:

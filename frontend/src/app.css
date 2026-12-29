@@ -6,12 +6,17 @@
 @import './confirmation.css';
 @import './history.css';
 @import './knowledge.css';
+@import './knowledge-explorer.css';
 @import './knowledge-batch.css';
 @import './select.css';
 @import './traces.css';
 @import './views.css';
 @import './model.css';
+@import './model-policy.css';
+@import './mcp.css';
+@import './mcp-form.css';
 @import './admin-accounts.css';
+@import './admin-passes.css';
 
 :root {
   color-scheme: light dark;
@@ -36,6 +41,13 @@
   --danger: #b42318;
   --danger-hover: #912018;
   --danger-soft: #fef3f2;
+  --success: #0c5c45;
+  --success-soft: #e6f4ee;
+  --warn: #9a4a06;
+  --warn-soft: #fef6e6;
+  --highlight-bg: #fef0b8;
+  --highlight-fg: #181c1b;
+  --highlight-underline: rgba(180, 118, 12, 0.45);
   --shadow-card: 0 1px 2px rgba(16, 24, 20, 0.04), 0 8px 24px rgba(16, 24, 20, 0.04);
   --shadow-xl: 0 12px 32px rgba(16, 24, 20, 0.12), 0 2px 6px rgba(16, 24, 20, 0.06);
   --brand-logo-url: url("/echo-logo.svg");
@@ -83,6 +95,13 @@
     --danger: #ff8f85;
     --danger-hover: #ffaba3;
     --danger-soft: rgba(255, 143, 133, 0.12);
+    --success: #5cd6bf;
+    --success-soft: rgba(92, 214, 191, 0.14);
+    --warn: #fcd34d;
+    --warn-soft: rgba(251, 191, 36, 0.16);
+    --highlight-bg: rgba(250, 204, 21, 0.24);
+    --highlight-fg: #fef9c3;
+    --highlight-underline: rgba(250, 204, 21, 0.55);
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.24);
     --shadow-xl: 0 20px 48px rgba(0, 0, 0, 0.55);
     --brand-logo-filter: brightness(1.38) contrast(0.96);
@@ -251,6 +270,22 @@ small, .mono { color: var(--text-secondary); }
   font-size: .9rem;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+#notice[data-tone="success"]:not(:empty) {
+  background: var(--success-soft);
+  color: var(--success);
+}
+#notice[data-tone="info"]:not(:empty) {
+  background: var(--surface-tint);
+  color: var(--text-primary);
+}
+#notice[data-tone="warning"]:not(:empty) {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+#notice[data-tone="error"]:not(:empty) {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 #notice:empty, #login-error:empty { margin: 0; display: none; }
 #login-error:not(:empty) { color: var(--danger); font-size: .875rem; margin: 0; overflow-wrap: anywhere; }
