@@ -2,7 +2,6 @@ import { api, button, element as el } from './ui.js';
 import { handleAdminLoadError, renderAdminLoading } from './users.js';
 
 const MODE_LABELS = {
-  fixed: '固定回复',
   model: '大模型回复',
   knowledge: '知识库问答',
 };
@@ -16,7 +15,7 @@ const WORKFLOW_META = {
 };
 
 function modeLabel(mode) {
-  return Object.hasOwn(MODE_LABELS, mode) ? MODE_LABELS[mode] : (mode || '未配置');
+  return Object.hasOwn(MODE_LABELS, mode) ? MODE_LABELS[mode] : '未启用模型';
 }
 
 function buildMetricCard(label, value, detail, tone = '') {
@@ -34,7 +33,7 @@ export function renderDemoForbidden(ui, requestedLabel) {
   const title = requestedLabel ? `演示管理员无权访问「${requestedLabel}」` : '演示管理员无权访问此页面';
   const desc = el(
     'p',
-    '临时演示管理员仅可浏览脱敏配置概览、本人产生的请求追踪以及已授权的演示对话能力；真实密钥、模型配置、机器人实例、发信设置、账号与通行证管理均仅限正式管理员操作。',
+    '临时演示管理员仅可浏览脱敏配置概览、本人产生的请求追踪以及已授权的演示对话能力；真实密钥、模型配置、发信设置、账号与通行证管理均仅限正式管理员操作。',
   );
   const actions = el('div', null, 'actions');
   actions.append(
@@ -97,13 +96,16 @@ export async function demoOverview(ui) {
   headActions.append(button('查看本人请求追踪', () => { location.hash = 'traces'; }, 'secondary'));
   head.append(copy, headActions);
 
+  const modeConfigured = Object.hasOwn(MODE_LABELS, config?.modelMode);
   const cards = el('div', null, 'demo-config-grid');
   cards.append(
     buildMetricCard(
       '当前回复模式',
       modeLabel(config?.modelMode),
-      '仅公开回复模式名称，真实模型候选、推理配置与密钥均已隐藏。',
-      'active',
+      modeConfigured
+        ? '仅公开回复模式名称，真实模型候选、推理配置与密钥均已隐藏。'
+        : '当前尚未启用网页对话模型，请联系正式管理员在模型设置中完成配置。',
+      modeConfigured ? 'active' : '',
     ),
     buildMetricCard(
       '知识库检索能力',
@@ -121,7 +123,7 @@ export async function demoOverview(ui) {
     el('h2', '受限范围说明'),
     el(
       'p',
-      '外部 MCP 工具、模型内置联网搜索、差旅工单、机器人管理、知识库写入、发信配置、账号与通行证管理以及请求原始正文均对演示管理员关闭。',
+      '外部 MCP 工具、模型内置联网搜索、差旅工单、知识库写入、发信配置、账号与通行证管理以及请求原始正文均对演示管理员关闭。',
       'demo-panel-sub',
     ),
   );

@@ -3,13 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, cp, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
-import { createServer as httpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { WebSocketServer } from 'ws';
 import { bootstrapFirstAdmin } from '../console-accounts.mjs';
 import { createConsolePool } from '../console-settings.mjs';
 import { loginCookie } from './account-fixtures.mjs';
@@ -29,7 +27,7 @@ const close = server => new Promise(done => server.close(done));
 
 async function stage(root, settings) {
   const target = join(root, 'backend');
-  await mkdir(join(root, '.qq-console'), { recursive: true });
+  await mkdir(join(root, '.echo-console'), { recursive: true });
   await mkdir(join(target, 'console-db'), { recursive: true });
   await mkdir(join(target, 'knowledge'));
   for (const entry of await readdir(backend, { withFileTypes: true })) {
@@ -42,14 +40,15 @@ async function stage(root, settings) {
   await symlink(join(backend, 'node_modules'), join(target, 'node_modules'), 'junction');
   await symlink(join(backend, 'knowledge/.venv'), join(target, 'knowledge/.venv'), 'junction');
   await cp(join(backend, 'knowledge/src'), join(target, 'knowledge/src'), { recursive: true });
-  await writeFile(join(root, '.qq-console/settings.json'), JSON.stringify(settings), { mode: 0o600 });
+  await writeFile(join(root, '.echo-console/settings.json'), JSON.stringify(settings), { mode: 0o600 });
   return target;
 }
 
 function environment(target) {
-  const env = { ...process.env, ROBOT_WEB_CHAT: '1', MYPROJECT_KB_SERVICE_TOKEN: token,
+  const env = { ...process.env, MYPROJECT_KB_SERVICE_TOKEN: token,
     MYPROJECT_KB_MODEL_ENV_FILE: join(target, 'knowledge/.env'),
     PYTHONPATH: join(target, 'knowledge/src'), PYTHONDONTWRITEBYTECODE: '1' };
+  delete env.ECHO_CONSOLE_DIR;
   delete env.MYPROJECT_KB_DATABASE_OPTIONS;
   for (const key of Object.keys(env)) if (/^MYPROJECT_KB_(CHAT|EMBEDDING)_/u.test(key)) delete env[key];
   return env;
@@ -82,7 +81,7 @@ async function verifyLock(duplicate, pool, account) {
   return request;
 }
 
-async function verifyConsole(target, duplicate, settings, qq, pool, account) {
+async function verifyConsole(target, duplicate, settings, pool, account) {
   const env = environment(target);
   const origin = `http://127.0.0.1:${settings.port}`;
   const web = `http://127.0.0.1:${settings.webChatPort}`;
@@ -94,7 +93,7 @@ async function verifyConsole(target, duplicate, settings, qq, pool, account) {
   try {
     await waitUntil(async () => {
       const online = await Promise.all([origin, web].map(url => fetch(url + '/healthz', { signal: AbortSignal.timeout(500) })));
-      return online.every(response => response.ok) && qq.clients.size === 1 && log.includes('setup_wechat.py');
+      return online.every(response => response.ok);
     }, child, () => log);
     const Cookie = await loginCookie(origin, admin);
     const folders = await fetch(origin + '/v1/folders', { headers: { Cookie, Authorization: `Bearer ${token}`,
@@ -107,7 +106,7 @@ async function verifyConsole(target, duplicate, settings, qq, pool, account) {
       [{ trace_id: 'fixture', stage: 'model.response' }]);
     const python = join(target, 'knowledge', process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python');
     await run(python, ['-m', 'myproject_kb', 'check'], { cwd: dirname(target), env, timeout: 15000, windowsHide: true });
-    console.log('PASS staged admin/web health, QQ connection, unconfigured WeChat startup, knowledge API/CLI and trace CLI');
+    console.log('PASS staged admin/web health, knowledge API/CLI and trace CLI');
     const request = await verifyLock(duplicate, pool, account);
     const session = await loginCookie(web, admin);
     const reply = await fetch(`${web}/api/chat/requests/${request}`, { headers: { Cookie: session } });
@@ -120,32 +119,19 @@ async function verifyConsole(target, duplicate, settings, qq, pool, account) {
   }
 }
 
-const qqServer = httpServer();
-const qqPort = await bind(qqServer);
-const qq = new WebSocketServer({ noServer: true });
-qqServer.on('upgrade', (request, socket, head) => {
-  if (request.headers.authorization !== 'Bearer synthetic-qq-token') return socket.destroy();
-  qq.handleUpgrade(request, socket, head, () => {});
-});
+const config = JSON.parse(await readFile(join(state, 'settings.json'), 'utf8'));
+const [port, webChatPort, ...duplicatePorts] = await availablePorts(4);
+const settings = { ...config, port, webChatPort };
+const target = await stage(join(state, 'runtime'), settings);
+const duplicate = await stage(join(state, 'duplicate'), { ...settings, port: duplicatePorts[0], webChatPort: duplicatePorts[1] });
+const pool = createConsolePool(settings);
 try {
-  const config = JSON.parse(await readFile(join(state, 'settings.json'), 'utf8'));
-  const [port, webChatPort, ...duplicatePorts] = await availablePorts(4);
-  const settings = { ...config, port, webChatPort, wechat: true, slots: [{ id: 'qq-fixture', port: qqPort, token: 'synthetic-qq-token' }] };
-  const target = await stage(join(state, 'runtime'), settings);
-  const duplicate = await stage(join(state, 'duplicate'), { ...settings, port: duplicatePorts[0], webChatPort: duplicatePorts[1] });
-  const pool = createConsolePool(settings);
-  try {
-    const account = await bootstrapFirstAdmin(pool, admin);
-    assert.ok(account?.id);
-    await verifyConsole(target, duplicate, settings, qq, pool, account.id);
-  } finally { await pool.end(); }
-  const files = await readdir(join(state, 'runtime/.qq-console'));
-  assert.deepEqual(files, ['settings.json']);
-  const runtimeFiles = await readdir(join(state, 'runtime'), { recursive: true });
-  assert.ok(runtimeFiles.every(file => !/\.(sqlite3?|db)(?:-(?:shm|wal|journal))?$/iu.test(file)));
-  console.log('PASS fresh runtime leaves no application SQLite files');
-} finally {
-  for (const client of qq.clients) client.terminate();
-  await close(qqServer);
-  await close(qq);
-}
+  const account = await bootstrapFirstAdmin(pool, admin);
+  assert.ok(account?.id);
+  await verifyConsole(target, duplicate, settings, pool, account.id);
+} finally { await pool.end(); }
+const files = await readdir(join(state, 'runtime/.echo-console'));
+assert.deepEqual(files, ['settings.json']);
+const runtimeFiles = await readdir(join(state, 'runtime'), { recursive: true });
+assert.ok(runtimeFiles.every(file => !/\.(sqlite3?|db)(?:-(?:shm|wal|journal))?$/iu.test(file)));
+console.log('PASS fresh runtime leaves no application SQLite files');

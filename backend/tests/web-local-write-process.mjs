@@ -5,7 +5,7 @@ import pg from 'pg';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { chatServer } from '../console-api.mjs';
 import { accountAuth } from '../console-auth.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { packet } from './knowledge-handoff-fixture.mjs';
 
@@ -42,8 +42,8 @@ if (process.send && process.argv[2] === '--local-write-fault') {
   const pool = new pg.Pool({ ...JSON.parse(process.env.ECHO_TEST_POSTGRES), database });
   const store = { pool, model: () => ({ mode: 'model' }) };
   writeModel(store);
-  const fleet = makeFleet([], '.', store);
-  const { requests } = fleet.web.threads;
+  const channel = webChannel(store);
+  const { requests } = channel.threads;
   const pause = () => {
     process.send({ gap });
     return new Promise(() => {});
@@ -63,7 +63,7 @@ if (process.send && process.argv[2] === '--local-write-fault') {
     };
   }
   const auth = accountAuth(consoleAccounts(pool));
-  const server = chatServer({ store, channel: fleet.web, auth }).listen(0, '127.0.0.1');
+  const server = chatServer({ store, channel, auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   process.send({ origin: `http://127.0.0.1:${server.address().port}` });
 }

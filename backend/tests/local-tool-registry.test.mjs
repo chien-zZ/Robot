@@ -314,7 +314,7 @@ test('a programmatic extension result cannot substitute for a private reminder l
   });
   const reminderSession = { run: name => toolSuccess(name, { reminders: [] }) };
   assert.equal(await answer('提醒列表', [], undefined, { webSearch: true, localToolRegistrations: [tool], reminderSession }),
-    '这个私聊里没有待发送或待核对的提醒。');
+    '这个会话里没有待发送或待核对的提醒。');
   assert.equal(requests, 2);
   assert.equal(assistantToolRegistry.names.includes('probe'), false);
 });

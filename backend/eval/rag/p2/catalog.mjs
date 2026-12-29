@@ -51,7 +51,7 @@ export function provenance(labels) {
 }
 
 const critical = new Set([
-  'agent-trace', 'agent-policy', 'assistant-tools', 'calculator', 'console-api', 'console-fleet', 'console-settings', 'console-store',
+  'agent-trace', 'agent-policy', 'assistant-tools', 'calculator', 'console-api', 'web-channel', 'console-settings', 'console-store',
   'knowledge-answer', 'knowledge-calculation', 'knowledge-history', 'knowledge-runtime', 'knowledge-workers', 'reply', 'reply-review',
   'response-agent', 'search-review', 'trace-execution', 'tool-phase', 'tool-loop', 'tool-result', 'tool-closeout',
   'web-answer', 'web-answer-material', 'web-chat', 'web-history', 'web-intent-routing', 'web-knowledge-feedback', 'web-requests', 'web-stream',

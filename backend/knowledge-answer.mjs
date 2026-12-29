@@ -1,4 +1,3 @@
-import { plainReply } from './reply-format.mjs';
 import MarkdownIt from 'markdown-it';
 import { diagnose, markKnowledgeTrace, record, traceId } from './agent-trace.mjs';
 import { KnowledgeSourceChanged } from './knowledge-runtime.mjs';
@@ -133,7 +132,7 @@ function renderKnowledge(draft, entries, context, origin) {
   context.cited = entries.map(entry => context.sources.get(entry.identity));
   const lines = context.cited.map((source, index) => sourceLine(source, index + 1, origin));
   const footer = '资料来源\n' + lines.join('\n');
-  return text + '\n\n' + (context.independentReview?.channel === 'wechat' ? plainReply(footer) : footer);
+  return text + '\n\n' + footer;
 }
 
 async function checkAccess(assertAccess, signal, ...scope) {

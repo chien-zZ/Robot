@@ -51,7 +51,7 @@ async function assertAdminDeniedForTempUser(t, expiresSoon) {
   assert.equal(adminDenied.document.querySelector('#shell').hidden, true);
   assert.match(adminDenied.document.querySelector('#login-title').textContent, /无权访问管理台/);
   assert.match(adminDenied.document.querySelector('.auth-account-pill').textContent, /张面试/);
-  assert.equal(adminSeen.includes('/api/bots'), false);
+  assert.equal(adminSeen.some(u => u.includes('/api/knowledge') || u.includes('/api/admin/')), false);
 }
 
 test('双入口支持临时通行证手动输入登录、格式校验、401 报错与普通访客隔离路由', async t => {
@@ -225,11 +225,31 @@ test('演示管理员在管理台仅可访问脱敏概览与本人请求追踪�
   admin.window.dispatchEvent(new admin.window.HashChangeEvent('hashchange'));
   await tick();
   assert.match(admin.document.querySelector('#view').textContent, /演示管理员无权访问/);
-  admin.window.location.hash = '#robots';
+  admin.window.location.hash = '#model';
   admin.window.dispatchEvent(new admin.window.HashChangeEvent('hashchange'));
   await tick();
   assert.match(admin.document.querySelector('#view').textContent, /演示管理员无权访问/);
-  assert.equal(seen.some(u => u.includes('/api/bots') || u.includes('/api/admin/')), false);
+  assert.equal(seen.some(u => u.includes('/api/model') || u.includes('/api/admin/')), false);
+
+  // Unconfigured server mode displays 未启用模型 instead of obsolete fixed-reply copy
+  const unconfigured = mountEntry(t, {
+    html: adminHtml, bundle: getAdminBundle(), url: 'http://127.0.0.1:8080/admin',
+    fetchImpl: async url => {
+      if (url === '/api/me') {
+        return json({
+          id: 'temp-da', email: null, role: 'user', mustChangePassword: false,
+          temporaryAccess: { id: 'p-da', name: '面试演示官', role: 'demo_admin', expiresAt: expiresSoon },
+        });
+      }
+      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
+      if (url === '/api/me/profile') return json({ displayName: '面试演示官', avatarUrl: null });
+      if (url === '/api/demo/config') return json({ modelMode: 'fixed', knowledge: false, workflows: ['chat'] });
+      return json({ message: 'unexpected ' + url }, 404);
+    },
+  });
+  await tick();
+  assert.match(unconfigured.document.querySelector('#view').textContent, /未启用模型/);
+  assert.doesNotMatch(unconfigured.document.querySelector('#view').textContent, /固定回复/);
 });
 
 async function assertChatCrossTabSwitch(t, expiresAt) {

@@ -190,7 +190,7 @@ for (const [entry, configuredMode, mode, prefix] of [
 
 test('credential revocation after commit suppresses the durable answer frame', { timeout: 20000 }, async t => {
   const service = await pausedTurn(t, {});
-  const { requests } = service.fleet.web.threads;
+  const { requests } = service.channel.threads;
   const outcome = requests.outcome;
   let revoked = false;
   requests.outcome = async (...args) => {
@@ -220,7 +220,7 @@ test('a superseded attempt cannot reuse local results, stage a reminder or commi
   let accountId;
   const f = await fixture(t, (_directory, _store, id) => { accountId = id; }, { tracing: false });
   const input = { requestId: randomUUID(), question: '计算 2+3，并提醒我交材料。' };
-  const { request } = await f.fleet.web.threads.requests.admit(accountId, input);
+  const { request } = await f.channel.threads.requests.admit(accountId, input);
   const signal = AbortSignal.timeout(5000);
   const scope = { accountId, credentialVersion: 0, threadId: request.threadId, requestId: request.id, attempt: request.attempt };
   const assertAccess = db => assertDurableWebAccess(f.pool, scope, db, 'running');

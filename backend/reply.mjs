@@ -8,14 +8,14 @@ import {
   traceScope,
   TraceCleanupUnavailable,
 } from './agent-trace.mjs';
-import { conversationId, conversationMemory, speakerPrefix, userText } from './conversation.mjs';
-import { legacyThread, webThreads } from './web-threads.mjs';
+import { conversationId, conversationMemory } from './conversation.mjs';
+import { legacyThread, webAccount, webThreads } from './web-threads.mjs';
 import { preparePreference } from './preferences.mjs';
 import { ReminderService } from './reminders.mjs';
 import { reminderFollowUp } from './reminder-follow-up.mjs';
 import { ordinaryWebCalendar, supplementSearch, webAnswer } from './web-answer.mjs';
 import { answerFromKnowledge, webKnowledgeSessions, knowledgeQuestion, KnowledgeRejected, KnowledgeUnavailable } from './knowledge-answer.mjs';
-import { plainReply, replyFormatRule } from './reply-format.mjs';
+import { replyFormatRule } from './reply-format.mjs';
 import { applyApproved, auditReply, reviewReply } from './reply-review.mjs';
 import { auditTaskReply, hostProgress } from './web-task-status.mjs';
 import { localEffect, saveReply, stageLocalWrite } from './reply-persistence.mjs';
@@ -30,7 +30,6 @@ import { vetoWebReply } from './web-stream.mjs';
 import { withTransaction } from './storage-query.mjs';
 import { lockWebAccount } from './web-requests.mjs';
 
-const autoReplyNotice = '（该消息为机器人自动回复）';
 const modelTimeout = 150000;
 class LocalWriteDenied extends Error {
   status = 409;
@@ -42,12 +41,6 @@ export function createModelTurn(parentSignal, settings) {
   const signal = parentSignal ? AbortSignal.any([timeout, parentSignal]) : timeout;
   return { signal, budget: modelBudget(policy), modelSession: createModelSession(), loop: toolLoop(policy),
     deadline: performance.now() + policy.timeoutMs };
-}
-
-export function outgoingReply(text) {
-  let body = text.trimStart().startsWith(autoReplyNotice) ? text.trimStart() : text;
-  while (body.startsWith(autoReplyNotice)) body = body.slice(autoReplyNotice.length).trimStart();
-  return body ? autoReplyNotice + '\n' + body : autoReplyNotice;
 }
 
 export function replyRules(reply, outputFormat) {
@@ -79,7 +72,7 @@ export function replyRuntime(pool, travelDemo = false) {
     reserve,
     release: unreserve,
     async close() { await reminders.stop(); await memory.drain(); },
-    handler: (config, answer, review, slot = '') => replyHandler({ pool, claim, release, memory, reminders, slot }, config, answer, review),
+    handler: (config, answer, review, slot = webAccount) => replyHandler({ pool, claim, release, memory, reminders, slot }, config, answer, review),
     transcript: event => memory.transcript(JSON.stringify(conversationId(event))),
     clearMemory(event, checkTarget) {
       const window = JSON.stringify(conversationId(event));
@@ -94,23 +87,16 @@ export function replyRuntime(pool, travelDemo = false) {
   };
 }
 
-function eligible(whitelist, event) {
-  return event.kind === 'group'
-    ? whitelist.groups.includes(event.chat) && event.mentions.includes(event.account)
-    : event.kind === 'friend' && whitelist.friends.includes(event.sender);
-}
-
 async function admitReply(current, event, claim, key) {
   if (!current) { record('routing', 'not_authorized'); return false; }
-  if (!eligible(current[event.platform], event)) { record('routing', 'not_eligible'); return false; }
   if (!event.webReserved && !await claim(key)) { record('routing', 'duplicate'); return false; }
   record('routing', current.reply?.mode ?? 'unknown');
   return true;
 }
 
-function modelCompletion(answer, current, signal, budget, modelSession, access, webReply, assertMcpEvidence) {
+function modelCompletion(answer, current, signal, budget, modelSession, access, assertMcpEvidence) {
   return (data, instructions, purpose, extra) => answer(data, current, [], instructions, {
-    purpose, signal, modelSession, ...extra, assertAccess: access?.assertAccess, webReply,
+    purpose, signal, modelSession, ...extra, assertAccess: access?.assertAccess, webReply: true,
     generationBudget: budget, assertMcpEvidence,
   });
 }
@@ -141,18 +127,18 @@ function firstToolObservation(seen, result, subjects) {
 
 function answerOptions(model, web, raw, event, session, signal, budget, modelSession, knowledge, handoff,
   { ordinary, access, loop, deadline }) {
-  const calendar = ordinary && event.platform === 'web' && model && !knowledge ? ordinaryWebCalendar(raw) : undefined;
-  const evidence = { sources: [], requirePrivateEvidence: Boolean(handoff), calendar, webReply: event.platform === 'web' };
+  const calendar = ordinary && model && !knowledge ? ordinaryWebCalendar(raw) : undefined;
+  const evidence = { sources: [], requirePrivateEvidence: Boolean(handoff), calendar, webReply: true };
   const observed = new WeakMap();
   const options = {
     webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
     turn: web && { ...web, delta: undefined, correct: undefined },
     calendar, webReply: evidence.webReply,
-    outputFormat: web || (knowledge && event.platform === 'web') ? 'markdown' : 'plain',
+    outputFormat: 'markdown',
     signal, modelSession, generationBudget: budget, bindEvidenceDelivery: web?.bindEvidenceDelivery,
-    bindKnowledgeSources: evidence.webReply ? sources => { evidence.knowledgeSources = sources; } : undefined,
+    bindKnowledgeSources: sources => { evidence.knowledgeSources = sources; },
     ...(access && { assertAccess: access.assertAccess }),
-    ...(ordinary && event.platform === 'web' && { onTaskPlan: decision => { evidence.taskDecision = decision; } }),
+    ...(ordinary && { onTaskPlan: decision => { evidence.taskDecision = decision; } }),
     ...(ordinary && model && !knowledge && web?.tasks && { tasks: web.tasks }),
     ...(web?.actionDecision && { actionDecision: true }),
     ...(web?.localToolRegistrations && { localToolRegistrations: web.localToolRegistrations }),
@@ -197,7 +183,7 @@ function mcpOptions(options, evidence, web, mcpTurn) {
 }
 
 async function useMcp(event, signal, options, evidence, web) {
-  const mcpTurn = event.platform === 'web' && await event.mcp?.(signal, options.toolLoop);
+  const mcpTurn = await event.mcp?.(signal, options.toolLoop);
   try {
     const reviewTurn = mcpOptions(options, evidence, web, mcpTurn);
     if (mcpTurn) event.mcpDelivery?.(mcpTurn.assertDelivery);
@@ -208,17 +194,13 @@ async function useMcp(event, signal, options, evidence, web) {
   }
 }
 
-async function answerFailure(error, { event, web, authorized, send, model, review, signal }) {
+async function answerFailure(error, { web, authorized, send, model, review, signal }) {
   if (error instanceof KnowledgeRejected && !web?.completeSaved) {
     if (!authorized || await authorized()) return deliver(send, error.message);
     return;
   }
-  if (event.platform === 'web' && (error instanceof KnowledgeUnavailable || error.status === 422)) throw error;
+  if (error instanceof KnowledgeUnavailable || error.status === 422) throw error;
   if (web || error instanceof TraceCleanupUnavailable) throw error;
-  if (error instanceof KnowledgeUnavailable) {
-    if (!authorized || await authorized()) return deliver(send, error.message);
-    return;
-  }
   if (signal.aborted && signal.reason?.name !== 'TimeoutError') return;
   if (model && review) return deliverFallback(send, authorized, 'service', signal.aborted);
   throw error;
@@ -234,7 +216,7 @@ function guardWebSave(web, access, signal) {
 
 async function prepareInput(memory, event, window, question, complete, { model, knowledge, followUp, ordinaryScope, storage, signal, web, modelSession }) {
   const preference = model && !knowledge && !followUp && !web?.actionDecision ? await preparePreference(event, window, memory, complete,
-    { prefix: speakerPrefix(event, window), ordinaryScope, storage, signal }) : {};
+    { ordinaryScope, storage, signal }) : {};
   const { action, selected = [] } = preference;
   const history = model && !action
     ? await storage(db => memory.history(window, question, event.sender, selected, web?.previous?.row, ordinaryScope, db, modelSession)) : [];
@@ -253,10 +235,9 @@ function deliveryAccess(web, handoff, independentReview, authorized, event, sign
   };
 }
 
-async function assessDraft({ action, event, reply, reviewer, independentReview, reviewTurn, evidence, question,
+async function assessDraft({ action, reply, reviewer, independentReview, reviewTurn, evidence, question,
   history, current, web, pendingReminder, followUp, complete, recoverKnowledge, signal, access, modelSession }) {
-  if (independentReview && event.platform === 'wechat' && !action) reply = plainReply(reply);
-  const rules = replyRules(current.reply, independentReview ? (web ? 'markdown' : 'plain') : undefined);
+  const rules = replyRules(current.reply, 'markdown');
   const approved = await auditTaskReply(auditReply, reviewer, {
     turn: reviewTurn, question: evidence.taskGoal ?? question, history, draft: reply, rules,
     pendingWrite: Boolean(pendingReminder || followUp?.proposal),
@@ -279,14 +260,14 @@ function verifyDelivery(evidence, text) {
 function replyHandler({ pool, claim, release, memory, reminders, slot }, config, answer, review) {
   const releaseClaim = (event, key) => event.webReserved ? event.release?.() : release(key);
 
-  async function finish(send, reply, window, turn, storage, platform) {
+  async function finish(send, reply, window, turn, storage) {
     const transaction = turn?.web?.authority ? storage : work => withTransaction(pool, work);
     const save = () => {
       turn?.verifyReview?.();
       return saveReply(reply, window, turn, { storage: transaction, memory });
     };
     if (turn?.web?.deferPublication?.(save, turn.usesMcp, Boolean(turn.verifyTask), Boolean(turn.write))) return send(reply);
-    if (turn?.verifyTask || turn?.mutation || (platform === 'web' && turn?.write)) {
+    if (turn?.verifyTask || turn?.write) {
       await save();
       turn?.verifyReview?.();
       return deliver(send, reply);
@@ -294,19 +275,14 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
     if (await deliver(send, reply) !== false) await save();
   }
 
-  async function rejected(reason, event, send, authorized, session, pendingReminder, reviewState, signal) {
+  async function rejected(reason, event, send, authorized, session, pendingReminder, reviewState) {
     const notice = reviewState && reviewState.effects !== 'none'
       ? (reason === 'date' ? replyFallback.date : '') + effectNotice : reviewState?.rejectedRepairNotice;
-    if (notice) {
-      if (event.platform === 'web') throw problem(422, notice);
-      signal.throwIfAborted();
-      if (!authorized || await authorized()) return deliver(send, notice);
-      return;
-    }
-    const web = event.platform === 'web' && event.turn;
+    if (notice) throw problem(422, notice);
+    const web = event.turn;
     if (web?.actionDecision && reason === 'service') throw problem(422, '审核暂不可用，请核对操作记录，避免重复提交。');
-    if (event.platform === 'web' && reason === 'service') throw Error('审核服务暂时不可用');
-    if (event.platform === 'web' && reason === 'policy') vetoWebReply(web);
+    if (reason === 'service') throw Error('审核服务暂时不可用');
+    if (reason === 'policy') vetoWebReply(web);
     if (pendingReminder) record('reminder', 'audit_cancelled', { code: session.code });
     if (web) {
       const notice = '更正：' + (replyFallback[reason] ?? replyFallback.facts);
@@ -316,17 +292,13 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
     return deliverFallback(send, authorized, reason);
   }
 
-  async function recoverReply(error, { event, send, authorized, model, signal, key }) {
-    if (signal.aborted && signal.reason?.name !== 'TimeoutError' && event.platform !== 'web') return;
-    if (event.platform !== 'web' && model && review && (signal.aborted || error.name === 'TimeoutError')) {
-      return deliverFallback(send, authorized, 'service', signal.aborted);
-    }
-    if (error instanceof LocalWriteDenied || event.platform === 'wechat' && signal.aborted) return;
+  async function recoverReply(error, event, key) {
+    if (error instanceof LocalWriteDenied) return;
     await releaseClaim(event, key);
     throw error;
   }
 
-  async function finishTurn(event, send, reply, window, turn, { key, mcpTurn, access, signal, storage, authorized }) {
+  async function finishTurn(event, send, reply, window, turn, { key, mcpTurn, access, signal, storage }) {
     if (turn?.taskDecision) {
       turn.verifyTask = db => turn.taskDecision.verify(signal, db);
       if (turn.taskDecision.plan) turn.web?.acceptTaskPlan?.(turn.taskDecision.plan);
@@ -349,37 +321,28 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
     }
     try {
       turn?.verifyReview?.();
-      await finish(send, reply, window, turn, storage, event.platform);
+      await finish(send, reply, window, turn, storage);
     } catch (error) {
-      if (error instanceof LocalWriteDenied && event.platform !== 'web') return;
-      if (!commitStarted && turn?.reminder && event.platform !== 'web') {
-        record('reminder', 'commit_failed');
-        if (!authorized || await authorized()) return deliver(send, '本次提醒更改未保存，请查看提醒后再试。');
-        return;
-      }
       // Before the transaction callback finishes, COMMIT cannot have been sent.
-      if (!commitStarted && turn?.write && !turn.web?.authority && (event.platform === 'web' || turn.mutation)) {
+      if (!commitStarted && turn?.write && !turn.web?.authority) {
         await releaseClaim(event, key);
       }
       else if (!turn?.write && error.details?.code === 'MCP_REVOKED') await event.release?.();
-      if (error instanceof TraceCleanupUnavailable && event.platform !== 'web' && (!authorized || await authorized())) {
-        return deliver(send, '本次偏好未遗忘，诊断正文清理失败，请稍后重试。');
-      }
       throw error;
     }
   }
 
   async function respond(event, send, window, key, authorized, turnState) {
-    const web = event.platform === 'web' && event.turn;
+    const web = event.turn;
     const current = typeof config === 'function' ? await config(event) : config;
-    const raw = (event.text ?? '').trim().replace(/^@\S+\s+/u, '');
+    const raw = (event.text ?? '').trim();
     const knowledgeInput = knowledgeQuestion(current?.reply?.mode, raw) !== undefined;
     const { signal, budget, modelSession, loop, deadline } = turnState ?? createModelTurn(web?.signal ?? event.signal, current?.reply?.agentPolicy);
     if (web) signal.throwIfAborted();
     if (web?.previous?.row != null) web.memory.row = web.previous.row;
     if (!await admitReply(current, event, claim, key)) return;
     const model = ['model', 'knowledge'].includes(current.reply?.mode);
-    const question = model ? userText(event, window) : event.text;
+    const question = event.text;
     const ordinaryScope = event.knowledgeHandoff && { accountId: event.sender, threadId: event.threadId ?? legacyThread };
     const storage = turnStorage(pool, web, event.sender, signal);
     return runReply(event, { send, window, key, authorized, web, current, raw, knowledgeInput, model, question,
@@ -392,9 +355,8 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
       await event.assertWrite?.(db);
       signal.throwIfAborted();
     };
-    const mutation = Boolean(preference || reminder);
     const write = stageLocalWrite({ preference, reminder, assertWrite, reminders, window, slot, previous, context: reminder?.followUp ?? context });
-    return { assertWrite, write, mutation, reminder };
+    return { assertWrite, write, reminder };
   }
 
   async function runReply(event, { send, window, key, authorized, web, current, raw, knowledgeInput, model, question,
@@ -402,16 +364,16 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
     let reply, action, pendingPreference, preferenceIdentity, selected, reminderContext, previous, usesMcp;
     let mcpTurn, handoffAccepted, reviewTurn, recoverKnowledge, evidence, reminder;
     const handoff = model && web?.completeSaved ? event.knowledgeHandoff : undefined;
-    const independentReview = model && ['wechat', 'web'].includes(event.platform) ? reviewSession(event, window, budget) : undefined;
+    const independentReview = model ? reviewSession(event, window, budget) : undefined;
     const reviewer = independentReview ? reviewReply : review;
     if (independentReview) suppressTraceBodies();
     const access = deliveryAccess(web, handoff, independentReview, authorized, event, signal);
-    const complete = modelCompletion(answer, current, signal, budget, modelSession, access, event.platform === 'web',
+    const complete = modelCompletion(answer, current, signal, budget, modelSession, access,
       event.mcp && (() => (mcpTurn?.assertModelEvidence ?? mcpTurn?.assertDelivery)?.call(mcpTurn)));
     try {
       await access?.assertAccess();
       if (model && reviewer) signal.throwIfAborted();
-      const ownChat = !web?.actionDecision && event.kind === 'friend' && event.chat === event.sender;
+      const ownChat = !web?.actionDecision;
       if (ownChat) previous = await storage(db => reminders.readContext(window, slot, db));
       const session = model && ownChat ? reminders.session(event, slot, { signal, assertAccess: access?.assertAccess }) : undefined;
       const followUp = await reminderFollowUp(session, raw, previous && JSON.parse(previous.context));
@@ -437,7 +399,7 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
         reply = followUp?.reply ?? action?.reply ?? await answer(question, current, history, undefined, opt.options);
       } catch (error) {
         await access?.assertAccess();
-        return await answerFailure(error, { event, web, authorized, send, model, review: reviewer, signal });
+        return await answerFailure(error, { web, authorized, send, model, review: reviewer, signal });
       } finally {
         mcpTurn?.close?.();
       }
@@ -447,12 +409,12 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
       reminderContext = followUp?.proposal ? { proposal: followUp.proposal } : undefined;
       await web?.bindLocalWrite?.(localEffect(preferenceIdentity, pendingReminder && session.identity, previous, reminderContext));
       if (model && (reviewer || handoff) && !knowledge && !handoffAccepted) {
-        const approved = await assessDraft({ action, event, reply, reviewer, independentReview, reviewTurn, evidence, question,
+        const approved = await assessDraft({ action, reply, reviewer, independentReview, reviewTurn, evidence, question,
           history, current, web, pendingReminder, followUp, complete, recoverKnowledge, signal, access, modelSession });
         if (approved?.needsKnowledge && recoverKnowledge) reply = await recoverKnowledge();
         else if (!approved?.text) {
           await mcpTurn?.assertDelivery();
-          return rejected(approved?.fallback ?? 'service', event, send, authorized, session, pendingReminder, independentReview, signal);
+          return rejected(approved?.fallback ?? 'service', event, send, authorized, session, pendingReminder, independentReview);
         } else {
           if (handoff && !usesMcp) web.allowReviewedDelta?.();
           const next = applyApproved({ ...approved, bound: Boolean(independentReview) }, { web, followUp, session, pendingReminder });
@@ -462,17 +424,15 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
           pendingReminder = next.keepReminder;
         }
       } else if (!handoffAccepted && calendarConflict(evidence.calendar, reply)) {
-        return rejected('date', event, send, authorized, session, pendingReminder, independentReview, signal);
+        return rejected('date', event, send, authorized, session, pendingReminder, independentReview);
       }
       await mcpTurn?.assertDelivery();
       await access?.assertAccess();
       if (model) signal.throwIfAborted();
-      const plain = !web && !(knowledge && event.platform === 'web') && model && (!action || reply !== action.reply);
-      if (plain && !independentReview) reply = plainReply(reply);
       verifyDelivery(evidence, reply);
       if (pendingReminder) reminder = session;
     } catch (error) {
-      return recoverReply(error, { event, send, authorized, model, signal, key });
+      return recoverReply(error, event, key);
     }
     return persistAnswer({ pendingPreference, reminder, previous, reminderContext, event, authorized, signal, window, model, action,
       question, selected, web, usesMcp, evidence, independentReview, reply, send, key, mcpTurn, access, storage });
@@ -487,14 +447,15 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
         knowledgeSources: evidence.knowledgeSources, ...prepared }
       : prepared.write && { web, displayOnly: true, ...prepared };
     if (turn && independentReview) turn.verifyReview = () => verifyDelivery(evidence, reply);
-    await finishTurn(event, send, reply, window, turn, { key, mcpTurn, access, signal, storage, authorized });
+    await finishTurn(event, send, reply, window, turn, { key, mcpTurn, access, signal, storage });
   }
 
   return async (event, send, authorized) => {
-    if (!event || !event.account || !event.sender || !event.chat || !event.id || event.sender === event.account) return;
+    if (event?.platform !== 'web' || event.kind !== 'friend' || !event.account || !event.sender || !event.id) return;
+    if (event.chat !== event.sender || event.sender === event.account) return;
     const id = conversationId(event);
     const window = JSON.stringify(id);
-    const web = event.platform === 'web' && event.turn;
+    const web = event.turn;
     const modelTurn = web?.modelTurn;
     return memory.inOrder(window, () => traced(event.platform, slot, traceScope(window), () =>
       respond(event, send, window, dedupKey(id, event.id), authorized, modelTurn)));
@@ -546,7 +507,7 @@ export function responder(config, settings = process.env, timeoutMs) {
       if (session.pinned && (session.candidate.protocol !== 'responses' || !session.candidate.webSearch)) return [];
       return supplementSearch(client, text, signal, options.calendar);
     }
-    const input = [...history, { role: 'user', content: text || '对方在群里提到了你。' }];
+    const input = [...history, { role: 'user', content: text }];
     const rules = instructions ?? [calendarInstructions(options.calendar), replyRules(config.reply, options.outputFormat)]
       .filter(Boolean).join('\n\n');
     const complete = (system, messages, purpose = options.purpose ?? 'answer') =>

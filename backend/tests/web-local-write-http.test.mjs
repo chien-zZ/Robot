@@ -94,7 +94,7 @@ test('a failed display-only completion preserves the preference and its old trac
   await store.end(previousTrace);
   const { request } = await snapshot(f, pathFor(seed.requestId));
   const body = submit('忘记我的所有偏好', { threadId: request.threadId });
-  const { requests } = f.fleet.web.threads;
+  const { requests } = f.channel.threads;
   const { completeSaved } = requests;
   t.mock.method(requests, 'completeSaved', async (...args) => {
     if (args[1] === body.requestId) throw Error('Injected completion failure');
@@ -135,7 +135,7 @@ test('credential revocation at save refuses reminder creation, rescheduling and 
   const reminders = async () => (await f.pool.query('SELECT code,due,state,version FROM private_reminders WHERE chat=$1', [owner])).rows;
   const original = await reminders();
   assert.equal(original.length, 1);
-  const { requests } = f.fleet.web.threads;
+  const { requests } = f.channel.threads;
   const { guardSave } = requests;
   t.mock.method(requests, 'guardSave', async (...args) => {
     await f.pool.query('UPDATE console_accounts SET credential_version=credential_version+1 WHERE id=$1', [owner]);
@@ -183,7 +183,7 @@ test('legacy JSON and streaming forget require approval and current credentials'
 
 test('legacy reminder retries a rolled back save and refuses an uncertain commit', { timeout: 30000 }, async t => {
   const f = await fixture(t, (_dir, store) => writeModel(store, t.mock), { databaseAuth: true });
-  const threads = f.fleet.web.threads;
+  const threads = f.channel.threads;
   const { note } = threads;
   const staged = [];
   let fault = 'save';
@@ -228,7 +228,7 @@ test('durable reschedule and cancel preserve exact reminder state until completi
   const { request } = await snapshot(f, pathFor(seed.requestId));
   const reminders = async () => (await f.pool.query('SELECT code,state,due::float8 AS due,version FROM private_reminders')).rows;
   const [original] = await reminders();
-  const { requests } = f.fleet.web.threads;
+  const { requests } = f.channel.threads;
   const { completeSaved } = requests;
   const readContext = async () => (await f.pool.query('SELECT context FROM reminder_follow_up')).rows;
   const savedContext = await readContext();
@@ -291,7 +291,7 @@ test('durable retries bind reminder arguments, confirmed time and linked target 
   const send = body => collect(f.http('/api/chat', { ndjson: true, body })).then(events => events.at(-1));
   const retry = id => collect(f.http(pathFor(id) + '/retry', { method: 'POST', ndjson: true })).then(events => events.at(-1));
   const seed = submit(question);
-  const { requests } = f.fleet.web.threads;
+  const { requests } = f.channel.threads;
   const { completeSaved } = requests;
   t.mock.method(requests, 'completeSaved', (...args) => {
     if (fail) throw Error('Injected rollback');
@@ -347,7 +347,7 @@ test('durable preference retry checks both the original profile and the referenc
   const addTurn = question => f.pool.query("INSERT INTO conversation_turns(window_key,question,reply) VALUES ($1,$2,'收到')", [window, question]);
   await addTurn('这次喝热茶');
   const body = submit('以后都这样', { threadId: request.threadId });
-  const { requests } = f.fleet.web.threads;
+  const { requests } = f.channel.threads;
   const { completeSaved } = requests;
   t.mock.method(requests, 'completeSaved', (...args) => {
     if (args[1] === body.requestId) throw Error('Injected preference rollback');

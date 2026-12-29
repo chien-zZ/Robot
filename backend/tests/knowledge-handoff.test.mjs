@@ -169,7 +169,7 @@ for (const protocol of ['chat', 'responses']) {
     const modelTurn = createModelTurn(undefined, { generationRequests: 2 });
     const turn = { modelTurn, signal: modelTurn.signal, memory: { id: 'request' }, completeSaved: assert.fail,
       delta: value => deltas.push(value), step: value => steps.push(value), allowReviewedDelta: assert.fail };
-    const handler = runtime.handler({ reply, web: { friends: ['reader'] } },
+    const handler = runtime.handler({ reply },
       (text, _config, ...args) => traffic.answer(text, ...args), assert.fail);
     await handler({ platform: 'web', account: 'web', kind: 'friend', chat: 'reader', sender: 'reader', id: 'request',
       text: question, turn, webReserved: true, knowledgeHandoff: { assertAccess() {} } }, value => sent.push(value));
@@ -559,7 +559,7 @@ test('document reminder questions keep the knowledge choice and require personal
   await assert.rejects(traffic.answer(polite, [], undefined, options), { status: 422 });
   assert.deepEqual(evidence.mock.calls[0].arguments.slice(0, 2), [polite, polite]);
   assert.equal(run.mock.callCount(), 0);
-  assert.equal(await traffic.answer('我有哪些提醒事项？', [], undefined, options), '这个私聊里没有待发送或待核对的提醒。');
+  assert.equal(await traffic.answer('我有哪些提醒事项？', [], undefined, options), '这个会话里没有待发送或待核对的提醒。');
   const [[name, args, signal]] = run.mock.calls.map(call => call.arguments);
   assert.equal(run.mock.callCount(), 1);
   assert.deepEqual([name, args], ['list_reminders', {}]);

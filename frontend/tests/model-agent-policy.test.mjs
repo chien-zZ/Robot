@@ -142,7 +142,7 @@ test('全局智能体策略回显全部 9 项配置、动态读取边界、保�
   assert.match(ui.view.querySelector('.policy-summary-bar').textContent, /安全复用：关 · 有据收尾：关/);
 });
 
-test('智能体策略覆盖本地边界校验、服务端 422 定位、409 版本冲突重载及固定回复隐藏策略', async t => {
+test('智能体策略覆盖本地边界校验、服务端 422 定位、409 版本冲突重载及双网页模式持久化', async t => {
   const ui = setupView(t);
   let reloaded = 0;
   ui.reload = () => { reloaded += 1; };
@@ -226,14 +226,15 @@ test('智能体策略覆盖本地边界校验、服务端 422 定位、409 版�
   reloadBtn.click();
   assert.equal(reloaded, 1);
 
-  // Switching to fixed mode hides Agent policy section and omits agentPolicy from payload
+  // Switching between model and knowledge keeps Agent policy visible and submits agentPolicy
   const modeSelect = ui.view.querySelector('select');
-  modeSelect.value = 'fixed';
+  modeSelect.value = 'knowledge';
   modeSelect.onchange();
-  assert.equal(ui.view.querySelector('.model-policy-section').hidden, true);
+  assert.equal(ui.view.querySelector('.model-policy-section').hidden, false);
   saveBtn.click();
   await tick();
-  assert.equal(Object.hasOwn(sentBodies.at(-1), 'agentPolicy'), false);
+  assert.equal(sentBodies.at(-1).mode, 'knowledge');
+  assert.equal(Object.hasOwn(sentBodies.at(-1), 'agentPolicy'), true);
 });
 
 test('智能体策略响应字段缺失或边界格式异常时拒绝伪造默认值并清理加载态', async t => {

@@ -12,7 +12,7 @@ import sharp from 'sharp';
 import { accountNavigation, chatServer, consoleServer } from '../console-api.mjs';
 import { hashPassword, passwordRule } from '../account-password.mjs';
 import { accountAuth } from '../console-auth.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { loadConsoleSettings } from '../console-settings.mjs';
 import { conversationId, conversationMemory } from '../conversation.mjs';
 import { apps } from '../../local-dev.mjs';
@@ -84,14 +84,14 @@ test('web history reads stored turns for the session account and stays off the p
   let code;
   const { auth } = accountFixture(async (_email, sent) => { code = sent; });
   const db = await applicationPool(t);
-  const fleet = makeFleet([], directory, { pool: db });
+  const channel = webChannel({ pool: db });
   t.after(async () => {
-    await fleet.close();
+    await channel.close();
     rmSync(directory, { recursive: true });
   });
-  const chat = await client(t, chatServer({ auth, channel: fleet.web }));
-  const shared = await client(t, consoleServer({ auth, fleet, includeChat: true }));
-  const admin = await client(t, consoleServer({ auth, fleet }));
+  const chat = await client(t, chatServer({ auth, channel }));
+  const shared = await client(t, consoleServer({ auth, channel, includeChat: true }));
+  const admin = await client(t, consoleServer({ auth, channel }));
   const path = '/api/chat/history';
   assert.equal((await chat.request(path)).status, 401);
   assert.equal((await shared.request(path)).status, 401);
@@ -109,7 +109,6 @@ test('web history reads stored turns for the session account and stays off the p
   await memory.remember(window('web', adminAccount.id), '管理员的问题', '管理员的回答');
   await memory.remember(window('web', user.id), '第一个问题', '第一个回答');
   await memory.remember(window('web', user.id), '第二个问题', '第二个回答');
-  await memory.remember(window('qq', user.id), 'QQ 的问题', 'QQ 的回答');
 
   const response = await chat.request(path + '?account=' + adminAccount.id, { cookie: memberCookie });
   assert.equal(response.status, 200);
@@ -133,7 +132,7 @@ test('backend static aliases and navigation follow configured listener ports wit
   writeFileSync(join(assets, 'echo-logo.svg'), logo);
   const settingsPath = join(assets, 'settings.json');
   writeFileSync(settingsPath, JSON.stringify({
-    port: 8223, webChatPort: 9227, databasePort: 25433, databasePassword: 'synthetic', key: 'a'.repeat(64), slots: [],
+    port: 8223, webChatPort: 9227, databasePort: 25433, databasePassword: 'synthetic', key: 'a'.repeat(64),
   }));
   const { adminPort, webChatPort } = loadConsoleSettings(settingsPath, { webChatEnabled: true });
   const navigation = accountNavigation(adminPort, webChatPort);
@@ -215,7 +214,7 @@ test('registration binds identity to a single-use code and management checks the
   const { auth, users } = accountFixture(async (email, code) => mail.push({ email, code }), { now: () => time });
   const knowledge = { manage: (_req, res) => res.end('raw'), admin: (_req, res) => res.end('admin') };
   const smtp = { settings: () => ({ enabled: false }), save: () => assert.fail('unauthorized SMTP write') };
-  const admin = await client(t, consoleServer({ auth, smtp, knowledge, fleet: { ids: [] }, tracePool: {} }));
+  const admin = await client(t, consoleServer({ auth, smtp, knowledge, tracePool: {} }));
   const seen = [];
   const channel = {
     answer: async id => { seen.push(id); return '测试回答'; },
@@ -257,7 +256,7 @@ test('registration binds identity to a single-use code and management checks the
   assert.deepEqual(await (await admin.request('/api/me', { cookie })).json(), sessionAccount);
   // This stored hash belongs to an account with a password outside the new policy.
   const adminCookie = await loginCookie(admin.origin, adminLogin);
-  for (const path of ['/api/bots', '/api/model', '/api/traces', '/api/smtp', '/api/knowledge/library', '/v1/knowledge']) {
+  for (const path of ['/api/model', '/api/traces', '/api/smtp', '/api/knowledge/library', '/v1/knowledge']) {
     assert.equal((await admin.request(path)).status, 401, path);
     assert.equal((await admin.request(path, { cookie })).status, 403, path);
   }
@@ -271,7 +270,7 @@ test('registration binds identity to a single-use code and management checks the
   assert.deepEqual(seen, [account.id]);
   assert.deepEqual(await (await chat.request('/api/chat?userId=forged', { cookie })).json(), { reminders: [{ id: account.id }] });
   users.get(adminLogin.email).role = 'user';
-  assert.equal((await admin.request('/api/bots', { cookie: adminCookie })).status, 403);
+  assert.equal((await admin.request('/api/model', { cookie: adminCookie })).status, 403);
   const out = await admin.post('/api/logout', undefined, cookie);
   assert.equal(out.status, 200);
   assert.match(out.headers.get('set-cookie'), /Max-Age=0/u);
@@ -425,12 +424,12 @@ test('web threads enforce ownership and preserve separate history, request IDs a
   }
   await conversationMemory(store.pool).remember(JSON.stringify(conversationId({ platform: 'web', account: 'web-chat', kind: 'friend', chat: accountId })),
     '旧问题', '旧回答');
-  let fleet = makeFleet([], directory, store);
+  let channel = webChannel(store);
   t.after(async () => {
-    await fleet.close();
+    await channel.close();
     rmSync(directory, { recursive: true });
   });
-  const chat = await client(t, chatServer({ auth, store, channel: fleet.web }));
+  const chat = await client(t, chatServer({ auth, store, channel }));
   const cookie = await loginCookie(chat.origin);
   const other = await loginCookie(chat.origin, member);
   const threads = '/api/chat/threads';
@@ -470,9 +469,9 @@ test('web threads enforce ownership and preserve separate history, request IDs a
   const replaced = await ask('成功修订', first, { revises: rejectedEvents[0].id }, cookie, stream);
   assert.equal((await replaced.text()).trim().split('\n').map(JSON.parse).at(-1).type, 'done');
   assert.deepEqual(observed.at(-1), ['成功修订', []]);
-  await fleet.close();
-  fleet = makeFleet([], directory, store);
-  const reopened = await client(t, chatServer({ auth, store, channel: fleet.web }));
+  await channel.close();
+  channel = webChannel(store);
+  const reopened = await client(t, chatServer({ auth, store, channel }));
   assert.deepEqual(await (await reopened.request(history(first), { cookie })).json(), {
     history: [{ question: '成功修订', reply: '已回答' }],
   });

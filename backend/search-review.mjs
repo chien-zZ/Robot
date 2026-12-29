@@ -3,7 +3,7 @@ import { judgeDelivery, needsChecklistRepair, reviewCandidate, validChecklist, v
 import { canRevise, needsEvidence, repairMaterial, repairRule } from './review-session.mjs';
 import { hash } from './mcp-catalog.mjs';
 import { diagnose, record } from './agent-trace.mjs';
-import { plainReply, replyFormatRule } from './reply-format.mjs';
+import { replyFormatRule } from './reply-format.mjs';
 import { withSources } from './web-answer.mjs';
 import { searchMaterial, stripSearchCitations } from './web-answer-material.mjs';
 import { answerLimit, extractJson } from './model-adapter.mjs';
@@ -438,7 +438,7 @@ async function knowledgeReview(options, initial, seen) {
   for (let round = session.round ?? 0; round <= 1; round++) {
     draft = visibleCompletionText(draft);
     if (!draft) return { fallback: 'facts' };
-    draft = session.channel === 'wechat' ? plainReply(draft).trim() : draft.trim();
+    draft = draft.trim();
     let proof;
     const dispatch = async (text, checks, purpose) => {
       const payload = { ...JSON.parse(text), ...auditMaterial(question, history, undefined, draft, evidence.map(project), grounding, facts),

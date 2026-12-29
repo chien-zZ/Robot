@@ -7,7 +7,6 @@ import { canRevise, needsEvidence, observeReview, repairMaterial, repairRule, re
 import { completionAuditRule, reportReceipts } from './web-completion.mjs';
 import { visibleCompletionText } from './web-completion-proof.mjs';
 import { calendarInstructions } from './web-calendar.mjs';
-import { plainReply } from './reply-format.mjs';
 
 function toolReceipts({ localEvidence = [], localFailures = [], mcpEvidence = [] }) {
   const observations = [
@@ -95,8 +94,7 @@ async function revise(options, input, result) {
   }
   const rules = [input.rules, repairRule, '仅使用原问题、证据和已有回执。只输出修正正文。',
     input.evidence.length && '引用沿用原有 S 编号。'].filter(Boolean).join('\n');
-  const revised = await complete(JSON.stringify(data), rules, 'rewrite');
-  return input.channel === 'wechat' ? plainReply(revised) : revised;
+  return complete(JSON.stringify(data), rules, 'rewrite');
 }
 
 export function validChecklist(report) {

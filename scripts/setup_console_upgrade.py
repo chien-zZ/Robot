@@ -40,7 +40,7 @@ def startup_lock(state, filename="start.lock"):
 def stop_console(mode):
     if mode != "daily":
         return
-    unit = "qq-console.service"
+    unit = "echo-console.service"
     status = subprocess.run(("systemctl", "is-active", unit), capture_output=True, text=True)
     if status.stdout.strip() not in {"inactive", "failed"}:
         admin = () if os.geteuid() == 0 else ("sudo",)
@@ -122,7 +122,7 @@ def upgrade_connected(maintenance, options, canonical, identity, container, fres
         migrate(connection, maintenance, backups, canonical, oid, config, graph, previous, mode)
 
 
-def upgrade_console(mode="standalone", config=None):
+def upgrade_console(mode="standalone", config=None, *, initialize=False):
     config = config or Config(str(ROOT / "backend/console-db/alembic.ini"))
     graph = revision_graph(config)
 
@@ -133,7 +133,7 @@ def upgrade_console(mode="standalone", config=None):
         def connected(*args):
             upgrade_connected(*args, config, graph, mode)
 
-        database.deploy_database(mode, connected)
+        database.deploy_database(mode, connected, initialize=initialize)
 
     try:
         # Linux entry points already hold start.lock through service startup.
@@ -149,4 +149,8 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--daily", action="store_const", const="daily", dest="mode")
     modes.add_argument("--deploy", action="store_const", const="deploy", dest="mode")
-    upgrade_console(parser.parse_args().mode or "standalone")
+    parser.add_argument("--initialize", action="store_true", help="仅首次安装允许创建新的数据库卷")
+    args = parser.parse_args()
+    if args.mode == "daily" and args.initialize:
+        parser.error("日常启动不可初始化新存储。")
+    upgrade_console(args.mode or "standalone", initialize=args.initialize)

@@ -1,4 +1,4 @@
-/* Admin Users Directory, Account Detail & SMTP Settings */
+/* Admin Users, Account Detail & SMTP Settings */
 .users-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(22rem, 1fr);
@@ -268,7 +268,7 @@
 .smtp-security, .smtp-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .smtp-security { margin: 0; }
 .smtp-security legend { margin-block-end: .5rem; font-size: .875rem; font-weight: 600; }
-.smtp-panel .smtp-security .platform-choice { display: flex; margin: 0; }
+.smtp-panel .smtp-security .radio-choice { display: flex; margin: 0; }
 .smtp-panel .smtp-grid label { margin: 0; align-content: start; }
 .smtp-field-full { grid-column: 1 / -1; }
 .smtp-panel .smtp-grid input { width: 100%; font-weight: 400; }

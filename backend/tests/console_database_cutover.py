@@ -42,12 +42,13 @@ def fixture(state, project, port):
         setup.write_compose(config)
 
     cutover.prepare = prepare_fixture
+    cutover.LEGACY_DATABASE = None
     return cutover, canonical, settings
 
 
 def scenario(state, project, port):
     cutover, canonical, settings = fixture(state, project, port)
-    legacy = cutover.LEGACY_DATABASE
+    legacy = "previous_fixture"
     compose = state / "compose.json"
 
     def refuse(message):
@@ -56,7 +57,8 @@ def scenario(state, project, port):
     def archives():
         return sorted((state / "backups").glob("*.dump"))
 
-    cutover.deploy_database()
+    cutover.deploy_database(initialize=True)
+    cutover.LEGACY_DATABASE = legacy
     assert not (state / "database.bootstrap").exists() and not archives()
     private = settings.read_bytes()
     config = json.loads(private)
@@ -132,7 +134,7 @@ def upgrade_scenario(state, canonical, options, oid):
     config.set_main_option("version_locations", str(versions))
     unowned = state / "backups" / "manual.dump"
     unowned.write_bytes(b"operator backup")
-    legacy_archives = [path for path in unowned.parent.glob("qq_console-*.dump")]
+    legacy_archives = [path for path in unowned.parent.glob("previous_fixture-*.dump")]
 
     def upgrade():
         upgrade_console(config=config)
@@ -274,7 +276,7 @@ def consolidated(state, project, port):
     from setup_console_upgrade import upgrade_console
 
     database, canonical, settings = fixture(state, project, port)
-    upgrade_console()
+    upgrade_console(initialize=True)
     password = json.loads(settings.read_text(encoding="utf-8"))["databasePassword"]
     options = dict(host="127.0.0.1", port=port, user="postgres", password=password, autocommit=True)
     head = "0026_mcp_account_profile"
@@ -301,15 +303,13 @@ def consolidated(state, project, port):
                         "-d", "consolidated_restore_fixture", stdin=stream)
     with psycopg.connect(dbname="consolidated_restore_fixture", **options) as restored:
         check_restored(restored, head)
-    print("PASS one private archive restores chat, channels, trace events, knowledge vectors and workflow records")
+    print("PASS one private archive restores chat, reminders, trace events, knowledge vectors and workflow records")
     subprocess.run(["node", str(ROOT / "backend/tests/console-runtime-smoke.mjs"), str(state)],
                    check=True, timeout=120, cwd=ROOT)
 
 
 def seed_consolidated(db):
     db.execute("""
-        INSERT INTO console_robots VALUES ('qq-fixture','synthetic-qq',true);
-        INSERT INTO wx_progress VALUES ('synthetic-wx',42,0);
         INSERT INTO conversation_turns(window_key,question,reply) VALUES ('synthetic','fixture question','fixture answer');
         INSERT INTO private_reminders(code,slot,platform,account,chat,text,due)
             VALUES ('fixture','web','web','fixture','fixture','fixture reminder',1);
@@ -331,8 +331,6 @@ def seed_consolidated(db):
 def check_restored(db, head):
     assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(head,)]
     checks = {
-        "SELECT account FROM console_robots": "synthetic-qq",
-        "SELECT cursor FROM wx_progress": 42,
         "SELECT reply FROM conversation_turns": "fixture answer",
         "SELECT text FROM private_reminders": "fixture reminder",
         "SELECT stage FROM event": "model.response",

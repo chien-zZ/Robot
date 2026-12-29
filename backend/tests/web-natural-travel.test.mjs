@@ -46,7 +46,7 @@ async function naturalFixture(t, decide, wrapWorker) {
       }, options.signal, 12000);
     };
   }, { databaseAuth: true, tracing: false });
-  t.mock.method(service.fleet.web, 'answer', async (_account, _id, text, settings, turn) => {
+  t.mock.method(service.channel, 'answer', async (_account, _id, text, settings, turn) => {
     assert.equal(typeof turn.knowledgeHandoff?.assertAccess, 'function');
     return `${settings.mode}:${text}`;
   });

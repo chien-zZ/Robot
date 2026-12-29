@@ -39,7 +39,7 @@ test('管理台配置保留自定义端口，诊断无效字段时不包含其�
   assert.throws(() => loadConsoleSettings(path, options), /文件不存在/u);
   writeFileSync(path, '{"private-value"');
   assert.throws(() => loadConsoleSettings(path, options), error => /JSON 格式无效/u.test(error.message) && !error.cause);
-  const settings = { port: 8210, databasePort: 25433, databasePassword: 'password', key: 'a'.repeat(64), slots: [] };
+  const settings = { port: 8210, databasePort: 25433, databasePassword: 'password', key: 'a'.repeat(64) };
   writeFileSync(path, JSON.stringify(settings));
   assert.deepEqual(loadConsoleSettings(path, options), { settings, adminPort: 8210, webChatPort: 9090 });
   assert.equal(apiPort, 8888);
@@ -54,7 +54,7 @@ test('管理台重启时映射旧版数字端口，保留配置文件内容', t 
   const directory = mkdtempSync(join(tmpdir(), 'robot-settings-'));
   t.after(() => rmSync(directory, { recursive: true }));
   const path = join(directory, 'settings.json');
-  const settings = { port: 8080, databasePort: 25433, databasePassword: 'synthetic-only', key: 'a'.repeat(64), slots: [] };
+  const settings = { port: 8080, databasePort: 25433, databasePassword: 'synthetic-only', key: 'a'.repeat(64) };
   const original = JSON.stringify(settings, null, 2) + '\n';
   writeFileSync(path, original);
   assert.deepEqual(loadConsoleSettings(path, { webChatEnabled: true }), { settings, adminPort: 8888, webChatPort: 9090 });
@@ -77,4 +77,21 @@ test('console pool shares the configured local PostgreSQL connection without con
   assert.equal(pool.options.password, 'synthetic-only');
   assert.equal(pool.options.connectionTimeoutMillis, 3500);
   assert.equal(pool.totalCount, 0);
+});
+
+test('部署目录必须明确指向原配置，不会在错误目录创建替代配置', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'web-settings-'));
+  const original = process.env.ECHO_CONSOLE_DIR;
+  t.after(() => {
+    if (original === undefined) delete process.env.ECHO_CONSOLE_DIR;
+    else process.env.ECHO_CONSOLE_DIR = original;
+    rmSync(directory, { recursive: true });
+  });
+  process.env.ECHO_CONSOLE_DIR = 'relative';
+  assert.throws(() => loadConsoleSettings(), /绝对路径/u);
+  process.env.ECHO_CONSOLE_DIR = directory;
+  assert.throws(() => loadConsoleSettings(), /文件不存在/u);
+  const settings = { port: 8222, webChatPort: 9333, databasePort: 25438, databasePassword: 'synthetic', key: 'b'.repeat(64) };
+  writeFileSync(join(directory, 'settings.json'), JSON.stringify(settings), { flag: 'wx' });
+  assert.deepEqual(loadConsoleSettings(undefined, { webChatEnabled: true }), { settings, adminPort: 8222, webChatPort: 9333 });
 });

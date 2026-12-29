@@ -10,7 +10,7 @@ def database_env(options):
     return {**os.environ, "ECHO_TEST_POSTGRES": node_options(options)}
 
 
-def test_chat_adapters_and_reply_rules(tmp_path, pg_cluster):
+def test_web_chat_and_reply_rules(tmp_path, pg_cluster):
     backend = Path(__file__).resolve().parents[1]
     log = tmp_path / "node-tests.log"
     # Test files share PostgreSQL and start Python workers under the same readiness deadlines.
@@ -38,9 +38,9 @@ def test_restart_does_not_repeat_successful_reply(pg_options):
         import { createHandler } from './reply.mjs';
         import pg from 'pg';
         const pool = new pg.Pool(JSON.parse(process.env.ECHO_TEST_POSTGRES));
-        const config = { qq: { friends: ['11'] } };
+        const config = { reply: { mode: 'fixed' } };
         const handle = createHandler(config, pool, async () => 'ok');
-        const event = { platform: 'qq', kind: 'friend', account: '99', sender: '11', chat: '11', id: '1' };
+        const event = { platform: 'web', kind: 'friend', account: 'web-chat', sender: '11', chat: '11', id: '1' };
         await handle(event, async text => console.log(text));
         await pool.end();
     """
@@ -56,8 +56,7 @@ def test_window_memory_survives_process_restart(pg_options):
         import pg from 'pg';
         const pool = new pg.Pool(JSON.parse(process.env.ECHO_TEST_POSTGRES));
         const round = process.argv[1];
-        const lists = { friends: ['same'] };
-        const config = { qq: lists, wechat: lists, reply: { mode: 'model' } };
+        const config = { reply: { mode: 'model' } };
         import assert from 'node:assert/strict';
         import { deliveryPacket } from './tests/review-packets.mjs';
         const reviews = [];
@@ -71,13 +70,13 @@ def test_window_memory_survives_process_restart(pg_options):
             assert.equal(options.purpose, undefined);
             return history.length ? history.map(m => m.content).join(' / ') : '建议' + text;
         });
-        for (const platform of ['qq', 'wechat']) {
-            const city = platform === 'qq' ? '杭州' : '苏州';
+        for (const threadId of ['first', 'second']) {
+            const city = threadId === 'first' ? '杭州' : '苏州';
             const text = round === '1' ? city : '刚才说了什么？';
-            await handle({ platform, kind: 'friend', account: 'bot', sender: 'same', chat: 'same', id: round, text },
+            await handle({ threadId, platform: 'web', kind: 'friend', account: 'web-chat', sender: 'same', chat: 'same', id: round, text },
                 async reply => console.log(JSON.stringify(reply)));
         }
-        assert.deepEqual(reviews, [round === '1' ? '建议苏州' : '苏州 / 建议苏州']);
+        assert.deepEqual(reviews, round === '1' ? ['建议杭州', '建议苏州'] : ['杭州 / 建议杭州', '苏州 / 建议苏州']);
         await pool.end();
     """
     backend = Path(__file__).resolve().parents[1]

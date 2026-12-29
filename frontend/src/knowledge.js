@@ -153,7 +153,7 @@ function buildDetailContent({ ui, doc, totalDocs, folderPathText, folderId, dial
       el('h2', '文档详情'),
       el('p', totalDocs
         ? '从左侧选择一篇文档，查看元数据、管理文件或预览解析片段。'
-        : '当前目录下还没有文档。点击右上角「上传文档」添加到知识库，默认即可被机器人检索。', 'kb-muted'),
+        : '当前目录下还没有文档。点击右上角「上传文档」添加到知识库，默认即可在网页对话中检索。', 'kb-muted'),
     );
     return [empty];
   }
@@ -167,7 +167,7 @@ function buildDetailContent({ ui, doc, totalDocs, folderPathText, folderId, dial
   const rows = [
     ['源文件名', doc.filename],
     ['所在目录', folderPathText],
-    ['检索状态', doc.visibility === 'workspace' ? '默认可被机器人检索' : '仅管理员可见（私有）'],
+    ['检索状态', doc.visibility === 'workspace' ? '默认可在对话中检索' : '仅管理员可见（私有）'],
     ['文档编号', doc.id],
   ];
   for (const [k, v] of rows) meta.append(el('dt', k), el('dd', v, k === '文档编号' ? 'mono' : undefined));

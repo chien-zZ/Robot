@@ -1,7 +1,6 @@
 // All inputs are ordered, accepted turns from one authorized conversation.
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
 const common = new Set('的 了 是 和 有 吗 呢 那 我 你 我们 多少 什么 这个 那个 最初 当时 现在 最后 最先 之前 后来'.split(' '));
-const memberPrefix = /^\[群成员 [0-9a-f]+\] /u;
 const decision = /改为|改成|改订|调整|取消|更正|决定|定为|定在|约定|确认|以.+为准/u;
 const noteSources = new WeakMap();
 
@@ -16,24 +15,23 @@ export function userTextSources(message) {
 }
 
 function words(text) {
-  const segments = segmenter.segment(text.replace(memberPrefix, '').slice(0, 1500).normalize('NFKC').toLowerCase());
+  const segments = segmenter.segment(text.slice(0, 1500).normalize('NFKC').toLowerCase());
   return [...new Set(Array.from(segments).filter(s => s.isWordLike && !common.has(s.segment)).map(s => s.segment))].slice(0, 32);
 }
 
 function clip(text, limit, terms = []) {
   if (text.length <= limit) return text;
-  const prefix = text.match(memberPrefix)?.[0] ?? '';
-  const body = text.slice(prefix.length);
+  const body = text;
   const found = terms.map(term => body.indexOf(term)).filter(index => index >= 0);
-  const width = limit - prefix.length - 2;
+  const width = limit - 2;
   const start = found.length ? Math.max(0, Math.min(Math.min(...found) - Math.floor(width / 3), body.length - width)) : 0;
-  return prefix + (start ? '…' : '') + body.slice(start, start + width) + (start + width < body.length ? '…' : '');
+  return (start ? '…' : '') + body.slice(start, start + width) + (start + width < body.length ? '…' : '');
 }
 
 function evidence(rows, terms) {
   if (!terms.length) return [];
   const matches = rows.map(row => {
-    const text = (row.question.replace(memberPrefix, '') + ' ' + row.reply).normalize('NFKC').toLowerCase();
+    const text = (row.question + ' ' + row.reply).normalize('NFKC').toLowerCase();
     return { row, terms: terms.filter(term => text.includes(term)) };
   });
   const weights = new Map(terms.map(term => {

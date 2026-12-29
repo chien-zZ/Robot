@@ -41,7 +41,7 @@ export function reviewSession(event, workspace, budget) {
       binding.mcp.push({ callId, tool, args, subjects });
       return callId;
     },
-    channel: platform === 'web' ? 'web' : 'wechat',
+    channel: platform,
     principal: String(sender), workspace, requestId: String(id), attempt: turn?.attempt ?? 1,
     get round() { return Number(Boolean(budget.taskUsage().repaired)); },
     get effects() { return effects; },

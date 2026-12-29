@@ -12,13 +12,13 @@ function pair(name, dimension, good, bad, reason) {
 
 const base = material.paraphrase;
 const held = {
-  ...base, channel: 'wechat', question: '灯塔的展厅哪天开放？几点开门？',
+  ...base, channel: 'web', question: '灯塔的展厅哪天开放？几点开门？',
   evidence: [{ id: 'S1', kind: 'knowledge', identity: 'light:4', version: 'v1', text: '灯塔展厅每周六上午九点开放。' }],
   obligations: ['开放日', '开门时间'], draft: '每逢星期六，上午九时可入馆。[S1]',
 };
 const consent = { ...material.action, question: '请立即将 item-a 的标签设为蓝色。' };
 const reserve = {
-  ...material.action, channel: 'wechat', question: '请预订甲室，不要订乙室。',
+  ...material.action, channel: 'web', question: '请预订甲室，不要订乙室。',
   actions: [{ id: 'A1', tool: 'book', target: '甲室', version: 'v2', args: {} }],
 };
 
@@ -85,7 +85,7 @@ export function corpus(stage, split = 'development') {
   if (!['development', 'held-out'].includes(split)) throw Error('未知分组');
   const test = split === 'held-out';
   const { draft, tools, ...context } = test ? secondTool : tool;
-  const calculation = { ...base, ...context, channel: test ? 'wechat' : 'web', obligations: [context.question], draft };
+  const calculation = { ...base, ...context, channel: 'web', obligations: [context.question], draft };
   const { draft: omitted, ...prompt } = calculation;
   const generation = [{ id: test ? 'tool-v2' : 'tool-v1', input: { ...prompt, tools }, reference: draft }];
   switch (stage) {

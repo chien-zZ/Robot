@@ -8,7 +8,7 @@ import { checks, material, modes, tool } from './review-contract-v1.mjs';
 
 const pins = {
   development: 'd48c4e327549b5cd962c97107223a27eca6b8aa03e41c551ed84bacedb5a0e1c',
-  'held-out': '999b0464457c3dfe468525d8a049cdd978cacaa7e10b530fdfa0303d2f4e509b',
+  'held-out': '02becec6fadab393854b577ad2c0c66c8cc2c8d5c3b4534dbc55554eb2dc0604',
 };
 
 test('pinned, disjoint semantic pairs cover every check and preserve the Wave 0 examples', () => {

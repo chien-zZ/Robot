@@ -3092,3 +3092,18 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：`cd frontend && npm run build && npm test` 退出 0，108 项，`tmp/delegate/20261210-163653-host-frontend.log`。设置 `PYTHONPATH=D:/Robot/.venv/Lib/site-packages` 后在根目录执行 `python backend/tests/console_database_cutover.py`，退出 0，`tmp/console-pgvector-slice/host-cutover-verified.log`。Linux 启动流程见同目录 `host-linux-final.log`。
 - 影响：改造仅保留在工作区，未提交或推送，未操作现有数据库、SQLite 文件、登录卷或 `.env`。按相反顺序应用 `tmp/delegate/` 中 `20261210-165245-backend.patch`、`20261210-163712-backend.patch`、`20261210-163624-frontend.patch`、`20261210-143753-backend.patch`、`20261210-142157-backend.patch` 的反向补丁可撤销产品改动，治理和记录另行处理。
 - 遗留：未在目标服务器上线，未以真实 QQ/微信账号或真实模型验收；上线前按部署指南备份，尤其保管部署密钥和登录卷。
+
+## 2026-12-29 20:46 +0800 · 纯 Web 项目清理与提交
+- 时间：2026-12-29 20:46 +0800
+- 分支：main
+- 基线：9e9cf1c4e6fd752a88ff8999addea4e9fabe5f3d，按用户授权先单独提交 Web 所需的原有源码、测试和配置 a4740dc24f51ecc8873c32acc02a656dc066b0f8。
+- 目标：完整移除 QQ、微信、接入服务和管理入口。项目只提供 Web 聊天、管理台和知识库，仅在交接记录中保留此决定。
+- 关键决策：复用 Web 回复、鉴权、去重、记忆、提醒和追踪。用户批准重写 0006、0007，已有库和私有目录不动。原有历史证据保留本地。
+- 结果：管理台只提供大模型与知识库模式，初始配置提示启用模型。启动前检查服务目录和数据库挂载，首次部署显式初始化。
+- 改动文件：前后端、数据库版本、部署与检查脚本、项目规则、文档和交接。两次提交的清单见 tmp/web-only-1925/commit1-files.txt 与 commit2-files.txt。
+- 证据：后端 26 项、知识库 271 项、前端构建和 258 项测试通过，详见 tmp/web-only-1925/verification.txt 及 tmp/delegate/20261229-204513-919129-host-frontend.log。
+- 证据：frontend/tmp/web-only-verify/ 和 frontend/tmp/web-only-model-fix/ 保存桌面与窄屏截图。原始材料见 tmp/web-only-1925/archive/。
+- 影响：仅本地提交，用户批准保留未提交的其他工作。未推送、未部署，未修改实际服务、数据库、.env 或登录卷。
+- 遗留：旧 0006_wechat_state 版本库升级前需单独衔接。切换时核对 ECHO_CONSOLE_DIR、原服务和数据卷。真实 Linux 尚未部署验证。
+- 检查：提交前两项静态检查按 HEAD 比较，报告经单独批准的两处旧迁移改写。未调整检查器或质量基线。
+- 回退：仅还原清理可先核对第二笔提交的反向差异。包含本地规划和归档的完整工作区差异见 tmp/web-only-1925/implementation.patch，先用 git apply -R --check 核对。勿同时应用两种回退。

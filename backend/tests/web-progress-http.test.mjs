@@ -141,7 +141,7 @@ test('an unpersisted step outcome is interrupted on the live stream and in histo
   { timeout: 12000 }, async t => {
     const f = await modelFixture(t, async body => body.stream ? toolAnswer(body)
       : Response.json({ choices: [{ message: { content: deliveryPacket(JSON.parse(body.messages.at(-1).content)) } }] }));
-    const requests = f.fleet.web.threads.requests;
+    const requests = f.channel.threads.requests;
     const save = requests.saveProgress;
     t.mock.method(requests, 'saveProgress', async (account, request, steps) => {
       if (steps.some(step => step.kind === 'review' && step.status === 'completed')) throw Error('synthetic progress write failure');

@@ -106,7 +106,7 @@ function buildRadioGroup({ name, legend, options, defaultValue }) {
   const grid = el('div', null, 'pass-radio-grid');
   const inputs = [];
   for (const opt of options) {
-    const label = el('label', null, 'platform-choice pass-choice');
+    const label = el('label', null, 'radio-choice pass-choice');
     const radio = el('input');
     radio.type = 'radio';
     radio.name = name;

@@ -58,7 +58,7 @@ export async function reminderFollowUp(session, text, previous) {
   if (!item) {
     if (linked) return { reply: '刚才那条提醒已不在待发送列表中，请查看提醒后再试。' };
     if (pending.length) return { reply: `想改哪一条待发提醒？请带上事项和时间，例如“把${pending[0].text}的提醒改到11点”。` };
-    if (/提醒|定时任务/u.test(text)) return { reply: '这个私聊里没有待发送的提醒可改期。' };
+    if (/提醒|定时任务/u.test(text)) return { reply: '这个会话里没有待发送的提醒可改期。' };
     return;
   }
   const time = requestedTime(match);

@@ -48,7 +48,7 @@ async function fixture(t, replies) {
   const knowledge = knowledgeRuntime({ connection: {}, serviceToken, travelDemo: false, launch: () => worker(requests, replies) });
   t.after(() => knowledge.close());
   const { auth, users } = accountFixture();
-  const { request, origin } = await accountClient(t, consoleServer({ fleet: { ids: [] }, auth, knowledge }));
+  const { request, origin } = await accountClient(t, consoleServer({ auth, knowledge }));
   const cookie = await loginCookie(origin);
   return { cookie, request, requests, knowledge, admin: users.get(adminLogin.email) };
 }

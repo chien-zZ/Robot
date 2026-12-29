@@ -54,7 +54,7 @@ context:
 | ZIP with GBK names & junk | `.zip` with GBK Chinese filenames, `__MACOSX/`, `.DS_Store`, nested `inner.zip` | Decodes Chinese names via GB18030, ignores junk count, marks `inner.zip` unsupported/skipped | Path traversal (`../` or leading `/`) or >100MB / >200 files rejected before preview with clear message |
 | Workspace & intra-batch dup | File A matches existing KB doc; File B1 & B2 share SHA-256 in batch | File A listed as duplicate with existing folder path (unchecked, disabled); B1 importable, B2 marked intra-batch duplicate | Preflight never returns private docs owned by another principal |
 | Same-folder filename conflict | Target folder already has `报销.md` with different SHA-256 | Listed as 「同名更新」 unchecked by default; checking it uses `PUT /v1/documents/{id}` | If existing doc not manageable or ambiguous (>1 match), checkbox disabled with reason |
-| Route switch & reload resume | Active batch running while switching to `#robots` or refreshing page | Bottom-right dock stays active across routes; reload detects unfinished IndexedDB batch and offers 「继续导入」/「放弃」 | On logout / 401 / discard / >24h TTL, IndexedDB cleared; on `QuotaExceededError`, runs in memory with notice |
+| Route switch & reload resume | Active batch running while switching to `#model` or refreshing page | Bottom-right dock stays active across routes; reload detects unfinished IndexedDB batch and offers 「继续导入」/「放弃」 | On logout / 401 / discard / >24h TTL, IndexedDB cleared; on `QuotaExceededError`, runs in memory with notice |
 | Partial failure & retry | 1 of 5 docs fails with 503/422 | Remaining items finish; summary shows succeeded/skipped/failed + 「重试失败项」 | Clicking 「停止剩余」 halts unstarted items while keeping completed docs |
 
 </frozen-after-approval>

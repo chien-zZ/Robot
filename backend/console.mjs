@@ -1,35 +1,30 @@
 import { installTracing, openTraceStore } from './agent-trace.mjs';
-import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseEnv } from 'node:util';
 import { accountAuth } from './console-auth.mjs';
 import { consoleAccounts } from './console-accounts.mjs';
 import { consoleSmtp } from './console-smtp.mjs';
 import { ConsoleStore } from './console-store.mjs';
-import { provisioner } from './console-provision.mjs';
-import { makeFleet } from './console-fleet.mjs';
+import { webChannel } from './web-channel.mjs';
 import { accountNavigation, chatServer, consoleServer } from './console-api.mjs';
 import { knowledgeRuntime } from './knowledge-runtime.mjs';
 import { travelDemoEnabled } from './travel-demo.mjs';
-import { hasWechatRuntime, openWechatRuntime } from './console-wechat.mjs';
 import { configureLocalTerminal, host, listenFixed, shellLog } from './console-listener.mjs';
 import { createConsolePool, databaseOptions, loadConsoleSettings } from './console-settings.mjs';
 import { mcpRuntime } from './mcp-runtime.mjs';
 import { temporaryAccess } from './temporary-access.mjs';
 
 const localDev = process.argv.length === 3 && process.argv[2] === '--local-dev';
-if (process.argv.length > 2 && !localDev) throw Error('管理台启动命令为 npm start，账号和名单在管理页面配置。');
+if (process.argv.length > 2 && !localDev) throw Error('管理台启动命令为 npm start，请在管理台配置模型。');
 configureLocalTerminal(localDev);
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const directory = resolve(root, '.qq-console');
 const development = localDev ? await import('../local-dev.mjs') : undefined;
 const developmentPort = development?.apiPort;
-const webChatEnabled = !localDev && process.env.ROBOT_WEB_CHAT === '1';
+const webChatEnabled = !localDev;
 const travelDemo = travelDemoEnabled();
-const { settings, adminPort, webChatPort } = loadConsoleSettings(resolve(directory, 'settings.json'), { developmentPort, webChatEnabled });
+const { settings, adminPort, webChatPort } = loadConsoleSettings(undefined, { developmentPort, webChatEnabled });
 const navigation = accountNavigation(development?.apps.admin.port ?? adminPort,
   development?.apps.chat.port ?? (webChatEnabled ? webChatPort : undefined));
 const starting = (_req, res) => res.writeHead(503).end('服务正在启动');
@@ -64,46 +59,31 @@ if (travelDemo) {
   await pool.query('SELECT checkpoint_version FROM travel_tasks LIMIT 0');
 }
 await installTracing(() => openTraceStore(pool, settings.agentTrace));
-const priorEnv = resolve(root, '.qq-runtime/compose.env');
-const priorFile = resolve(root, 'bot.local.json');
-let legacy;
-if (existsSync(priorEnv) && existsSync(priorFile)) {
-  const account = readFileSync(priorEnv, 'utf8').match(/^QQ_ACCOUNT=(\d+)\s*$/m)?.[1];
-  const envPath = resolve(root, '.env');
-  if (account) legacy = { account, ...JSON.parse(readFileSync(priorFile, 'utf8')),
-    environment: existsSync(envPath) ? parseEnv(readFileSync(envPath, 'utf8')) : {} };
-}
 const { database, ...connection } = databaseOptions(settings);
 const knowledge = knowledgeRuntime({
   pool, connection: { ...connection, dbname: database }, traceCapacity: settings.agentTrace?.capacity, travelDemo,
 });
-const store = new ConsoleStore(pool, Buffer.from(settings.key, 'hex'), legacy, knowledge);
+const store = new ConsoleStore(pool, Buffer.from(settings.key, 'hex'), knowledge);
+const channel = webChannel(store);
 store.mcp = mcpRuntime(pool, store.key);
-await store.initialize(settings.slots.find(slot => slot.id === 'qq-01' && !slot.removing)?.id);
-const wechatRuntime = resolve(root, '.wechat-runtime');
-const openWechat = setup => openWechatRuntime(root, wechatRuntime, pool, setup);
-const wechatEnabled = settings.wechat === undefined ? hasWechatRuntime(wechatRuntime) : Boolean(settings.wechat);
-const fleet = makeFleet(settings.slots, directory, store, undefined, wechatEnabled ? await openWechat() : undefined,
-  settings.wechat === 'removing');
 const smtp = consoleSmtp(store);
 const accounts = consoleAccounts(pool);
 const interview = temporaryAccess(pool, store.key);
 await interview.recover();
 const auth = accountAuth(accounts, smtp.sendCode, { temporaryAccess: interview });
-const provision = provisioner(root, directory, fleet, store, undefined, openWechat);
 const assets = resolve(root, 'frontend/dist');
 store.mcp.health.start(() => shellLog('WARN', 'MCP', '服务检查暂时不可用'));
 server.off('request', starting);
-consoleServer({ fleet, store, accounts, auth, smtp, assets, provision, tracePool: pool, server, includeChat: localDev, knowledge, navigation,
+consoleServer({ channel, store, accounts, auth, smtp, assets, tracePool: pool, server, includeChat: localDev, knowledge, navigation,
   temporaryAccess: interview });
 if (chat) {
   chat.off('request', starting);
-  chatServer({ store, assets, server: chat, channel: fleet.web, auth, navigation });
+  chatServer({ store, assets, server: chat, channel, auth, navigation });
 }
 process.once('exit', knowledge.kill);
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, async () => {
-    await Promise.all([knowledge.close(), store.mcp.health.stop()]);
+    await Promise.all([channel.close(), knowledge.close(), store.mcp.health.stop()]);
     process.exit(code);
   });
 }

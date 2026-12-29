@@ -289,7 +289,6 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/bots') return json([]);
       if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
@@ -312,7 +311,7 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/bots') return json([]);
+      if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
@@ -321,13 +320,13 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
     },
   });
   await tick();
-  win2.location.hash = '#robots';
+  win2.location.hash = '#knowledge';
   win2.onhashchange();
   await tick();
   slowModel.resolve(json({ message: '请登录管理员账号' }, 401));
   await tick();
   assert.equal(doc2.querySelector('#shell').hidden, false);
-  assert.equal(doc2.querySelector('#title').textContent, '机器人');
+  assert.equal(doc2.querySelector('#title').textContent, '知识库');
 
   // 403 with demoted account routes through existing auth flow to access-denied notice
   let meRole = 'admin';

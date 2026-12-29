@@ -36,7 +36,7 @@ for (const state of ['current', 'revoked', 'replaced', 'revoked during audit']) 
       if (state === 'replaced') visible = [{ source, updated: true }];
       return packet('chat', index ? verdictText() : '你好。', [], { stream: Boolean(body.stream) });
     });
-    const handler = runtime.handler({ reply, web: { friends: ['reader'] } },
+    const handler = runtime.handler({ reply },
       (text, _config, ...args) => traffic.answer(text, ...args), reviewReply);
     const event = { ...webConversation('reader'), sender: 'reader', text: '你好', webReserved: true, id: 'turn', turn: { memory: {} } };
     const result = handler(event, answer => delivered.push(answer));

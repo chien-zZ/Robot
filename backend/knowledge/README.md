@@ -1,6 +1,6 @@
 # 回声知识库后端
 
-这是回声的知识库 Python 包，为网页对话、QQ 和微信提供共享知识库问答。该包可独立安装和运行测试。
+这是回声的知识库 Python 包，为网页对话提供知识库问答。该包可独立安装和运行测试。
 
 ```powershell
 Set-Location D:\Robot\backend\knowledge

@@ -37,13 +37,13 @@ Stream actual body deltas for all generated web answers without waiting for whol
 
 - `frontend/chat.html`, `frontend/src/chat.js`, `frontend/src/chat.css`: reuse composer, input handling and safe Markdown renderer; replace `showReply` and delayed append. Use stable turn elements, not the last child: reminders may arrive during generation.
 - `backend/console-api.mjs`, `backend/web-chat.mjs`: public POST, validation, cookie, in-flight guard and HTTP serializer. Default JSON and reminder GET have existing consumers; opt into events without double-ending the response.
-- `backend/console-fleet.mjs`, `backend/reply.mjs`, `backend/conversation.mjs`: production web channel uses shared review, ordered conversation memory and delivery. Do not bypass these with the channel-less test path. Stop is not a business rollback.
+- `backend/web-channel.mjs`, `backend/reply.mjs`, `backend/conversation.mjs`: production web channel uses shared review, ordered conversation memory and delivery. Do not bypass these with the channel-less test path. Stop is not a business rollback.
 - `backend/reply-review.mjs`, `backend/search-review.mjs`, `backend/web-answer.mjs`: approval may replace facts, links or the entire answer; use observed lifecycle boundaries, not trace payloads, for public steps.
 
 ## Tasks & Acceptance
 
 - [ ] `backend/console-api.mjs`, `backend/web-chat.mjs`: negotiate an ordered stream with terminal success/error, preserve pre-stream HTTP failures, handle early disconnect and release a pending turn.
-- [ ] `backend/console-fleet.mjs`, `backend/reply.mjs`: propagate web-only progress and cancellation to real work and the agreed publication boundary; preserve other consumers' behavior. Keep revision semantics consistent with conversation context.
+- [ ] `backend/web-channel.mjs`, `backend/reply.mjs`: propagate web-only progress and cancellation to real work and the agreed publication boundary; preserve other consumers' behavior. Keep revision semantics consistent with conversation context.
 - [ ] `frontend/src/chat.js`, `frontend/chat.html`, `frontend/src/chat.css`: render scoped turn actions, progress disclosure, Markdown and distinct terminal states. Reuse existing design tokens; transcript then composer on wide and narrow screens. The current answer is the focal point.
 - [ ] `backend/tests/console.test.mjs`, `frontend/tests/chat.test.mjs`: exercise the production channel with controlled upstream results, chunk boundaries and late events, plus edit/cancel/copy and compatibility regressions.
 

@@ -1,3 +1,4 @@
+import { webAccount } from './web-threads.mjs';
 import { record, traced } from './agent-trace.mjs';
 import { randomUUID } from 'node:crypto';
 import { problem } from './http-errors.mjs';
@@ -8,8 +9,8 @@ const code = { type: 'string', description: '查看提醒返回的 R- 开头提�
 const text = { type: 'string', description: '用户要求到时提醒的内容' };
 const dueAt = { type: 'string', description: '未来时间，ISO 8601，须含 Z 或明确时差；未指定时区使用北京时间' };
 const definitions = [
-  ['create_reminder', '用户明确要求时，预约在本私聊提醒本人一次；相对日期先调用时间工具。', { text, dueAt }],
-  ['list_reminders', '查看本私聊中本人的待办提醒与送达未确认项。', {}],
+  ['create_reminder', '用户明确要求时，预约在本会话提醒本人一次；相对日期先调用时间工具。', { text, dueAt }],
+  ['list_reminders', '查看本会话中本人的待办提醒与送达未确认项。', {}],
   ['reschedule_reminder', '按用户要求把一条待办提醒改期；对象不明确时先询问。', { code, dueAt }],
   ['cancel_reminder', '按用户要求取消一条待办提醒；对象不明确时先询问。', { code }],
 ];
@@ -65,8 +66,8 @@ export class ReminderService {
     return db.query('DELETE FROM reminder_follow_up WHERE window_key=$1', [window]);
   }
 
-  session(event, slot = '', { signal: turnSignal, assertAccess } = {}) {
-    const allowed = event.kind === 'friend' && event.account && event.chat === event.sender && event.sender;
+  session(event, slot = webAccount, { signal: turnSignal, assertAccess } = {}) {
+    const allowed = event.platform === 'web' && event.kind === 'friend' && event.account && event.chat === event.sender && event.sender;
     const owner = [slot, event.platform, event.account, event.chat];
     let save;
     let code;
@@ -80,7 +81,7 @@ export class ReminderService {
       versionOf: code => versions.get(code),
       now: this.now,
       run: async (name, args, signal = turnSignal) => {
-        if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人私聊。');
+        if (!allowed) return toolFailure(name, 'PRIVATE_CHAT_REQUIRED', '一次性提醒只支持本人会话。');
         signal?.throwIfAborted();
         if (assertAccess) await assertAccess();
         signal?.throwIfAborted();
@@ -138,7 +139,7 @@ export class ReminderService {
     }
     const row = await first(this.pool, `SELECT * FROM private_reminders WHERE ${ownerWhere} AND code=$5 AND state='pending'`,
       [...owner, args?.code ?? '']);
-    if (!row) throw new ToolError('REMINDER_NOT_FOUND', '本私聊中找不到这条待办提醒。');
+    if (!row) throw new ToolError('REMINDER_NOT_FOUND', '本会话中找不到这条待办提醒。');
     if ((args.expectedDueAt && summary(row).dueAt !== args.expectedDueAt) ||
       (args.expectedVersion !== undefined && row.version !== args.expectedVersion)) {
       throw new ToolError('REMINDER_CHANGED', '这条提醒的时间已变化，请先查看提醒。');
@@ -157,46 +158,24 @@ export class ReminderService {
     return result.rowCount > 0;
   }
 
-  revokeSlot(slot) {
-    return this.pool.query("UPDATE private_reminders SET state='revoked',version=version+1 WHERE slot=$1 AND state='pending'", [slot]);
-  }
-
-  async delivered(slot, platform, account, chat) {
+  async delivered(chat) {
     return (await rows(this.pool, `SELECT code,text FROM private_reminders WHERE ${ownerWhere}
-      AND state='sent' ORDER BY due DESC,code DESC LIMIT 100`, [slot, platform, account, chat])).reverse();
+      AND state='sent' ORDER BY due DESC,code DESC LIMIT 100`, [webAccount, 'web', webAccount, chat])).reverse();
   }
 
-  async deliverDue(prepare) {
-    const due = await rows(this.pool, "SELECT * FROM private_reminders WHERE state='pending' AND due<=$1 ORDER BY due,code", [this.now()]);
-    for (const row of due) {
-      const item = { ...summary(row), slot: row.slot, platform: row.platform, account: row.account, kind: 'friend', chat: row.chat, sender: row.chat };
-      await traced(item.platform, item.slot, null, () => this.deliverItem(item, row, prepare), { capture: false });
+  async deliverDue() {
+    const due = await rows(this.pool, `UPDATE private_reminders SET state='sent', version=version+1
+      WHERE platform='web' AND slot=$1 AND account=$1 AND state='pending' AND due<=$2
+      RETURNING code`, [webAccount, this.now()]);
+    for (const { code } of due) {
+      await traced('web', webAccount, null, () => record('reminder.delivery', 'sent', { code }), { capture: false });
     }
   }
 
-  async deliverItem(item, row, prepare) {
-    const detail = { code: item.code };
-    let send;
-    try { send = await prepare(item); }
-    catch { record('reminder.delivery', 'prepare_failed', detail); return; }
-    if (send === false && await this.setState(row, 'revoked')) record('reminder.delivery', 'revoked', detail);
-    if (typeof send !== 'function' || !await this.setState(row, 'unconfirmed')) return;
-    // The recipient may have accepted the send even if its response was lost.
-    try {
-      record('reminder.delivery', 'submitting', detail);
-      await send();
-      await this.pool.query("UPDATE private_reminders SET state='sent' WHERE code=$1 AND state='unconfirmed'", [row.code]);
-      record('reminder.delivery', 'sent', detail);
-    } catch {
-      record('reminder.delivery', 'unconfirmed', detail);
-      console.warn('提醒提交后未获确认，请查看提醒状态');
-    }
-  }
-
-  start(prepare) {
+  start() {
     if (this.timer) return;
     const tick = () => {
-      this.running ??= this.deliverDue(prepare).catch(() => console.warn('到期提醒查询失败'))
+      this.running ??= this.deliverDue().catch(() => console.warn('到期提醒查询失败'))
         .finally(() => { this.running = undefined; });
     };
     this.timer = setInterval(tick, this.interval);

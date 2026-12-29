@@ -102,7 +102,7 @@ export function checkProgram(input) {
 function materialFailure(input) {
   const { version, channel, principal, workspace, requestId, attempt, round, phase, question, history, rules, draft,
     evidence, receipts, actions, obligations } = input;
-  if (version !== 1 || !['web', 'wechat'].includes(channel) || ![principal, workspace, requestId].every(text) ||
+  if (version !== 1 || channel !== 'web' || ![principal, workspace, requestId].every(text) ||
       !Number.isSafeInteger(attempt) || attempt < 1 || ![0, 1].includes(round) || !text(question) ||
       typeof rules !== 'string' || typeof draft !== 'string' || (phase === 'delivery' && !text(draft)) ||
       ![history, evidence, receipts, actions, obligations].every(Array.isArray) || !obligations.every(text)) return 'invalid_argument';

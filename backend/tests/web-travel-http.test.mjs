@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { knowledgeRuntime } from '../knowledge-runtime.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { readTravelAttemptBudget } from '../travel-attempt-budget.mjs';
 import { canDraftTravel, provisionTravelBinding } from '../travel-bindings.mjs';
@@ -329,9 +329,9 @@ test('bound web requests persist a grounded draft and a lost worker response nev
     store.knowledge = runtime(t, store.pool, fixtureLaunch);
     revokeBeforeDraft(store.knowledge, store.pool, revoked.requestId);
     store.answer = answer;
-    const fleet = makeFleet([], directory, store);
-    await fleet.web.threads.requests.admit(alice, orphan);
-    await fleet.close();
+    const channel = webChannel(store);
+    await channel.threads.requests.admit(alice, orphan);
+    await channel.close();
   }, { tracing: false });
   const repeat = body => http(path(body) + '/retry', { body: {} });
   const snapshot = async body => (await http(path(body))).json();
@@ -455,19 +455,19 @@ test('durable travel rejects policy-only intent, invalid model steps and exhaust
 
 test('checkpoint mutations compare versions and require the original active grant', async t => {
   let employee, approver;
-  const { fleet, http, pool } = await fixture(t, async (_directory, store, alice, bob) => {
+  const { channel, http, pool } = await fixture(t, async (_directory, store, alice, bob) => {
     employee = alice;
     approver = bob;
     store.knowledge = { travelDemo: true };
     await provisionTravelBinding(store.pool, 'grant', employee, approver);
   }, { tracing: false, databaseAuth: true });
   const checkpoints = async () => {
-    const { request } = await fleet.web.threads.requests.admit(employee, travel());
+    const { request } = await channel.threads.requests.admit(employee, travel());
     const checkpoint = await openTravelCheckpoint(pool, employee, request);
     return { ...checkpoint, read: async () => (await http(`/api/chat/requests/${request.id}/travel`)).json() };
   };
   const concurrent = await checkpoints();
-  assert.equal(await fleet.web.threads.requests.interruptRunning(employee), 0);
+  assert.equal(await channel.threads.requests.interruptRunning(employee), 0);
   const outcomes = await Promise.allSettled([concurrent.finish('failed', 'first'), concurrent.finish('failed', 'second')]);
   assert.equal(outcomes.filter(item => item.status === 'fulfilled').length, 1);
   assert.equal(outcomes.find(item => item.status === 'rejected').reason.status, 409);

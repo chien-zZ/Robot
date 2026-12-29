@@ -1,8 +1,9 @@
+import { withDeliveryReview, deliveryPacket, verdictText } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { installTracing, openTraceStore, record, traced } from '../agent-trace.mjs';
+import { installTracing, openTraceStore, record, traced, traceScope } from '../agent-trace.mjs';
 import { replyRuntime, responder } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
 
@@ -40,19 +41,20 @@ test('追踪库拒绝清理时不清除会话或偏好，重试后删除采集�
   const stop = await installTracing(() => store);
   const runtime = replyRuntime(pool);
   t.after(async () => { await runtime.close(); stop(); });
-  const config = { reply: { mode: 'model' }, qq: { friends: ['friend'] } };
-  const handle = runtime.handler(config, async () => '收到', undefined, 'qq');
-  const event = { platform: 'qq', account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend' };
+  const config = { reply: { mode: 'model' } };
+  const handle = runtime.handler(config, withDeliveryReview(async () => '收到'));
+  const event = { platform: 'web', account: 'web-chat', kind: 'friend', chat: 'friend', sender: 'friend' };
   const sent = [];
   const send = (id, text) => handle({ ...event, id, text }, reply => { sent.push(reply); });
   await send('1', '记住我的饮品：茶');
   await send('2', '周五见');
+  const scope = traceScope(JSON.stringify([event.platform, event.account, event.kind, event.chat]));
+  await traced('web', 'web-chat', scope, () => record('reply', 'ready', {}, 'synthetic body'));
   const count = async () => (await pool.query('SELECT count(*)::int AS n FROM body')).rows[0].n;
   assert.ok(await count() > 0);
   await pool.query('ALTER TABLE trace ADD CONSTRAINT synthetic_failure CHECK (revoked=false) NOT VALID');
   await assert.rejects(runtime.clearMemory(event, async () => {}), { status: 503 });
-  await send('3', '忘记我的饮品');
-  assert.match(sent.at(-1), /偏好未遗忘/u);
+  await assert.rejects(send('3', '忘记我的饮品'), { status: 503 });
   assert.notEqual((await runtime.transcript(event)).length, 0);
   assert.ok(await count() > 0);
   await pool.query('ALTER TABLE trace DROP CONSTRAINT synthetic_failure');
@@ -65,14 +67,14 @@ test('追踪库拒绝清理时不清除会话或偏好，重试后删除采集�
   assert.deepEqual(await runtime.transcript(event), []);
 });
 
-test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保存并按 TTL 清理', async t => {
+test('模型 HTTP、工具回传、审核和回执共享追踪，审核正文不采集，其他正文按 TTL 清理', async t => {
   const pool = await applicationPool(t);
   let now = 1000;
   const store = openTraceStore(pool, { now: () => now, ttl: 1000 });
   const read = async () => (await pool.query('SELECT event.*,body.content FROM event LEFT JOIN body USING(id) ORDER BY event.seq')).rows
     .map(row => ({ ...row, detail: JSON.parse(row.detail), content: row.content && JSON.parse(row.content) }));
   t.after(await installTracing(() => store));
-  const config = { reply: { mode: 'model', systemPrompt: 'support' }, qq: { friends: ['friend'] } };
+  const config = { reply: { mode: 'model', systemPrompt: 'support' } };
   const answer = responder(config, { LLM_BASE_URL: 'https://api.nbility.ai/v1', LLM_MODEL: 'sim', LLM_API_KEY: 'private-secret' });
   const request = { type: 'function_call', call_id: 'clock-1', name: 'get_current_time', arguments: '{}' };
   const unknown = { ...request, name: 'unavailable_tool' };
@@ -82,8 +84,8 @@ test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const data = JSON.parse(options.body);
     if (url.endsWith('/responses')) {
-      if (data.instructions?.includes('只返回一个判定词')) {
-        const verdict = scenario === 'reminder' ? 'REJECTED' : 'ALLOW';
+      if (data.instructions?.startsWith('独立审核')) {
+        const verdict = scenario === 'reminder' ? verdictText('POLICY_VIOLATION') : deliveryPacket(JSON.parse(data.input.at(-1).content));
         return completed({ type: 'message', content: [{ type: 'output_text', text: verdict }] });
       }
       if (scenario === 'fallback') return Response.json({}, { status: 404 });
@@ -101,15 +103,15 @@ test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保
       assert.equal(data.input.at(-1).call_id, request.call_id);
       return completed({ type: 'message', content: [{ type: 'output_text', text: 'answer' }] });
     }
-    const text = data.messages[0].content.includes('只返回一个判定词')
-      ? scenario === 'reminder' ? 'REJECTED' : 'ALLOW'
+    const text = data.messages[0].content.startsWith('独立审核')
+      ? verdictText()
       : 'fallback answer';
     return Response.json({ choices: [{ finish_reason: 'stop', message: { content: text } }] });
   });
   const runtime = replyRuntime(pool);
   t.after(() => runtime.close());
-  const handle = runtime.handler(config, (text, current, ...args) => answer(text, ...args), reviewReply, 'qq-01');
-  const event = { platform: 'qq', account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend', id: '1', text: '现在几点？' };
+  const handle = runtime.handler(config, (text, current, ...args) => answer(text, ...args), reviewReply, 'web-chat');
+  const event = { platform: 'web', account: 'web-chat', kind: 'friend', chat: 'friend', sender: 'friend', id: '1', text: '现在几点？' };
   const sent = [];
   await handle(event, text => { sent.push(text); record('delivery', 'confirmed'); });
   assert.deepEqual(sent, ['answer']);
@@ -120,19 +122,19 @@ test('模型 HTTP、工具回传、审核和回执共享追踪，正文默认保
   assert.equal(rows.filter(row => row.stage === 'agent.before_model').length, 3);
   assert.equal(get('agent.wrap_tool_call').detail.tool, request.name);
   assert.ok(model.every(row => row.content === null));
-  assert.deepEqual(get('tool.request').content, request);
-  assert.equal(get('tool.result').content.ok, true);
-  assert.equal(get('tool.destination').content.call_id, request.call_id);
+  assert.equal(get('tool.request').content, null);
+  assert.equal(get('tool.result').content, null);
+  assert.equal(get('tool.destination').content, null);
   assert.equal(get('tool.destination').detail.nextAttempt, model[1].detail.attempt);
   assert.equal(model[2].detail.purpose, 'audit');
   assert.equal(get('delivery').status, 'confirmed');
   assert.equal(new Set(rows.map(row => row.trace_id)).size, 1);
   assert.doesNotMatch(JSON.stringify(rows), /private-secret/u);
-  await traced('qq', 'qq-01', null, () => record('reply', 'ready', {}, 'next request'));
+  await traced('web', 'web-chat', null, () => record('reply', 'ready', {}, 'next request'));
   assert.equal((await read()).filter(row => row.stage === 'reply').at(-1).content, 'next request');
   now += 1001;
   await store.purge();
-  assert.equal((await read()).find(row => row.stage === 'tool.result').body_status, 'expired');
+  assert.equal((await read()).filter(row => row.stage === 'reply').at(-1).body_status, 'expired');
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM body')).rows[0].n, 0);
 
   await verifyDestinations(read, handle, event, next => { scenario = next; });
@@ -143,10 +145,9 @@ async function verifyDestinations(read, handle, event, select) {
   await handle({ ...event, id: '2' }, () => {});
   assert.ok((await read()).some(row => row.stage === 'tool.admission' && row.status === 'invalid_call_or_tool'));
   select('reminder');
-  await handle({ ...event, id: '3', text: '2099-11-25 12:00 提醒我取件' }, text => assert.equal(text, '这次没能完成查询，请稍后再试。'));
+  await assert.rejects(handle({ ...event, id: '3', text: '2099-11-25 12:00 提醒我取件' }, assert.fail), { status: 422 });
   assert.ok((await read()).some(row => row.stage === 'tool.destination' && row.status === 'pending_commit'));
-  assert.ok((await read()).some(row => row.stage === 'reminder' && row.status === 'audit_cancelled'));
-  assert.ok((await read()).some(row => row.stage === 'reply' && row.status === 'fallback'));
+  assert.ok((await read()).some(row => row.stage === 'review.result' && row.status === 'reject'));
   select('fallback');
   await handle({ ...event, id: '4', text: '你好' }, text => assert.equal(text, 'fallback answer'));
   assert.ok((await read()).some(row => row.stage === 'model.route' && row.status === 'chat_fallback'));

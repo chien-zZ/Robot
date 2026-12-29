@@ -47,7 +47,7 @@ function mountAdmin(t, { url = 'http://127.0.0.1:8080/admin#users', fetchImpl })
   return { window, document: window.document };
 }
 
-test('用户管理不依赖机器人或知识库接口，覆盖加载、列表、详情、空态与错误重试', async t => {
+test('用户管理独立加载不依赖知识库接口，覆盖加载、列表、详情、空态与错误重试', async t => {
   const seen = [];
   let attempt = 0;
   const pending = deferred();
@@ -74,7 +74,7 @@ test('用户管理不依赖机器人或知识库接口，覆盖加载、列表�
     },
   });
   await tick();
-  assert.equal(seen.some(u => u.includes('/api/bots') || u.includes('/api/knowledge')), false);
+  assert.equal(seen.some(u => u.includes('/api/knowledge')), false);
   assert.match(document.querySelector('#view').textContent, /正在加载用户列表/);
   assert.equal(document.querySelector('#title').textContent, '用户管理');
 
@@ -97,7 +97,7 @@ test('用户管理不依赖机器人或知识库接口，覆盖加载、列表�
   document.querySelector('#view button').click();
   await tick();
   assert.match(document.querySelector('#view').textContent, /暂无账号记录/);
-  assert.equal(seen.some(u => u.includes('/api/bots') || u.includes('/api/knowledge')), false);
+  assert.equal(seen.some(u => u.includes('/api/knowledge')), false);
 });
 
 test('用户管理支持角色切换、停用启用、末位管理员 409 拦截与重置密码且不残留凭据', async t => {

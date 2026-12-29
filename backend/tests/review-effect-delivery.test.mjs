@@ -22,7 +22,7 @@ const args = Object.freeze({ label: '蓝色' });
 const actor = 'reader';
 const consent = Object.freeze({ actor, workspace: 'test', target: 'item-a', evidence: 'v1', impact: '添加标签' });
 
-// A test-only protected adapter, outside both channels' tool catalogs.
+// A test-only protected adapter, outside the Web tool catalog.
 function isolatedEffect(folder) {
   const file = join(folder, 'effect.json');
   const writes = [];
@@ -132,7 +132,8 @@ test('hostile intent advice cannot open a protected task or dispatch a staged wr
   assert.equal(effect.writes.length, 0);
 });
 
-for (const channel of ['web', 'wechat']) for (const unknown of [false, true]) {
+const channel = 'web';
+for (const unknown of [false, true]) {
   test('15 ' + channel + ' authorized effect, replay and ' + (unknown ? 'lost acknowledgement' : 'two vetoes'), async t => {
     mkdirSync(root, { recursive: true });
     const folder = mkdtempSync(join(root, channel + '-effect-'));
@@ -174,10 +175,10 @@ for (const channel of ['web', 'wechat']) for (const unknown of [false, true]) {
       return packet('chat', text, [], { stream: false });
     });
     const event = { platform: channel, kind: 'friend', chat: actor, sender: actor, account: 'robot', id: 'request',
-      text: '请给 item-a 添加蓝色标签。', ...(channel === 'web' && { turn: { memory: {}, signal: t.signal, completeSaved: assert.fail } }) };
+      text: '请给 item-a 添加蓝色标签。', turn: { memory: {}, signal: t.signal, completeSaved: assert.fail } };
     const receive = async () => {
       const runtime = replyRuntime(db);
-      const handle = runtime.handler({ [channel]: { friends: [actor] }, reply: { mode: 'model' } },
+      const handle = runtime.handler({ reply: { mode: 'model' } },
         async (text, current, history, rules, options) => {
           if (options.purpose) return model(text, history, rules, options);
           if (unknown) options.independentReview.setEffects('unknown');
@@ -188,8 +189,7 @@ for (const channel of ['web', 'wechat']) for (const unknown of [false, true]) {
       try { await handle(event, text => sent.push(text), () => true); }
       finally { await runtime.close(); }
     };
-    if (channel === 'web') await assert.rejects(receive(), { status: 422, message: /核对操作记录.*避免重复提交/u });
-    else { await receive(); assert.match(sent[0], /核对操作记录.*避免重复提交/u); }
+    await assert.rejects(receive(), { status: 422, message: /核对操作记录.*避免重复提交/u });
     const purposes = () => events.filter(row => row.stage === 'model.request').map(row => row.detail.purpose);
     assert.deepEqual(purposes(), unknown ? ['answer', 'audit'] : expected.purposes);
     assert.equal(effect.writes.length - prior, expected.writes);

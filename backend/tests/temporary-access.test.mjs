@@ -199,7 +199,7 @@ test('demo admin has only scoped views and both passes resume separate chat and 
   assert.ok(users.every(user => user.id !== a.who.id && user.id !== b.who.id));
   await json(await adminRequest(f, `/api/admin/users/${a.who.id}/events`), 404);
   await json(await adminRequest(f, '/api/admin/users/' + a.who.id, { method: 'PATCH', body: { role: 'admin' } }), 404);
-  for (const endpoint of [passes, '/api/admin/users', '/api/model', '/api/bots', '/api/me/password']) {
+  for (const endpoint of [passes, '/api/admin/users', '/api/model', '/api/me/password']) {
     await json(await adminRequest(f, endpoint, { cookie: a.cookie }), 403);
   }
   await json(await adminRequest(f, '/api/demo/config', { cookie: b.cookie }), 403);

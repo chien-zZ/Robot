@@ -37,7 +37,10 @@ def configured_database() -> str:
     if options:
         return make_conninfo(**json.loads(options))
     root = Path(__file__).resolve().parents[4]
-    settings = json.loads((root / ".qq-console/settings.json").read_text(encoding="utf-8"))
+    directory = Path(os.environ.get("ECHO_CONSOLE_DIR", root / ".echo-console"))
+    if not directory.is_absolute():
+        raise ValueError("ECHO_CONSOLE_DIR 必须是配置目录的绝对路径。")
+    settings = json.loads((directory / "settings.json").read_text(encoding="utf-8"))
     name = json.loads((root / "backend/console-db/database-name.json").read_text(encoding="utf-8"))
     return make_conninfo(dbname=name, host="127.0.0.1", port=settings["databasePort"],
                          user="postgres", password=settings["databasePassword"])

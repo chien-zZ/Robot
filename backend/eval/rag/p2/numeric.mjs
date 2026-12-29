@@ -157,7 +157,7 @@ async function main(args) {
   mkdirSync(api.tmp, { recursive: true });
   const { disposable } = await import('./cluster.mjs');
   const config = smoke ? (await import('./smoke.mjs')).smokeConfig(prior.pin.protocol)
-    : await (await import('./provider.mjs')).configured(join(root, '.qq-console/settings.json'));
+    : await (await import('./provider.mjs')).configured();
   if (!smoke) check(Object.entries(config.pin).every(([key, value]) => digest(value) === digest(prior.pin[key])));
   config.secrets ??= new Set();
   config.observeAudit = observer(config, api.protect);

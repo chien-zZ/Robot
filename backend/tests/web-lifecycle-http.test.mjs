@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import test from 'node:test';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { traceDetail, traceList } from '../trace-query.mjs';
 import { adminLogin, loginCookie } from './account-fixtures.mjs';
 
@@ -129,11 +129,11 @@ test('first read recovers all owners; only retry generates; stop and rejection n
   const { logs } = captureTerminal(t);
   const body = input(), path = resource(body);
   const f = await fixture(t, async (directory, store, alice, bob) => {
-    const original = makeFleet([], directory, store);
-    const { requests } = original.web.threads;
+    const original = webChannel(store);
+    const { requests } = original.threads;
     const orphan = (await requests.admit(alice, body)).request;
     await requests.admit(bob, body);
-    assert.equal(await original.web.reserve(alice, orphan.threadId, body.requestId), false);
+    assert.equal(await original.reserve(alice, orphan.threadId, body.requestId), false);
     await original.close();
   });
   const { http } = f;
@@ -254,8 +254,8 @@ test('disconnect during delayed config does not admit a question or restart an i
   captureTerminal(t);
   const body = input();
   const f = await fixture(t, async (directory, store, alice) => {
-    const original = makeFleet([], directory, store);
-    await original.web.threads.requests.admit(alice, body);
+    const original = webChannel(store);
+    await original.threads.requests.admit(alice, body);
     await original.close();
   }, { tracing: false });
   assert.equal((await (await f.http(resource(body))).json()).request.status, 'interrupted');
@@ -372,8 +372,8 @@ test('durable admission holds its thread and generation slot until the worker st
   const { thread } = await (await f.http(`${root}/threads`, { body: {} })).json();
   const fourth = { ...input(), threadId: thread.id };
   const committed = Promise.withResolvers(), resume = Promise.withResolvers();
-  const admit = f.fleet.web.threads.requests.admit;
-  t.mock.method(f.fleet.web.threads.requests, 'admit', async (account, data, guard, check) => {
+  const admit = f.channel.threads.requests.admit;
+  t.mock.method(f.channel.threads.requests, 'admit', async (account, data, guard, check) => {
     const result = await admit(account, data, guard, check);
     if (data.requestId === fourth.requestId) {
       committed.resolve();

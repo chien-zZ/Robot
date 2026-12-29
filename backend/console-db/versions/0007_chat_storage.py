@@ -1,8 +1,8 @@
-"""Store channel conversations and durable web requests in PostgreSQL."""
+"""Store conversations and durable web requests in PostgreSQL."""
 from alembic import op
 
 revision = "0007_chat_storage"
-down_revision = "0006_wechat_state"
+down_revision = "0006_storage"
 branch_labels = None
 depends_on = None
 

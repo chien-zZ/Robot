@@ -87,7 +87,7 @@ export async function evaluate(audit, syntheticComplete, isolatedFlow, signal) {
 保留原始审核对象进行 matchesReview 校验。不要将重放结果作为交付许可。
 
 E 将隔离全链路注入 end_to_end，固定同一工具、历史和取证输入。替换为合成传输和模拟副作用，保留权限、预算、取消与最终复核。
-普通网页和微信强制 enforce。另用 Wave 0 faults 核对写入、修复、重放和拒稿零交付。这里的对照不能验证生产链路。
+普通网页强制 enforce。另用 Wave 0 faults 核对写入、修复、重放和拒稿零交付。这里的对照不能验证生产链路。
 
 ## 注入合成协议响应
 

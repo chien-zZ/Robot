@@ -186,7 +186,7 @@ test('frontend/dev.mjs allows all durable chat routes and still blocks admin-onl
     assert.equal(allowed(okPath), true, `dev.mjs should allow ${okPath}`);
   }
   for (const blockedPath of [
-    '/api/admin/users', '/api/bots', '/api/model', '/api/traces', '/api/smtp',
+    '/api/admin/users', '/api/model', '/api/traces', '/api/smtp',
     '/api/knowledge/library', `/api/chat/requests/${id}/unknown`, `/api/chat/threads/${id}/archive`,
   ]) {
     assert.equal(allowed(blockedPath), false, `dev.mjs must block ${blockedPath}`);

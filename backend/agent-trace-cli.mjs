@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { createConsolePool, loadConsoleSettings } from './console-settings.mjs';
 import { rows } from './storage-query.mjs';
 import { parseArgs } from 'node:util';
@@ -10,8 +9,7 @@ const { positionals: [command, target], values } = parseArgs({
     status: { type: 'string' }, tool: { type: 'string' }, since: { type: 'string' },
   },
 });
-const path = fileURLToPath(new URL('../.qq-console/settings.json', import.meta.url));
-const pool = createConsolePool(loadConsoleSettings(path, { webChatEnabled: false }).settings);
+const pool = createConsolePool(loadConsoleSettings().settings);
 try {
   if (command === 'list' || command === 'show') {
     const since = values.since ? Date.parse(values.since) : 0;

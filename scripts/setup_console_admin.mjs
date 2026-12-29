@@ -1,7 +1,6 @@
 import { stderr, stdin } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 import { passwordRule } from '../backend/account-password.mjs';
 import { bootstrapFirstAdmin, normalizeAccountEmail } from '../backend/console-accounts.mjs';
 import { createConsolePool, loadConsoleSettings } from '../backend/console-settings.mjs';
@@ -46,8 +45,7 @@ async function main() {
   if (process.argv.length !== 2 || !stdin.isTTY || !stderr.isTTY) {
     throw new TypeError('请在交互式终端运行 node scripts/setup_console_admin.mjs，无需传入参数');
   }
-  const file = fileURLToPath(new URL('../.qq-console/settings.json', import.meta.url));
-  const { settings } = loadConsoleSettings(file, {});
+  const { settings } = loadConsoleSettings();
   const credentials = await readCredentials();
   const pool = createConsolePool(settings);
   try {

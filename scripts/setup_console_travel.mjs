@@ -1,4 +1,3 @@
-import { fileURLToPath } from 'node:url';
 import { createConsolePool, loadConsoleSettings } from '../backend/console-settings.mjs';
 import { provisionTravelBinding } from '../backend/travel-bindings.mjs';
 import { travelDemoEnabled, travelDemoUnavailable } from '../backend/travel-demo.mjs';
@@ -14,8 +13,7 @@ async function run([action, employee, approver, ...extra]) {
     return;
   }
   if (!travelDemoEnabled()) throw travelDemoUnavailable();
-  const file = fileURLToPath(new URL('../.qq-console/settings.json', import.meta.url));
-  const { settings } = loadConsoleSettings(file, {});
+  const { settings } = loadConsoleSettings();
   const pool = createConsolePool(settings);
   try {
     console.log(messages[await provisionTravelBinding(pool, action, employee, approver)]);

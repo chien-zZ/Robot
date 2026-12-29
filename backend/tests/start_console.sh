@@ -10,6 +10,7 @@ cp "$project/backend/console-db/database-name.json" backend/console-db/
 cp "$project/backend/console-ports.json" backend/
 cp "$project/start.sh" .
 cp "$project/scripts/"{prepare_console.sh,console_runtime.sh,setup_console.py} scripts/
+unset ECHO_CONSOLE_DIR
 export REAL_PYTHON=$(command -v python3)
 export PATH="$PWD/bin:$PATH"
 cat > bin/driver <<'SH'
@@ -29,7 +30,9 @@ case "$(basename "$0")" in
     if [[ "$*" == *'run db:upgrade'* ]]; then
       [[ ! -e volume.missing && ! -e database.down && ! -e cutover.fail ]] || exit 24
       touch database.started
-      if [[ "$*" == *'--deploy' ]]; then "$REAL_PYTHON" scripts/setup_console.py; fi
+      if [[ " $* " == *' --deploy '* ]]; then
+        "$REAL_PYTHON" -c 'import sys; sys.path.insert(0, "scripts"); import setup_console; setup_console.prepare()'
+      fi
       [[ ! -e migration.fail ]] || exit 23
       touch migration.applied
     fi ;;
@@ -38,11 +41,20 @@ case "$(basename "$0")" in
     mkdir -p backend/knowledge/.venv/bin
     ln -sf "$PWD/bin/driver" backend/knowledge/.venv/bin/python
     touch knowledge.installed ;;
-  install) test -e knowledge.checked; cp .qq-console/qq-console.service installed.service ;;
+  install) test -e knowledge.checked; cp .echo-console/echo-console.service installed.service ;;
   systemctl)
     case "$1" in
       stop) rm -f service.active ;;
-      show) if [[ -e installed.service ]]; then echo "$PWD"; fi ;;
+      list-unit-files) if [[ -e other.enabled ]]; then echo 'other.service enabled'; fi ;;
+      list-units) if [[ -e other.running ]]; then echo 'other.service loaded active running'; fi ;;
+      show)
+        case "$*" in
+          *other.service) echo "WorkingDirectory=$PWD" ;;
+          *LoadState*) if [[ -e installed.service ]]; then echo loaded; else echo not-found; fi ;;
+          *WorkingDirectory*) echo "$PWD" ;;
+          *Environment*) grep '^Environment=' installed.service ;;
+          *) exit 2 ;;
+        esac ;;
       start|restart) touch service.active ;;
       is-active) test -f service.active ;;
     esac ;;
@@ -50,11 +62,7 @@ case "$(basename "$0")" in
     case "$*" in
       'image inspect pgvector/'*) test -e database.image ;;
       'pull pgvector/'*) touch database.image ;;
-      'image inspect '*--format*) sed -n 's/^expected=//p' scripts/prepare_console.sh ;;
-      *'--status running --services') cat running.services ;;
-      *'config --services')
-        "$REAL_PYTHON" -c 'import json; print(*json.load(open(".qq-console/compose.json"))["services"], sep="\n")' ;;
-      *'up -d --no-deps '*) test -e migration.applied; touch qq.started ;;
+      *'--status running --services database') cat running.services ;;
     esac ;;
   curl)
     test -e service.active
@@ -78,47 +86,67 @@ SH
 chmod +x bin/driver
 for name in sudo apt-get node npm uv install systemctl docker curl python3 sleep; do ln -s driver "bin/$name"; done
 expect_probes() {
-  printf 'http://127.0.0.1:%s/healthz\nhttp://127.0.0.1:%s/\n' "$1" "$1" | diff - <(tail -n 2 web.probes)
+  printf 'http://127.0.0.1:%s/healthz\nhttp://127.0.0.1:%s/\n' "$1" "$1" 9090 9090 | diff - <(tail -n 4 web.probes)
 }
 set_fixture_port() {
   "$REAL_PYTHON" -c 'import json, sys; from pathlib import Path
-path = Path(".qq-console/settings.json")
+path = Path(".echo-console/settings.json")
 settings = json.loads(path.read_text(encoding="utf-8"))
 settings["port"] = int(sys.argv[1])
 path.write_text(json.dumps(settings, indent=2), encoding="utf-8")' "$1"
 }
 if bash start.sh; then exit 1; fi
-test ! -e .qq-console
+test ! -e .echo-console
 if bash start.sh --invalid; then exit 1; fi
+if bash start.sh --deploy; then exit 1; fi
+test ! -e database.started
 printf 'database\n' > running.services
 touch missing.ensurepip
-bash start.sh --deploy
+bash start.sh --deploy --initialize
+grep -Fx 'npm --prefix backend run db:upgrade -- --deploy --initialize' commands.log
 database_image=$(python3 scripts/setup_console.py --database-image)
 grep -Fx "docker pull $database_image" commands.log
 test ! -e missing.ensurepip
 test -e installed.service
 test -e service.active
 expect_probes 8888
-python3 -c 'import json; assert json.load(open(".qq-console/settings.json"))["port"] == 8888'
-python3 -c 'import json; assert list(json.load(open(".qq-console/compose.json"))["services"]) == ["database"]'
-cp .qq-console/settings.json original.json
-test ! -e .qq-console/admin-password.txt
+python3 -c 'import json; assert json.load(open(".echo-console/settings.json"))["port"] == 8888'
+python3 -c 'import json; assert list(json.load(open(".echo-console/compose.json"))["services"]) == ["database"]'
+cp .echo-console/settings.json original.json
+test ! -e .echo-console/admin-password.txt
+expect_conflict() {
+  local first
+  first=$(wc -l < commands.log)
+  if bash start.sh "$@" 2> conflict.log; then exit 1; fi
+  grep -Eq 'ECHO_CONSOLE_DIR|other.service' conflict.log
+  tail -n "+$((first + 1))" commands.log > conflict.commands
+  if grep -Eq '^(npm |docker |apt-get |uv |systemctl (stop|start|restart|enable|daemon-reload))' conflict.commands; then exit 1; fi
+  test -e service.active && test ! -e .echo-console/deploy.pending
+  cmp original.json .echo-console/settings.json
+}
+mkdir alternate
+cp .echo-console/{settings,compose}.json alternate/
+ECHO_CONSOLE_DIR="$PWD/alternate" expect_conflict
+ECHO_CONSOLE_DIR="$PWD/alternate" expect_conflict --deploy
+test ! -e alternate/start.lock
+ECHO_CONSOLE_DIR="$PWD/missing" expect_conflict --deploy --initialize
+test ! -e missing
+for flag in other.enabled other.running; do
+  touch "$flag"
+  expect_conflict
+  expect_conflict --deploy
+  rm "$flag"
+done
 bash start.sh --deploy
 test "$(grep -Fxc "docker pull $database_image" commands.log)" -eq 1
-cmp original.json .qq-console/settings.json
-test ! -e .qq-console/admin-password.txt
+cmp original.json .echo-console/settings.json
+test ! -e .echo-console/admin-password.txt
 set_fixture_port 8080
-cp .qq-console/settings.json legacy.json
-"$REAL_PYTHON" - <<'PY'
-import json
-from pathlib import Path
-path = Path('.qq-console/compose.json')
-config = json.loads(path.read_text())
-config['services']['qq-01'] = {}
-path.write_text(json.dumps(config))
-PY
-printf 'qq-01\n' >> running.services
-rm -f service.active qq.started
+"$REAL_PYTHON" -c 'import json; from pathlib import Path
+path = Path(".echo-console/settings.json")
+path.write_text(json.dumps({**json.loads(path.read_text()), "webChatPort": None}))'
+cp .echo-console/settings.json legacy.json
+rm -f service.active
 : > commands.log
 bash start.sh
 expect_probes 8888
@@ -130,40 +158,38 @@ if grep -Eq "^($deploy_only)" commands.log; then
   echo 'Daily startup invoked a deployment command' >&2
   exit 1
 fi
-cmp legacy.json .qq-console/settings.json
+cmp legacy.json .echo-console/settings.json
 set_fixture_port 8210
-cp .qq-console/settings.json custom.json
+cp .echo-console/settings.json custom.json
 bash start.sh
 expect_probes 8210
-cmp custom.json .qq-console/settings.json
-test ! -e .qq-console/admin-password.txt
+cmp custom.json .echo-console/settings.json
+test ! -e .echo-console/admin-password.txt
 rm service.active
 touch volume.missing
-rm qq.started
 if bash start.sh; then exit 1; fi
-test ! -e qq.started
 test ! -e service.active
 rm volume.missing
-printf 'database\n' > running.services
+: > running.services
 if bash start.sh 2> failed.probe; then exit 1; fi
-grep -F '容器 qq-01 未运行' failed.probe
+grep -F '数据库容器未运行' failed.probe
 rm service.active
 touch database.down
 if bash start.sh; then exit 1; fi
 test ! -e service.active
 rm database.down
-rm -f migration.applied qq.started database.started
+rm -f migration.applied database.started
 : > commands.log
 touch migration.fail
 if bash start.sh; then echo 'Expected daily migration failure' >&2; exit 1; fi
 test -e database.started
 if grep -Eq 'systemctl start|up -d --no-deps' commands.log; then exit 1; fi
-test ! -e service.active && test ! -e qq.started
+test ! -e service.active
 rm migration.fail
-printf 'qq-01\n' >> running.services
+printf 'database\n' > running.services
 bash start.sh
-test -e service.active && test -e qq.started
-rm migration.applied qq.started
+test -e service.active
+rm migration.applied
 touch cutover.fail
 if bash start.sh --deploy; then echo 'Expected cutover failure' >&2; exit 1; fi
 test ! -e migration.applied
@@ -171,10 +197,8 @@ rm cutover.fail
 touch migration.fail
 if bash start.sh --deploy; then echo 'Expected migration failure' >&2; exit 1; fi
 test ! -e service.active
-test ! -e qq.started
 if bash start.sh; then exit 1; fi
 test ! -e service.active
-test ! -e qq.started
 rm migration.fail
 bash start.sh --deploy
 test -e service.active

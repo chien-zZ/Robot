@@ -34,7 +34,7 @@ FINGERPRINT_SKILL = Path.home() / ".codex/skills/codex-fingerprint"
 SMOKE_REPLY = "ROBOT_{}_READY"
 
 BACKEND_SCOPE = (
-    "backend/", "docs/", "README.md", "start.sh", "local-dev.mjs", "compose.wechat.yaml",
+    "backend/", "docs/", "README.md", "start.sh", "local-dev.mjs", ".gitignore",
     "scripts/setup_", "scripts/console_runtime.sh", "scripts/prepare_console.sh", "tmp/",
 )
 ROLES = {

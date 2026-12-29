@@ -12,7 +12,7 @@ import MarkdownIt from 'markdown-it';
 import { chatServer, consoleServer } from '../console-api.mjs';
 import { answerFromKnowledge } from '../knowledge-answer.mjs';
 import { knowledgeRuntime } from '../knowledge-runtime.mjs';
-import { createHandler, responder } from '../reply.mjs';
+import { responder } from '../reply.mjs';
 
 async function listen(t, server) {
   server.listen(0, '127.0.0.1');
@@ -50,15 +50,14 @@ test('共享后端端口的账号聊天和管理台保留各自的访问规则',
     },
     knowledge: { citation: (_req, res, path) => res.end(JSON.stringify({ path })) },
   };
-  const fleet = { ids: ['qq-01'], describe: async slot => ({ slot }) };
-  const server = consoleServer({ store, fleet, auth: accountFixture().auth, includeChat: true });
+  const server = consoleServer({ store, auth: accountFixture().auth, includeChat: true });
   const origin = await listen(t, server);
   const post = (path, body, site = origin, Cookie = '') => fetch(origin + path, {
     method: 'POST', headers: { Origin: site, Cookie, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
 
-  assert.equal((await fetch(origin + '/api/bots')).status, 401);
+  assert.equal((await fetch(origin + '/api/model')).status, 401);
   const question = { mode: 'model', question: '测试问题' };
   assert.equal((await post('/api/chat', question, 'https://external.invalid')).status, 403);
   assert.equal((await post('/api/chat', question)).status, 401);
@@ -78,9 +77,6 @@ test('共享后端端口的账号聊天和管理台保留各自的访问规则',
   assert.deepEqual(audits.map(({ history, question, draft }) => ({ history, question, draft })), [{ history: [], question: question.question, draft: '测试回答' }]);
   assert.equal(chat.headers.get('Set-Cookie'), null);
   assert.equal((await fetch(origin + '/api/chat', { headers: { Cookie: cookie } })).status, 405);
-  const bots = await fetch(origin + '/api/bots', { headers: { Cookie: cookie } });
-  assert.equal(bots.status, 200);
-  assert.deepEqual(await bots.json(), [{ slot: 'qq-01' }]);
 });
 
 test('审核后的本地制度答复引用原文 UTF-16 范围', async () => {
@@ -135,7 +131,7 @@ test('旧网页引用复用聊天入口，登录和撤销权限后读取 JSON', 
   assert.equal((await fetch(url, json)).status, 401);
 });
 
-test('QQ、微信和网页的知识库答复均经事实审核并检查引用权限', async t => {
+test('网页的知识库答复均经事实审核并检查引用权限', async t => {
   const pool = await applicationPool(t);
   const directory = mkdtempSync(fileURLToPath(new URL('../.knowledge-test-', import.meta.url)));
   const { user, database, host, port, password } = pool.options;
@@ -199,14 +195,6 @@ test('QQ、微信和网页的知识库答复均经事实审核并检查引用权
   assert.equal(source.status, 200);
   assert.equal(await source.text(), shared);
   assert.equal((await upload('私人审批.md', 'private', '# 审批期限\n\n审批需一百天。')).status, 200);
-  for (const [platform, mode, text] of [['qq', 'knowledge', '审批期限'], ['wechat', 'model', '查知识库：审批期限']]) {
-    const reply = { mode };
-    const handle = createHandler({ [platform]: { friends: ['alice'], groups: [] }, reply }, pool, answer);
-    await handle({ platform, kind: 'friend', account: 'bot', sender: 'alice', chat: 'alice', id: '1', text }, value => {
-      assert.match(value, /七个工作日.*\[1\][\s\S]+审批手册/);
-      assert.doesNotMatch(value, /\*\*/);
-    });
-  }
   const page = await (await fetch(origin)).text();
   assert.match(page, /\sid="composer-root"/);
   assert.doesNotMatch(page, /id="chat-mode"/);
@@ -239,15 +227,13 @@ test('QQ、微信和网页的知识库答复均经事实审核并检查引用权
   assert.equal(removal.status, 204);
   assert.equal((await fetch(citeUrl, { headers: { Cookie } })).status, 404);
   const completions = calls.filter(call => call.path === '/chat/completions');
-  assert.equal(completions.length, 7);
+  assert.equal(completions.length, 3);
   const generations = completions.filter(call => !call.body.messages[0].content.startsWith('审核草稿'));
-  assert.equal(generations.length, 3);
-  for (const call of generations.slice(0, 2)) assert.match(call.body.messages[0].content, /请用纯文本/);
-  assert.match(generations[2].body.messages[0].content, /可用 Markdown/);
-  for (const call of completions.slice(0, 6)) {
+  assert.equal(generations.length, 1);
+  assert.match(generations[0].body.messages[0].content, /可用 Markdown/);
+  for (const call of completions.slice(0, 2)) {
     const { evidence } = JSON.parse(call.body.messages.at(-1).content);
-    if (call === completions[0] || call === completions[1]) assert.deepEqual(evidence.map(item => item.filename), ['审批手册.md']);
-    else assert.deepEqual(Object.keys(evidence[0]).sort(), ['excerpt', 'id']);
+    assert.deepEqual(Object.keys(evidence[0]).sort(), ['excerpt', 'id']);
     assert.match(evidence[0].excerpt, /审批需七个工作日/);
   }
 });

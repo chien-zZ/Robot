@@ -40,8 +40,7 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
   const { auth, users } = accountFixture();
   const other = { ...adminLogin, email: 'second@example.test' };
   users.set(other.email, { ...users.get(adminLogin.email), id: crypto.randomUUID(), email: other.email, role: 'user' });
-  const server = consoleServer({ store, includeChat: true, auth, tracePool: {},
-    fleet: { ids: ['private-slot'], qr: slot => ({ slot }) } });
+  const server = consoleServer({ store, includeChat: true, auth, tracePool: {} });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -84,13 +83,13 @@ test('并发 HTTP 请求按请求 ID 配对，准确关联追踪且日志不包�
 
   assert.doesNotMatch(logs.join('\n'), /private-/);
 
-  const qr = await fetch(origin + '/api/bots/private-slot/qr', { headers: { Cookie } });
-  assert.deepEqual(await qr.json(), { slot: 'private-slot' });
-  const extra = await fetch(origin + '/api/bots/private-slot/qr/private-segment', { headers: { Cookie } });
+  const trace = await fetch(origin + '/api/traces/private-id', { headers: { Cookie } });
+  assert.equal(trace.status, 400);
+  const extra = await fetch(origin + '/api/traces/private-id/private-segment', { headers: { Cookie } });
   assert.equal(extra.status, 404);
-  const wrongMethod = await fetch(origin + '/api/bots/private-slot/qr', { method: 'PUT', headers: { Cookie, Origin: origin } });
-  assert.equal(wrongMethod.status, 405);
-  for (const [response, label] of [[qr, '/api/bots/:slot/:action'], [extra, '/api/(未匹配)']]) {
+  const wrongMethod = await fetch(origin + '/api/traces/private-id', { method: 'PUT', headers: { Cookie, Origin: origin } });
+  assert.equal(wrongMethod.status, 404);
+  for (const [response, label] of [[trace, '/api/traces/:traceId'], [extra, '/api/(未匹配)']]) {
     const lines = logs.filter(line => line.includes(response.headers.get('X-Request-ID')));
     assert.equal(lines.length, 2);
     assert.ok(lines.every(line => line.includes('route=' + label)));

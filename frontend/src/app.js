@@ -1,9 +1,7 @@
-import { api, button, element as el } from './ui.js';
+import { button } from './ui.js';
 import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
 import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
 import { mountAdminChrome } from './admin-chrome.jsx';
-import { robots } from './robots.js';
-import { directory } from './directory.js';
 import { knowledge } from './knowledge.js';
 import { clearLibraryClipboard } from './knowledge-selection.js';
 import { modelSettings } from './model-pages.js';
@@ -20,13 +18,11 @@ import {
 const $ = selector => document.querySelector(selector);
 const pages = {
   demo: '演示概览',
-  robots: '机器人', directory: '回复名单', knowledge: '知识库',
+  knowledge: '知识库',
   model: '模型设置', mcp: 'MCP 配置', users: '用户管理', smtp: '发信设置', traces: '请求追踪',
 };
 const demoPages = new Set(['demo', 'traces']);
-const noBots = new Set(['demo', 'traces', 'knowledge', 'users', 'smtp', 'mcp', 'model']);
-let selectedId, generation = 0, sessionEpoch = 0, timer, currentAccount = null;
-const filter = { kind: 'friends', term: '' };
+let generation = 0, sessionEpoch = 0, currentAccount = null;
 const navToggleRef = { current: null };
 
 const chromeState = {
@@ -75,7 +71,6 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
 
 function resetGate() {
   generation++;
-  clearTimeout(timer);
   setNavOpen(false);
 }
 
@@ -288,50 +283,26 @@ async function fail(error, token = generation) {
   notice.append(' ', button('重试', load));
 }
 
-function pageContext({ page, bots, view, pageActions, fresh, token, demo }) {
+function pageContext({ view, pageActions, fresh, token, demo }) {
   const failForToken = error => fail(error, token);
   return {
-    selected: bots.find(b => b.slot === selectedId) ?? bots[0],
-    bots, view, pageActions, fresh, reload: load, fail: failForToken,
+    view, pageActions, fresh, reload: load, fail: failForToken,
     isDemoAdmin: demo,
     chatUrl: authGate.getConfig().chatUrl || '',
     adminUrl: authGate.getConfig().adminUrl || '',
-    async select(id) {
-      const keepRobotList = page === 'robots' && bots.some(bot => bot.slot === id);
-      selectedId = id;
-      filter.term = '';
-      const loaded = await load({ keepRobotList });
-      if (loaded && selectedId === id) view.querySelector('.robot-detail h2')?.focus();
-    },
-    async run(action) {
-      try {
-        await action();
-      } catch (error) {
-        if (fresh()) failForToken(error);
-      }
-    },
-    poll(ms, action) {
-      const tick = async () => {
-        if (!fresh()) return;
-        try { await action(); } catch (error) { if (fresh()) failForToken(error); }
-        if (fresh()) timer = setTimeout(tick, ms);
-      };
-      timer = setTimeout(tick, ms);
-    },
   };
 }
 
-async function load({ keepRobotList = false } = {}) {
+async function load() {
   const [route, query] = location.hash.slice(1).split('?');
   const demo = isDemoAdmin(currentAccount);
   const requestedValid = Object.hasOwn(pages, route);
-  const page = requestedValid ? route : (demo ? 'demo' : 'robots');
+  const page = requestedValid ? route : (demo ? 'demo' : 'knowledge');
   if (!demo && page === 'demo') {
-    location.hash = 'robots';
+    location.hash = 'knowledge';
     return;
   }
   const token = ++generation;
-  clearTimeout(timer);
   const fresh = () => token === generation;
   const notice = $('#notice');
   notice.textContent = '';
@@ -339,7 +310,6 @@ async function load({ keepRobotList = false } = {}) {
   const pageActions = $('#context-actions');
   pageActions.replaceChildren();
   const view = $('#view');
-  const scrollTop = page === 'robots' ? view.querySelector('.account-rows')?.scrollTop : undefined;
   if (demo && !demoPages.has(page)) {
     authGate.showApp();
     $('#title').textContent = pages[page];
@@ -347,15 +317,9 @@ async function load({ keepRobotList = false } = {}) {
     renderDemoForbidden({ view }, pages[page]);
     return fresh();
   }
-  if (keepRobotList) {
-    view.querySelector('.robot-detail')?.setAttribute('inert', '');
-    view.setAttribute('aria-busy', 'true');
-  } else {
-    view.removeAttribute('aria-busy');
-    view.textContent = '正在加载…';
-  }
+  view.removeAttribute('aria-busy');
+  view.textContent = '正在加载…';
   try {
-    const bots = noBots.has(page) ? [] : await api('bots');
     if (!fresh()) return;
     authGate.showApp();
     $('#title').textContent = pages[page];
@@ -363,25 +327,9 @@ async function load({ keepRobotList = false } = {}) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    const ui = pageContext({ page, bots, view, pageActions, fresh, token, demo });
+    const ui = pageContext({ view, pageActions, fresh, token, demo });
     view.replaceChildren();
-    if (!ui.selected && page === 'directory') {
-      const empty = el('section', null, 'panel empty-state');
-      empty.append(
-        el('h2', '还没有可用的机器人实例'),
-        el('p', '添加 QQ 或微信实例并登录后可查看回复名单。'),
-        button('管理机器人', () => { location.hash = 'robots'; }, 'primary'),
-      );
-      view.append(empty);
-      return;
-    }
     if (page === 'demo') await demoOverview(ui);
-    else if (page === 'robots') {
-      robots(ui);
-      const rows = view.querySelector('.account-rows');
-      if (rows && scrollTop !== undefined) rows.scrollTop = scrollTop;
-    }
-    else if (page === 'directory') await directory(ui, filter);
     else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
     else if (page === 'model') await modelSettings(ui, new URLSearchParams(query).get('view'));
     else if (page === 'mcp') await mcp(ui);
@@ -391,14 +339,12 @@ async function load({ keepRobotList = false } = {}) {
     return fresh();
   } catch (error) {
     if (fresh()) {
-      if (keepRobotList || view.textContent === '正在加载…') view.replaceChildren();
+      if (view.textContent === '正在加载…') view.replaceChildren();
       if ($('#shell').hidden && error.status !== 401 && error.status !== 403) {
         authGate.showApp();
       }
       fail(error, token);
     }
-  } finally {
-    if (keepRobotList && fresh()) view.removeAttribute('aria-busy');
   }
 }
 

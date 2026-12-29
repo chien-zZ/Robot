@@ -27,7 +27,7 @@ context: ['{project-root}/AGENTS.md']
 ## Implementation Notes
 
 - Footprint is limited to frontend shell, styling, instance presentation and selection, existing regression coverage and the delivery record. The work requires no migration, deployment or external mutation.
-- Reuse the shell and route handling in `frontend/index.html` and `frontend/src/app.js`, the list and detail actions in `frontend/src/robots.js`, existing status and spacing tokens in `frontend/src/app.css`, and chat markup and styles in `frontend/chat.html` and `frontend/src/chat.css`. The chat event and reminder code stays outside the edit.
+- Reuse the shell and route handling in `frontend/index.html` and `frontend/src/app.js`, existing status and spacing tokens in `frontend/src/app.css`, and chat markup and styles in `frontend/chat.html` and `frontend/src/chat.css`. The chat event and reminder code stays outside the edit.
 - Taste Visual Hierarchy, Restraint and Navigation support a flat sidebar and a readable list as the first workspace focus. Verify current-route indication, panel order and narrow reflow.
 - Taste Spacing Rhythm, Fighting CTAs, Tables and Buttons support aligned list columns and actions grouped by scope. Verify representative rows, logical tab order, visible focus, and meaningful text states with Apple HIG Components and Verification.
 - Taste Typography as Structure, Consistency & Systems and Responsive Awareness support a constrained reading measure, a relaxed chat rhythm, and a radius derived from the shared tokens. Verify long responses and short, narrow, light and dark viewports, including scroll, control sizes and message consistency.

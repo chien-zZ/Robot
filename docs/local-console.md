@@ -1,16 +1,12 @@
 # 回声本地启动指南
 
-回声通过统一管理台配置网页对话智能体、QQ／微信机器人和各渠道共用的知识库。
-
-单个个人微信可接入同一后台，在「机器人」中扫码、授权或暂停，在「回复名单」中选择好友和群。部署及切换见[个人微信管理后台接入](deploy-wechat.md#接入现有管理后台)。
-
-Linux 服务器上的安装、SSH 访问和开机自启见[回声服务器部署手册](deploy-console.md)。
-
-管理台在本机回环地址提供一个管理员入口。每个 QQ 实例使用独立的 NapCat 容器、扫码图、连接令牌和登录卷。回复名单按实际 QQ 号保存；新账号登录后默认暂停回复。模型配置供本管理台内所有已授权实例共用。
+管理台和网页聊天由同一后端提供，共用登录账号、模型配置与知识库。Linux 部署和 SSH 转发见[服务器指南](deploy-console.md)。
 
 ## 本机启动（Windows PowerShell）
 
-以下命令都在项目根目录执行。准备 Node.js 24.15+（24.x）、Python 3.10+、Docker Compose V2，并先启动 Docker。使用 QQ 时，本机需要导入 NapCat v4.18.42 镜像。每条命令成功后再执行下一条。
+在项目根目录执行命令。准备 Node.js 24.15+（24.x）、Python 3.10+、uv 和 Docker Compose V2，启动 Docker。知识库使用 Python 3.12+。每步成功后再继续。
+
+默认配置目录为项目根目录下的 `.echo-console`。已有安装请先核实原配置目录、Compose 项目名和数据卷，按[更新与备份](deploy-console.md#6-更新与备份)准备。若目录不同，在每个终端设置 `$env:ECHO_CONSOLE_DIR = 'D:\部署目录\原配置目录'`，替换为实际绝对路径。目录应包含匹配的 `settings.json` 和 `compose.json`。请勿通过新建空库处理原配置缺失。
 
 ### 首次启动
 
@@ -22,29 +18,36 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 python -m venv .venv
 .\.venv\Scripts\python -m pip install -r backend/console-db/requirements.txt
+uv sync --project backend/knowledge --locked
 ```
 
-2. 执行已授权的数据库初始化。首次安装使用带 pgvector 的 PostgreSQL 16 镜像。命令会核对数据库身份和扩展可用性，再备份并运行 Alembic，由迁移在 `echo_console` 库启用 `vector` 扩展。宿主机默认端口为 `25433`。镜像可提前导入，参见[服务器部署指南](deploy-console.md#postgresql-镜像准备)。
+2. 仅全新安装使用 `--initialize` 允许创建数据库卷。执行已授权的数据库初始化。首次安装使用带 pgvector 的 PostgreSQL 16 镜像。命令会核对数据库身份和扩展可用性，再备份并运行 Alembic，由迁移在 `echo_console` 库启用 `vector` 扩展。宿主机默认端口为 `25433`。镜像可提前导入，参见[服务器部署指南](deploy-console.md#postgresql-镜像准备)。
 
 ```powershell
-npm --prefix backend run db:upgrade
+npm --prefix backend run db:upgrade -- --initialize
 ```
 
-3. 迁移成功后启动管理台。首次同时启用知识库和网页对话时，使用[知识库和网页对话](#知识库和网页对话)中的启动步骤。
+3. 检查索引，再在交互式终端[预置首位管理员](#预置首位管理员)，然后启动。
 
 ```powershell
+uv run --project backend/knowledge --locked python -m myproject_kb check
+node scripts/setup_console_admin.mjs
 node backend/console.mjs
 ```
 
+4. 登录[管理台](http://127.0.0.1:8888/)，在「模型设置」保存可用的候选和「大模型回复」或「知识库问答」。首次安装时模型尚未配置，启用前网页问答返回 HTTP 503。打开[网页聊天](http://127.0.0.1:9090/)，登录后提问并追问，再刷新核对历史。用管理台的知识库页面上传测试资料，验证预览及问答引用。
+
 ### 后续启动
 
-在项目根目录先执行数据库命令。代码包含待执行的迁移或仍使用旧库名时，先关闭管理台及其他数据库连接。数据库命令成功后，再启动已配置的其他容器、后端与前端。数据库命令失败时，修复问题后重试。
+在项目根目录运行以下命令。若需迁移或切换库名，请先停止后端和其他数据库连接。
 
 ```powershell
 npm --prefix backend run db:upgrade
 if ($LASTEXITCODE -ne 0) { throw '管理台数据库准备失败' }
-docker compose -f .qq-console/compose.json up -d --no-recreate
+node backend/console.mjs
 ```
+
+开发时可以在数据库准备完成后改用以下三个开发进程，先停止占用相同端口的生产进程。
 
 分别打开 PowerShell 窗口，每个窗口执行一条命令。
 
@@ -73,12 +76,13 @@ npm --prefix frontend run dev -- --app chat
 
 管理台和网页聊天使用同一套页头。未登录时，两个入口都可浏览「功能介绍」和精选的「对话测试案例」。登录后，可通过页头右上角的账号菜单编辑个人资料、更换头像、修改密码或退出登录。
 
-使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8888](http://127.0.0.1:8888/)。如果 `.qq-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。浏览器会话有效期八小时，退出或进程重启后需重新登录。
+使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8888](http://127.0.0.1:8888/)。如果 `.echo-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。浏览器会话有效期八小时，退出或进程重启后需重新登录。
 
-在运行管理台的终端按 Ctrl+C。需要同时停止 PostgreSQL 和 QQ 容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
+在运行管理台的终端按 Ctrl+C。需要同时停止 数据库容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
 
 ```powershell
-docker compose -f .qq-console/compose.json stop
+$state = if ($env:ECHO_CONSOLE_DIR) { $env:ECHO_CONSOLE_DIR } else { '.echo-console' }
+docker compose -f "$state/compose.json" stop database
 ```
 
 ### 预置首位管理员
@@ -89,7 +93,7 @@ docker compose -f .qq-console/compose.json stop
 node scripts/setup_console_admin.mjs
 ```
 
-脚本与管理台共用 `.qq-console/settings.json` 的数据库端口和密码，连接本机的 `echo_console` 数据库。命令不接受参数，也不支持管道或重定向输入；请在交互式终端中运行。
+脚本与管理台共用 `.echo-console/settings.json` 的数据库端口和密码，连接本机的 `echo_console` 数据库。命令不接受参数，也不支持管道或重定向输入；请在交互式终端中运行。
 
 输入邮箱并两次输入密码，输入时隐藏。脚本在数据库没有管理员且邮箱未被占用时创建账号，重复执行不会修改已有账号。
 
@@ -133,7 +137,7 @@ node scripts/setup_console_admin.mjs
 
 两种访客角色可操作本人的网页聊天、偏好、提醒及普通任务。访客资料查询和引用使用独立的 `interview-demo` 工作区及当前访客身份。演示资料通过已有的可信资料管理接口发布到该工作区。共享资料对访客可读，私有资料仅对其归属者可读。外部 MCP 工具、模型内置联网搜索和差旅工单对访客关闭。访客身份独立于常规账号管理。
 
-演示管理员可读取 `GET /api/demo/config`（`{ modelMode, knowledge, workflows }`）、`GET /api/traces` 和 `GET /api/traces/:traceId`。演示配置只提供模式和能力。追踪列表和详情限制为本人记录，隐藏候选配置标识，其他人的追踪返回 `404`。通行证管理、账号管理、真实模型配置、机器人、SMTP、MCP 管理、知识库写入和追踪正文接口仅供正式管理员使用。
+演示管理员可读取 `GET /api/demo/config`（`{ modelMode, knowledge, workflows }`）、`GET /api/traces` 和 `GET /api/traces/:traceId`。演示配置只提供模式和能力。追踪列表和详情限制为本人记录，隐藏候选配置标识，其他人的追踪返回 `404`。通行证管理、账号管理、真实模型配置、SMTP、MCP 管理、知识库写入和追踪正文接口仅供正式管理员使用。
 
 ### 注册人机验证接口
 
@@ -155,7 +159,7 @@ node scripts/setup_console_admin.mjs
 
 差旅演示默认关闭。仅当启动进程的环境变量 `ROBOT_TRAVEL_DEMO` 为 `1` 时启用。默认管理台、网页聊天和知识库工作进程可在差旅执行模块未安装时启动。关闭时可读已有聊天正文，差旅草稿、续办、审批及直接工单接口不可用。重启恢复只结束遗留的聊天运行状态，并保留差旅任务、凭证和待核对的写入结果。
 
-在 PowerShell 启动终端先执行 `$env:ROBOT_TRAVEL_DEMO = '1'`，再按原命令运行后端。使用 systemd 时，为 `qq-console.service` 的覆盖配置添加 `[Service]` 下的 `Environment=ROBOT_TRAVEL_DEMO=1`，重新加载配置并重启服务。关闭时移除设置并重启。独立启动知识库 API 时，在该进程环境中使用同一设置，同时沿用独立工单凭据。网页可以通过 `GET /api/auth/config` 的布尔字段 `travelDemo` 获取服务端状态。
+在 PowerShell 启动终端先执行 `$env:ROBOT_TRAVEL_DEMO = '1'`，再按原命令运行后端。使用 systemd 时，为 `echo-console.service` 的覆盖配置添加 `[Service]` 下的 `Environment=ROBOT_TRAVEL_DEMO=1`，重新加载配置并重启服务。关闭时移除设置并重启。独立启动知识库 API 时，在该进程环境中使用同一设置，同时沿用独立工单凭据。网页可以通过 `GET /api/auth/config` 的布尔字段 `travelDemo` 获取服务端状态。
 
 按[数据库初始化步骤](#首次启动)对已授权的 `echo_console` 执行 `npm --prefix backend run db:upgrade`。`0012_travel_bindings` 建立员工绑定，`0013_travel_tasks` 保存任务进度，`0014_travel_resume` 增加补充事件、执行租约和调用用量。启用补充凭证接口前须完成 `0014_travel_resume`。
 
@@ -177,20 +181,11 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 
 `status` 为任务状态，等候时统一返回 `waiting`，`waiting_reason` 对应 `input`（补充信息）、`confirmation`（员工确认）、`approval`（待审批）或 `reconciliation`（核对写入结果）。其他任务状态的 `waiting_reason` 为 `null`。`steps[].status` 表示已派发步骤的生命周期，`steps[].outcome` 表示已保存的业务结果，结果未知时为 `null`。`draft_status` 读取差旅草稿表的当前状态，`draft_version` 对应任务记录的草稿版本。快照只提供状态、版本、预算和草稿编号等元数据。
 
-## 绑定账号和授权
-
-1. 新安装的「机器人」列表为空。选择 QQ 或微信并点击添加，使用对应的手机客户端扫码确认。同一账号在其他机器运行时，新登录可能使原连接下线。
-2. 登录后核对页面显示的昵称和 QQ 号，点击「授权此账号回复」。如果同一 QQ 已在另一实例获授权，先暂停原实例，才可转移授权。
-3. 在「回复名单」选择机器人，分别查看好友和群聊。可按名称、备注或号码搜索。开关保存后对下一条消息生效；群里只有真正提及当前账号的文字消息会触发回复。
-4. 「暂停自动回复」可以随时撤销回复权限，保留登录态和名单。离线时也可暂停之前授权的账号。重新扫码换号后，新账号需要单独授权。
-5. QQ 上限为十六个，每个使用独立容器并单独扫码。当前支持添加一个个人微信实例，连接服务与扫码方式见[微信部署说明](deploy-wechat.md)。
-6. 点击「删除实例」并核对编号、账号。QQ 会清理该实例的容器、登录卷、二维码和连接配置。微信会退出连接服务中的登录并移除管理台实例。账号的回复名单可在重新添加、扫码和授权后继续使用。删除中断可点击「继续删除实例」。
-
-首次使用空管理库时，如本机留有原单账号配置和明确的 `QQ_ACCOUNT`，管理台导入该账号的名单、回复模式及已有模型连接配置。导入后的账号初始为暂停。已有旧部署时，在切换同一个 QQ 前先停旧程序，再在管理台扫码和授权。旧聊天记录留在原数据库。
-
 ## 模型与本地数据
 
-在「模型设置」选择「固定回复」「大模型回复」或「知识库问答」。大模型与知识库模式支持配置 **候选模型池**（最多 10 个 OpenAI 兼容候选，按列表顺序优先调用）：每个候选独立填写备注名称、接口协议（`Chat Completions` 或 `Responses API`）、Base URL、模型名、API Key、可选首字超时（`3000–120000` 毫秒，默认 `15000`）、启用状态以及（仅 `Responses API` 可选的）内置联网搜索开关。每个候选的密钥按稳定编号独立以 AES-256-GCM 加密保存在 PostgreSQL 中，页面只显示是否已配置；修改某个候选的基础地址后须重新填写该候选的 API Key。升级后存量单模型配置会自动兼容为单条候选。
+网页问答仅可选择「大模型回复」（`model`）或「知识库问答」（`knowledge`）。管理员首次启用前，配置中的 `fixed` 表示尚未启用模型，网页问答返回 HTTP 503。
+
+大模型与知识库模式支持配置 **候选模型池**（最多 10 个 OpenAI 兼容候选，按列表顺序优先调用）：每个候选独立填写备注名称、接口协议（`Chat Completions` 或 `Responses API`）、Base URL、模型名、API Key、可选首字超时（`3000–120000` 毫秒，默认 `15000`）、启用状态以及（仅 `Responses API` 可选的）内置联网搜索开关。每个候选的密钥按稳定编号独立以 AES-256-GCM 加密保存在 PostgreSQL 中，页面只显示是否已配置；修改某个候选的基础地址后须重新填写该候选的 API Key。升级后存量单模型配置会自动兼容为单条候选。
 
 每个候选独立设置推理强度 `reasoningEffort`。可选 `none`、`provider_default`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`。字段缺省时为 `none`，旧配置读取时使用该缺省值。选择 `provider_default` 时省略上游推理字段。实际派发按使用的协议设置 `reasoning_effort` 或 `reasoning.effort`。DeepSeek 官方 Chat 接口用 `thinking.type` 控制开关，并将 `minimal` 映射为 `low`、`medium` 和 `xhigh` 映射为 `high`。DeepSeek 官方 Responses 接口沿用相同的强度映射。生成、续答、知识库及审核都采用实际派发候选的设置。
 
@@ -198,7 +193,7 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 
 该候选实际使用 Chat Completions 发送请求时，推理力度设为 `none` 会省略 `reasoning_effort`。追踪保留 `requestedEffort: "none"`，记录 `sentEffort: null` 和 `reasoningStatus: "unconfirmed"`。`Responses API` 继续发送 `reasoning.effort`。
 
-在「系统提示词」填写机器人的身份、说话方式，以及遇到哪些情况应转人工。最多可填 2000 字，与内置的对话和记忆规则一起发送给模型。清空并保存即可恢复默认。
+在「系统提示词」填写助手的身份、说话方式，以及遇到哪些情况应转人工。最多可填 2000 字，与内置的对话和记忆规则一起发送给模型。清空并保存即可恢复默认。
 
 ### 模型设置接口的校验错误
 
@@ -243,7 +238,7 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 ```mermaid
 sequenceDiagram
     autonumber
-    participant User as "QQ / 微信 / Web 用户"
+    participant User as "网页用户"
     participant Reply as "reply.mjs"
     participant Pool as "model-pool.mjs"
     participant Adapter as "model-adapter.mjs"
@@ -349,7 +344,7 @@ sequenceDiagram
 B 在 `audit-tasks.mjs` 导出 `requiredChecks(input): string[]`、`reviewDraft(input,{complete,mode,signal}): Promise<Result>`、
 `matchesReview(result,input): boolean`。单次审核不生成、不补查、不修复、不写入。C 可直接传固定材料和合成回调。E 负责可信模式、派发和最终交付。
 输入为不可变的 `{version:1,channel,principal,workspace,requestId,attempt,round,phase,question,history,rules,draft,evidence,receipts,obligations,actions}`。
-`channel` 为 web 或 wechat，`attempt` 从 1 开始，`round` 首稿 0、修复稿 1。原问题、规则、获准历史、完整待发正文及有序材料均来自服务端。
+`channel` 为 web，`attempt` 从 1 开始，`round` 首稿 0、修复稿 1。原问题、规则、获准历史、完整待发正文及有序材料均来自服务端。
 证据为 `{id,kind,identity,version,text}`，回执为 `{id,tool,args,result,status}`，操作为 `{id,tool,target,version,args}`，交付项为原要求字符串数组。
 保留原始结构化数据及版本、范围、指纹、来源、日历、授权和任务绑定作为私有快照，不得因投影丢失校验。引用编号在同一快照内唯一，补查不得给旧编号换内容。
 
@@ -374,14 +369,14 @@ B 在 `audit-tasks.mjs` 导出 `requiredChecks(input): string[]`、`reviewDraft(
 B 在 `audit-tasks.mjs` 同时导出 `checkProgram(input)`，同步返回 `{decision:"pass"|"error",reason}`，通过时 reason 为 null。
 仅验证快照内的证据、回执和参数一致性，便于 C 单独评测。实时权限和资料版本仍由 E 在原边界异步复核。程序失败优先且不能由语义判定覆盖。
 服务端通过 `options.independentReview` 传递当轮身份、请求、尝试序号和修复预算。审核完成后同步调用 `onResult(result,input)`。
-保存与交付核对原判定、私有快照及服务端排版后的正文。网页和微信不接受单个 ALLOW。旧单项意图判定仍按原提议、引用来源与执行清单解析，
+保存与交付核对原判定、私有快照及服务端排版后的正文。网页不接受单个 ALLOW。旧单项意图判定仍按原提议、引用来源与执行清单解析，
 清单核对沿用逐项 proof、args、path 及服务端绑定，不能替代最终审核。知识库在同一个响应中提供原证明和严格的 `review:{version,findings}`，
 只做一次语义判定。普通审核可另附结构化 completion 清单，仍须逐项通过原验证器。
 仅在已获逐项确认且有服务端核实的外部回执时，可按该回执展示固定状态，禁止转发未核实的模型正文或工具返回文字。
 
 #### 模式、修复和追踪（C、D、E）
 
-普通网页、旧版网页和微信固定 enforce。普通聊天、模型设置、候选测试、请求头和查询参数均不能选择审核模式。固定回复沿用原规则。
+普通网页和旧版网页固定 enforce。普通聊天、模型设置、候选测试、请求头和查询参数均不能选择审核模式。
 仅隔离评测和正式管理员的合成调试可用 shadow 或 off，均禁止真实副作用、业务保存、外发及真实模型请求。三种模式共享相同的生成输入、工具声明和证据采集。
 shadow 记录判定，不干预生成或触发纠正。off 不调用任何语义审核，含意图与清单核对。模拟执行使用固定回执，程序权限和安全校验始终有效。
 
@@ -391,14 +386,14 @@ shadow 记录判定，不干预生成或触发纠正。off 不调用任何语义
 
 同一任务的 rewrite 和 completion_repair 共用持久化的 `repaired` 标记，含重连、续办与重放。普通持久请求用 handled 表按账号与请求编号原子占用修复机会，任务续办沿用版本化预算。仅首稿可修复的内容拒绝允许一次无工具生成。
 persona、grounding、coverage 在有可信材料且其余检查均通过或同样可修复时可纠正。意图、程序、协议和传输失败均不可修复。
-网页和微信的普通正文首稿若被 safety 拒绝，例如草稿要求用户发送密码，只能在原有预算内无工具重写一次。修正稿须重新通过全部适用检查才能保存或发送。
+网页的普通正文首稿若被 safety 拒绝，例如草稿要求用户发送密码，只能在原有预算内无工具重写一次。修正稿须重新通过全部适用检查才能保存或发送。
 明确禁止改写、失权、工具或资料取证、任务执行、待写入、操作已生效或结果不明时，安全拒绝立即终止。修正稿夹带工具调用也会被拦截。
 补证必须是唯一拒绝项，且须符合原有检索条件。补证后重新冻结材料，不能沿用旧通过结果或重置次数。拒绝说明不能触发查询、授权操作或重派写入。
 修复材料保留原问题、历史、原稿、规则、证据和已有回执，`reasons` 逐项提供 `{check,reason,refs}`。普通纠正用 rewrite，清单修复用 completion_repair，
 后者将原审核材料放在 feedback 中，与当前清单和回执分开。所有反馈都按不可信数据处理。
 修复后完整重审。不可修复、再次失败或额度不足时不发送草稿。按可信回执区分 effects 为 none、applied 或 unknown。
 无变更时提示稍后重试，有已完成或未确认操作时提示先核对记录、勿重复提交。取消或失权时停止交付。保存、发出前再次核对绑定、授权和证据。
-通过前仅可发送安全进度，禁止流式草稿、历史、记忆和诊断正文泄露。微信沿用名单、真实提及、去重和发送前复核。
+通过前仅可发送安全进度，禁止流式草稿、历史、记忆和诊断正文泄露。
 
 沿用模型事件、`execution.attempts` 和 `execution.review`，派发增加 role。每项在 `events` 中记录 `review.check`，格式见样本 `trace`。
 status 为 pass、reject 或 skipped，整体另记 `review.result`，status 为 decision，detail 去掉 check，增加 effects 和 repairs，reason 使用整体原因。
@@ -411,7 +406,7 @@ stage 为 generation（固定工具，off）、semantic（固定稿件与材料�
 合成评测与管理台调试不共用线上会话、冷却、记忆或业务账本。正式服务不得导入评测模块。测试用例可额外传 tools 字符串数组记录已提供工具。
 attempts 为逐次派发指标数组。独立标签和留出集不进入输入。误拒以应通过数、误放以应拒绝数、错误以运行总数为分母，单列跳过。
 延迟和费用分别报告已测样本数，缺失及零分母用 null。沿用已有账本与控制组。运行 `node --test backend/tests/review-contract.test.mjs` 检查基础样本。
-B 和集成测试用 [assertReviewContract](../backend/tests/review-contract-assertions.mjs) 对接真实导出。双渠道另核对 `faults` 中的一次写入、一次修复和零拒稿交付。
+B 和集成测试用 [assertReviewContract](../backend/tests/review-contract-assertions.mjs) 对接真实导出。另核对 `faults` 中的一次写入、一次修复和零拒稿交付。
 
 ### 知识库和网页对话
 
@@ -424,11 +419,11 @@ uv run --project backend/knowledge --locked python -m myproject_kb check
 
 检索继续使用关键词和稀疏特征。配置嵌入服务后，数据库先按工作区、文档可见性、嵌入签名和维度筛选，再以 pgvector 的精确余弦距离排序。未启用嵌入服务时使用词法和稀疏检索。已启用的服务暂时不可用时，相关请求会提示重试。更换嵌入模型后，可运行 `uv run --project backend/knowledge --locked python -m myproject_kb backfill-embeddings` 为现有文档建立新签名的向量索引。该命令会调用已配置的嵌入服务。
 
-按日常步骤启动回声后端和所需前端即可。管理台从 `backend/knowledge/.venv` 异步预热一个常驻 Python 工作进程，后续请求通过私有管道复用它。并发增加时按需扩容，资料管理最多同时处理两项请求，网页对话、QQ 和微信共用另外四个检索名额。每次请求都会重新校验调用身份和资料权限，并读取所需的模型配置。后端直接提供构建产物时，设置 `ROBOT_WEB_CHAT=1` 后运行 `node backend/console.mjs` 来启用网页对话。
+按日常步骤启动回声后端和所需前端即可。管理台从 `backend/knowledge/.venv` 异步预热一个常驻 Python 工作进程，后续请求通过私有管道复用它。并发增加时按需扩容，资料管理最多同时处理两项请求，网页对话使用另外四个检索名额。每次请求都会重新校验调用身份和资料权限，并读取所需的模型配置。后端直接提供构建产物时，运行 `node backend/console.mjs` 即可同时启用管理台与网页对话。
 
 预热失败时，管理台和 `/healthz` 仍可用。检查上面的依赖和数据库命令，再用已登录的管理台账号打开知识库、进入分类并预览文档。后续请求会尝试补充工作进程。上传中断时，请先刷新列表确认写入结果，再决定是否重新上传。停止管理台时，其知识库工作进程一并退出。
 
-资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为回声后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。调用时还需有效的管理员会话，写操作需提供同源 `Origin`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被已登录的网页用户及获授权的 QQ、微信聊天读取。
+资料管理接口沿用 `/v1/` 路径，由管理台后端提供。启用接口时，通过部署环境为回声后端和管理客户端配置同一个 `MYPROJECT_KB_SERVICE_TOKEN`。调用时还需有效的管理员会话，写操作需提供同源 `Origin`。可用 `python -c "import secrets; print(secrets.token_hex(32))"` 生成令牌并存入凭据存储。`robot-chat` 工作区的共享资料可被已登录的网页用户读取。
 
 ```powershell
 $site = 'http://127.0.0.1:8888'
@@ -467,7 +462,7 @@ cd backend/knowledge
 uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 ```
 
-在「模型设置」保存「知识库问答」后，获授权的 QQ 和微信消息会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用网页对话后，用户登录 [网页对话](http://127.0.0.1:9090/) 后可选择模式。启用 SMTP 后，用户完成人机验证并获取六位邮件验证码即可注册。验证码 10 分钟内有效，最多尝试五次，两次发送至少间隔一分钟。网页对话和提醒归当前登录账号所有。历史、消息去重和模型上下文按会话隔离，提醒在同一账号下共享。后端直接提供构建产物时，可通过 `.qq-console/settings.json` 的 `webChatPort` 配置端口。
+在「模型设置」保存「知识库问答」后，网页提问会先检索。使用「大模型回复」时，发送 `查知识库：问题` 可单轮检索。启用 SMTP 后，用户完成人机验证并获取六位邮件验证码即可注册。验证码 10 分钟内有效，最多尝试五次，两次发送至少间隔一分钟。网页对话和提醒归当前登录账号所有。历史、消息去重和模型上下文按会话隔离，提醒在同一账号下共享。后端直接提供构建产物时，可通过 `.echo-console/settings.json` 的 `webChatPort` 配置端口。
 
 对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源、账号和问答接口。
 
@@ -488,11 +483,11 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `GET /api/me/profile`、`POST /api/me/profile` | 已登录账号 | 返回 `{ displayName, avatarUrl }`。未设置昵称时，`displayName` 返回账号邮箱。未设置头像时，`avatarUrl` 为 `null`。`POST` 提交 `{ displayName }` 保存昵称，去除首尾空白后须为 1–60 个字符，且不得包含控制字符或换行分隔符。 |
 | `GET /api/me/avatar`、`PUT /api/me/avatar` | 已登录账号 | 上传至多 2 MiB 的静态 PNG、JPEG 或 WebP 原始字节，任一边不超过 4096 像素。上传返回更新后的个人资料，读取返回 WebP。 |
 | `POST /api/me/password` | 已登录账号 | 提交 `{ currentPassword, newPassword }`。使用临时密码登录时，`currentPassword` 填写临时密码，`newPassword` 须与临时密码不同。成功后返回 `{ ok: true }`，当前和其他登录会话均失效，请使用新密码登录。 |
-| `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。后端直出且聊天服务未启用时，`chatUrl` 为 `null`。 |
+| `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。 |
 
 账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效；重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出；业务接口返回 `403`。
 
-网页、QQ 和微信使用同一套知识库问答流程。首次用原问题检索 `robot-chat` 中当前可读的资料，最多取十条原文片段。若只有一项必要事实缺少依据，可在原问题范围内补查一次，仍使用知识库。重复检索词会跳过，未找到新片段时停止。每轮最多审核二十条片段。
+网页使用同一套知识库问答流程。首次用原问题检索 `robot-chat` 中当前可读的资料，最多取十条原文片段。若只有一项必要事实缺少依据，可在原问题范围内补查一次，仍使用知识库。重复检索词会跳过，未找到新片段时停止。每轮最多审核二十条片段。
 排序检索按工作区、资料可见性和明确指定的文档范围筛选候选。原问题指向「我们公司」或「本单位」时，初查、补查和原文复核均沿用组织范围。员工指南、操作手册等资料可在句首或列表项以「本单位的……」或「我们单位的……」明确适用范围。公开参考资料中的一般性提及仍按公开资料处理。资料的共享与私有权限由知识库单独核对。
 审核逐项核对必要事实和适用条件，确认引文与对应片段的原文一致。模型最多纠正一次并复审一次。缺少用户才能提供的条件时，请用户补充。候选中适用同一情形的条款冲突时，提示资料冲突并暂缓作答。发送有据答复前重新检查本轮全部片段的读权限和指纹。资料发生变化、变得不可读，或证据仍无法支持结论时，提示未找到依据。查询或审核服务失败时，提示稍后重试。持久网页会话将未通过的请求记为失败，供用户手动重试。
 
@@ -514,7 +509,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 网页回复中的链接打开 `/?citation=文档编号:段号&start=起点&end=终点`。
 起点从零开始，终点不计入高亮，两者以原文片段的 UTF-16 代码单元计数。聊天页面用当前会话读取引用 JSON，
 片段删除、改为不可见或账号会话失效后，接口按当前权限返回错误。旧链接以网页方式打开时也会进入聊天页面，
-仍可通过相同的 API 地址请求 JSON。QQ 和微信答复附原文出处及位置。
+仍可通过相同的 API 地址请求 JSON。
 
 账号事件使用 ISO 8601 时间。登录事件为 `login_success` 或 `login_failed`，仅记录已存在的账号，`actorEmail` 为 `null`。管理员实际变更角色或状态时记录 `role_changed`、`account_disabled` 或 `account_enabled`。每次成功重置密码都会使原会话失效并记录一条 `password_reset`，重复提交同一临时密码也会如此。重复提交当前角色或状态时，沿用当前记录。管理员事件的 `actorEmail` 为操作者邮箱。事件不保存密码、IP 地址或请求正文。
 
@@ -523,7 +518,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 本地开发的后端健康检查为 [8888/healthz](http://127.0.0.1:8888/healthz)，两个前端均转发该路径。后端直接提供网页对话时，反向代理可使用聊天端口的 `/healthz` 作为上游探测路径。探测无需登录，HTTP 服务可响应时返回 `200` 和 `{"status":"ok"}`。
 
 配置为 `Responses API` 并开启「支持内置联网搜索（`web_search`）」的候选可在普通问答中按需搜索网页，搜索回复附可打开的来源网址；其他候选在联网能力上平滑降级。
-询问当前日期、年份或几点钟，以及纠正机器人对当前年份的判断时，模型可以调用本地时间工具读取服务器时钟（`Responses API` 与 `Chat Completions` 两种协议均支持本地工具）。
+询问当前日期、年份或几点钟，以及纠正助手对当前年份的判断时，模型可以调用本地时间工具读取服务器时钟（`Responses API` 与 `Chat Completions` 两种协议均支持本地工具）。
 默认时区是北京时间（Asia/Shanghai）。指定其他时区时，日期、星期和时分秒均按指定时区计算。时间工具本身无需访问外网。
 
 网页普通问答遇到「明天」「后天」「昨天」「下周一」等相对日历日期时，以本轮开始问答时的服务器北京时间换算为绝对日期。生成、搜索、补查及审核使用同一日期，即使这一轮跨过午夜也沿用该日期。实时时钟问题照常调用取时工具，历史、假设和提醒语境沿用原有规则。
@@ -534,22 +529,22 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 - **计算**支持四则、括号、百分比、金额舍入、自然日加减和日期差，例如“268 元打八五折，三人平摊到分是多少？”
 - **读取链接**支持本条消息中的公开 HTTP/HTTPS 网页，每条消息最多读三个。等价网址按同一网页处理，未提供的网址和超过上限的读取不占派发次数。回复附实际读到的最终网址。网页须提供 HTML 或纯文本，登录页、纯图片与仅靠脚本生成的正文可能读不到。在使用代理占位地址的网络中，读取器会经 Cloudflare 加密 DNS 复核域名的公网地址。
-- **一次性提醒**支持好友私聊，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。多实例模式在审核通过后保存。到期时机器人须在线且仍获该好友的回复授权，离线时恢复连接后再尝试。发送结果不明确时显示“送达未确认”，避免重复投递。
+- **一次性提醒**仅作用于本人账号，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。提醒经审核后保存。到期后可在网页中查看，后端重启会处理已到期的待办。
 
-内置搜索取决于候选协议和上游通道。网关拒绝搜索工具时，机器人使用同一模型继续回答，并要求它说明哪些最新信息无法核实；配置为 `Chat Completions` 的候选同样支持上述本地工具。
-偏好识别、知识库作答和重写沿用生成候选。发送前审核使用独立审核会话。QQ、微信和网页普通模型问答每条消息的缺省总时限为 150 秒。
+内置搜索取决于候选协议和上游通道。网关拒绝搜索工具时，助手使用同一模型继续回答，并要求它说明哪些最新信息无法核实；配置为 `Chat Completions` 的候选同样支持上述本地工具。
+偏好识别、知识库作答和重写沿用生成候选。发送前审核使用独立审核会话。网页普通模型问答每条消息的缺省总时限为 150 秒。
 
-微信的生成回复和偏好操作回执都须审核。清空自定义规则后仍检查角色切换和内置规则。安全拒绝时不发送原稿，普通正文按上述条件修正并复审。固定回复使用管理员保存的文字。
+模型生成回复和偏好操作回执都须审核。清空自定义规则后仍检查角色切换和内置规则。安全拒绝时不发送原稿，普通正文按上述条件修正并复审。
 
 联网问答的首次审核和复审同时核对原问题、答复与搜索摘录。首次审核发现证据不足时最多补查一次，已有证据时可直接据此纠正。最终来源跟随通过复审的正文。
 
-每条消息最多纠正一次，补证后须按新证据审核。查询失败、超时或复审未通过时，按原因发送一条固定回复。被拦的草稿和固定兜底回复不进入聊天记忆。
+每条消息最多纠正一次，补证后须按新证据审核。查询失败、超时或复审未通过时，网页会提示相应原因。被拦截的草稿不会写入聊天记忆。
 
-**测试与保存已解耦**：每个候选卡片上的「测试连接」会严格按该候选所选协议与当前系统提示词草稿，向对应地址发一次测试请求并就地显示延迟或错误（不改动数据库）；点击「保存设置」仅校验配置格式与密钥安全、立即持久化并清空旧冷却状态，不再因某个候选暂时不可达而阻塞保存。所有已授权 QQ、微信及网页对话从下一条符合条件的消息开始使用新设置。
+**测试与保存已解耦**：每个候选卡片上的「测试连接」会严格按该候选所选协议与当前系统提示词草稿，向对应地址发一次测试请求并就地显示延迟或错误（不改动数据库）；点击「保存设置」仅校验配置格式与密钥安全、立即持久化并清空旧冷却状态，不再因某个候选暂时不可达而阻塞保存。网页对话从下一条符合条件的消息开始使用新设置。
 
 测试成功时保留 `ok`、`latencyMs` 等字段，并返回 `execution`（单次派发的指标及 HTTP 状态）和可展示的 `warnings` 字符串数组。上游返回 HTTP 错误时，`502` 同样可带这两个字段。上游明确拒绝推理字段时显示拒绝原因类别。模型成功返回正文但未回报强度时，显示「未确认」。
 
-控制台仅监听本机，管理员密码的哈希保存在 PostgreSQL，加密密钥保存在私有 `.qq-console` 目录。保留该目录及专属数据库、QQ 登录卷。
+控制台仅监听本机，管理员密码的哈希保存在 PostgreSQL，加密密钥保存在私有 `.echo-console` 目录。保留该目录及专属数据库。
 
 
 #### 持久网页对话接口（显式启用）
@@ -627,7 +622,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 持久网页回合的提醒创建、改期、取消和偏好变更在审核后与该请求的成功结果一并保存。事务失败时，原提醒、后续确认上下文及偏好保留。若连接中断，请用原请求编号查询结果。重试旧版本受理的请求时，若无法确认此前的本地变更是否已保存，系统会拒绝再次变更，并提示先查看当前状态。偏好回执可在持久请求中查阅，后续聊天不会把回执作为对话记忆。
 
-旧版网页、QQ 和微信同样在审核通过后复核当前授权，再保存提醒、改期确认上下文或偏好。若保存或回复送达结果不明，先查看当前提醒或偏好。重复发送同一消息编号不会再次执行可能已保存的变更。
+旧版网页同样在审核通过后复核当前授权，再保存提醒、改期确认上下文或偏好。若保存或回复送达结果不明，先查看当前提醒或偏好。重复发送同一消息编号不会再次执行可能已保存的变更。
 
 持久任务在终端以 `chat.job` 记录已保存（`saved`）、已完成（`completed`）、失败（`failed`）、已取消（`cancelled`）和重启后中断（`interrupted`）。手动重试进入运行状态后也记录 `saved`。每次运行的首个订阅断开以 `chat.transport` 的 `disconnected` 单独记录，任务仍可继续生成。每行包含 `thread_id` 和持久任务的 `request_id`，有追踪时附上 `trace_id`。HTTP 访问日志的 `request_id` 是单次 HTTP 请求的编号。终端生命周期日志只输出状态和编号，不含提问、回复或凭据。
 
@@ -653,7 +648,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 工具版本、恢复声明或结果结构改变后，旧任务可能需要重新发起。新任务将结果结构纳入工具版本指纹，修改或移除声明会阻止旧任务续办。早期任务在工具指纹一致且工具仍未声明结果结构时可以续办，包括自定义本地工具。当前工具新增结果声明或变更版本后，相关早期任务需重新发起。
 
-普通工具循环、任务执行和续办共用注册的派发规则，知识库交接后的计算仍须通过证据和答复审核。网页读取仍受当前请求提供的完整网址和读取上限约束。提醒仍需明确的私聊请求及适用的时间、目标和确认校验。
+普通工具循环、任务执行和续办共用注册的派发规则，知识库交接后的计算仍须通过证据和答复审核。网页读取仍受当前请求提供的完整网址和读取上限约束。提醒仍需明确的本人请求及适用的时间、目标和确认校验。
 
 注册版本化本地工具时，`recovery.deterministic`、`recovery.revalidate` 和 `recovery.freshRead` 分别声明回执复用、证据复核和重新读取权限。合成本地适配器通过 `lookupOperation` 按原请求、步骤和尝试版本查询原结果。服务端处理这些恢复声明，模型接收常规函数定义。
 
@@ -788,7 +783,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 ## MCP 外部工具与变更确认
 
-普通网页问答可使用管理员批准的 MCP 工具。QQ、微信、知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0026_mcp_account_profile`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0026_mcp_account_profile`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
 
 1. 在「MCP 工具」填写公开 HTTPS Streamable HTTP 地址、备注和认证方式，然后测试连接。测试只建立连接并读取目录。核对服务文档与参数定义，选择要批准的工具，最后确认保存。新服务初始停用，检查方式默认为手动。
 2. 管理员逐项核对接口文档和实际权限。未声明只读的工具需要明确分类。仅批准只读或非破坏性的普通变更。禁止批准高风险操作。目录刷新后，新增项初始关闭，定义变化或重新出现的工具等待重新批准，消失的工具标为不可用。刷新失败保留原目录。
@@ -890,12 +885,12 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 管理台与知识库将同一请求的事件写入 `echo_console`，事件默认保留 30 天。诊断命令使用管理台连接配置。
 
 ```powershell
-node backend/agent-trace-cli.mjs list --platform qq --slot qq-01 --stage model.response --since 2026-11-24
+node backend/agent-trace-cli.mjs list --platform web --stage model.response --since 2026-11-24
 node backend/agent-trace-cli.mjs list --tool get_current_time
 node backend/agent-trace-cli.mjs show TRACE_ID
 ```
 
-新请求默认将脱敏后的诊断正文以 JSON 写入数据库。用请求编号查询，采集到的正文在 `body` 字段。
+新请求按请求的采集权限记录事件，独立审核回合只保留元数据。用请求编号查询，采集到的正文在 `body` 字段。
 
 追踪详情的 `execution.attempts` 按实际模型派发列出状态、阶段、候选、协议、强度、耗时和用量。每次候选切换或协议回退各占一项。设置值、实际上游参数和上游明确回报的值分别为 `requestedEffort`、`sentEffort`、`reportedEffort`。缺少回报为 `null`，只有明确回报且彼此一致时才标记 `confirmed`。其他 `reasoningStatus` 值为 `provider_default`、`unconfirmed`、`mismatch` 和 `unsupported`。
 

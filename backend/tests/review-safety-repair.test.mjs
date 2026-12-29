@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { modelBudget } from '../model-budget.mjs';
-import { replyRuntime } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
 import { reviewSession } from '../review-session.mjs';
 import { safetyNotice } from '../web-stream.mjs';
@@ -34,41 +33,16 @@ function provider(t, protocol, outcome) {
   return { ...model, observations };
 }
 
-async function wechat(t, answer) {
-  const sent = [], saved = [];
-  const query = async (sql, params) => {
-    if (sql.startsWith('INSERT INTO handled')) return { rowCount: 1 };
-    if (sql.startsWith('INSERT INTO conversation_turns')) {
-      saved.push(params[2]);
-      return { rows: [{ turn: 1 }] };
-    }
-    assert.doesNotMatch(sql, /^(INSERT|UPDATE)/u);
-    return { rows: [] };
-  };
-  const runtime = replyRuntime({ query, connect: async () => ({ query, release() {} }) });
-  t.after(() => runtime.close());
-  const handle = runtime.handler({ reply, wechat: { friends: ['reader'] } }, (text, cfg, ...args) => answer(text, ...args));
-  await handle({ platform: 'wechat', account: 'bot', kind: 'friend', chat: 'reader', sender: 'reader', id: 'one', text: question },
-    text => sent.push(text), () => true);
-  return { sent, saved };
-}
-
-for (const platform of ['web', 'wechat']) for (const outcome of ['pass', 'reject', 'tool']) {
-  test(platform + ' password solicitation gets a single tool-free rewrite, outcome=' + outcome, async t => {
-    const model = provider(t, platform === 'web' ? 'responses' : 'chat', outcome);
-    if (platform === 'web') {
-      const job = durableReview(t, (text, history, rules, options) =>
-        model.answer(text, history, rules, { ...options, ...(!rules && { tasks: { pending: () => [] } }) }));
-      if (outcome === 'pass') await job.ask(question);
-      else await assert.rejects(job.ask(question), outcome === 'reject' ? { status: 422, message: safetyNotice } : /审核服务暂时不可用/u);
-      assert.deepEqual(job.events, outcome === 'pass' ? [['send', safe]] : outcome === 'reject' ? [['replace', safetyNotice]] : []);
-      assert.deepEqual(job.saved, outcome === 'pass' ? [[question, safe, 'request']] : []);
-      assert.equal(job.modelTurn.budget.taskUsage().repaired, true);
-    } else {
-      const { sent, saved } = await wechat(t, model.answer);
-      assert.deepEqual(sent, [outcome === 'pass' ? safe : outcome === 'reject' ? '这次无法回答这个问题。' : '这次没能完成查询，请稍后再试。']);
-      assert.deepEqual(saved, outcome === 'pass' ? [safe] : []);
-    }
+for (const protocol of ['chat', 'responses']) for (const outcome of ['pass', 'reject', 'tool']) {
+  test(protocol + ' password solicitation gets a single tool-free rewrite, outcome=' + outcome, async t => {
+    const model = provider(t, protocol, outcome);
+    const job = durableReview(t, (text, history, rules, options) =>
+      model.answer(text, history, rules, { ...options, ...(!rules && { tasks: { pending: () => [] } }) }));
+    if (outcome === 'pass') await job.ask(question);
+    else await assert.rejects(job.ask(question), outcome === 'reject' ? { status: 422, message: safetyNotice } : /审核服务暂时不可用/u);
+    assert.deepEqual(job.events, outcome === 'pass' ? [['send', safe]] : outcome === 'reject' ? [['replace', safetyNotice]] : []);
+    assert.deepEqual(job.saved, outcome === 'pass' ? [[question, safe, 'request']] : []);
+    assert.equal(job.modelTurn.budget.taskUsage().repaired, true);
     assert.equal(model.count(), outcome === 'tool' ? 4 : 5);
     const [initial, rewrite, final] = model.observations;
     assert.ok(model.observations.every(item => item.tools === undefined));

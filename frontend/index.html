@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>回声 · 机器人管理台</title>
+  <title>回声 · 管理台</title>
   <link rel="icon" type="image/svg+xml" href="/echo-logo.svg">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
@@ -20,15 +20,13 @@
           <img class="mark" src="/echo-logo.svg" alt="" aria-hidden="true" width="32" height="32" decoding="async">
           <div class="brand-copy">
             <span>回声</span>
-            <small>机器人管理台</small>
+            <small>管理台</small>
           </div>
         </div>
         <button class="quiet nav-close" id="nav-close" type="button" aria-label="关闭导航菜单">✕</button>
       </div>
       <nav aria-label="主导航">
         <a href="#demo" data-demo-nav hidden>演示概览</a>
-        <a href="#robots">机器人</a>
-        <a href="#directory">回复名单</a>
         <a href="#knowledge">知识库</a>
         <a href="#model">模型设置</a>
         <a href="#mcp">MCP 配置</a>
@@ -40,7 +38,7 @@
   </aside>
   <main class="console">
     <header class="page-heading">
-      <h1 id="title">机器人</h1>
+      <h1 id="title">知识库</h1>
       <div class="actions">
         <span id="context-actions"></span>
         <button class="secondary" id="refresh" type="button">刷新</button>
@@ -53,6 +51,6 @@
 <div id="showcase-root"></div>
 <div id="account-modal-root"></div>
 <div id="admin-chrome-bridge" hidden></div>
-<noscript>请启用 JavaScript 使用机器人管理台。</noscript>
+<noscript>请启用 JavaScript 使用管理台。</noscript>
 </body>
 </html>

@@ -1,5 +1,4 @@
 import { projectKnowledgeHistory } from './knowledge-history.mjs';
-import { createHash } from 'node:crypto';
 import { buildContext, memoryNote } from './memory-context.mjs';
 import { preferenceStore } from './preferences.mjs';
 import { first, rows, withTransaction } from './storage-query.mjs';
@@ -19,18 +18,8 @@ function excludeTravelTurns(params, scope) {
 
 export function conversationId({ platform, account, kind, chat, threadId }) {
   const id = [platform, account, kind, chat];
-  if (platform === 'web' && threadId) id.push(threadId);
+  if (threadId) id.push(threadId);
   return id;
-}
-
-export function speakerPrefix(event, window) {
-  if (event.kind !== 'group') return '';
-  const member = createHash('sha256').update(JSON.stringify([window, event.sender])).digest('hex').slice(0, 16);
-  return `[群成员 ${member}] `;
-}
-
-export function userText(event, window) {
-  return speakerPrefix(event, window) + (event.text || '在群里提到了你。');
 }
 
 async function transcript(pool, window) {
@@ -91,7 +80,7 @@ export function conversationMemory(pool) {
     });
   }
 
-  function applyPreference(window, member, _prefix, source, action, { db, signal, beforeApply } = {}) {
+  function applyPreference(window, member, source, action, { db, signal, beforeApply } = {}) {
     const apply = async connection => {
       await lockWindow(connection, window);
       signal?.throwIfAborted();
@@ -103,11 +92,11 @@ export function conversationMemory(pool) {
     return db ? apply(db) : withTransaction(pool, apply);
   }
 
-  function recentTurns(window, prefix, replaced = null, ordinaryScope, db = pool) {
-    const params = [window, prefix, replaced];
+  function recentTurns(window, replaced = null, ordinaryScope, db = pool) {
+    const params = [window, replaced];
     const excludeTravel = excludeTravelTurns(params, ordinaryScope);
-    return rows(db, `SELECT turn,substr(question,length($2)+1) AS text FROM conversation_turns t
-      WHERE window_key=$1 AND left(question,length($2))=$2 AND turn IS DISTINCT FROM $3
+    return rows(db, `SELECT turn,question AS text FROM conversation_turns t
+      WHERE window_key=$1 AND turn IS DISTINCT FROM $2
       ${excludeTravel} ORDER BY turn DESC LIMIT 2`, params);
   }
 

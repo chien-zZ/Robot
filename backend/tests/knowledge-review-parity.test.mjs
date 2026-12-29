@@ -231,7 +231,7 @@ test('ordinary generated text and a knowledge-mode reminder follow-up keep their
   }, { tracing: false, databaseAuth: true });
   for (const [mode, question, reply] of [
     ['model', '请写一个示例标题。', draft],
-    ['knowledge', '把提醒改到上午11点', '这个私聊里没有待发送的提醒可改期。'],
+    ['knowledge', '把提醒改到上午11点', '这个会话里没有待发送的提醒可改期。'],
   ]) {
     const requestId = randomUUID();
     const body = { lifecycle: 'durable', mode, requestId, question };

@@ -17,7 +17,7 @@ test('only same-origin administrator POSTs reach the mixed library worker with t
       res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
     },
   };
-  const browser = await accountClient(t, consoleServer({ auth, knowledge, fleet: { ids: [] } }));
+  const browser = await accountClient(t, consoleServer({ auth, knowledge, }));
   const adminCookie = await loginCookie(browser.origin);
   const memberCookie = await loginCookie(browser.origin, member);
   const items = [{ kind: 'folder', id: 'a'.repeat(32), parent_id: null }, { kind: 'document', id: 'b'.repeat(32), parent_id: null }];

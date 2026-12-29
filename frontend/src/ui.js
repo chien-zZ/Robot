@@ -28,19 +28,3 @@ export function api(path, body) {
   };
   return requestJson('/api/' + path, options);
 }
-
-export function status(bot) {
-  if (bot.removing) return '待完成删除';
-  if (bot.login) {
-    const labels = { idle: '待登录', awaiting_scan: '待扫码', awaiting_approval: '待手机确认', expired: '二维码已过期',
-      failed: '登录失败', error: '连接失败', rejected: '登录被拒绝', cancelled: '登录已取消', succeeded: '已离线', needs_login: '待登录' };
-    return labels[bot.login.state] || '正在取码';
-  }
-  if (!bot.online) return bot.awaitingScan ? '待扫码' : '连接中断';
-  return bot.enabled ? '回复已授权' : '待授权';
-}
-
-export function visibleRows(rows, term) {
-  const needle = term.trim().toLocaleLowerCase();
-  return rows.filter(r => [r.name, r.nickname, r.id].some(v => String(v || '').toLocaleLowerCase().includes(needle)));
-}

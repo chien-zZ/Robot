@@ -12,7 +12,7 @@ import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { chatServer, consoleServer } from '../console-api.mjs';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { accountAuth } from '../console-auth.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { temporaryAccess } from '../temporary-access.mjs';
 import { traceDetail } from '../trace-query.mjs';
@@ -69,14 +69,14 @@ export async function fixture(t, prepare, {
       res.end(`data: {"choices":[{"delta":{},"finish_reason":"stop"}]${usage}}\n\ndata: [DONE]\n\n`);
     }
   }).listen(0, '127.0.0.1');
-  let fleet, server, adminServer;
+  let channel, server, adminServer;
   t.after(async () => {
     try {
       for (const listener of [server, adminServer, model]) {
         listener?.closeAllConnections();
         listener?.close();
       }
-      await fleet?.close();
+      await channel?.close();
     } finally {
       uninstall?.();
       rmdirSync(directory);
@@ -97,12 +97,12 @@ export async function fixture(t, prepare, {
   const passes = interview ? temporaryAccess(pool, Buffer.alloc(32, 42)) : undefined;
   const auth = databaseAuth || interview ? accountAuth(accounts, undefined, { now, temporaryAccess: passes }) : memoryAuth;
   await prepare?.(directory, store, admin.id, bob.id);
-  fleet = makeFleet([], directory, store);
-  server = chatServer({ store, channel: fleet.web, auth }).listen(0, '127.0.0.1');
+  channel = webChannel(store);
+  server = chatServer({ store, channel, auth }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   if (passes) {
     adminServer = consoleServer({
-      store, fleet, accounts, auth, tracePool: pool, temporaryAccess: passes, knowledge: store.knowledge,
+      store, channel, accounts, auth, tracePool: pool, temporaryAccess: passes, knowledge: store.knowledge,
     }).listen(0, '127.0.0.1');
     await once(adminServer, 'listening');
   }
@@ -118,7 +118,7 @@ export async function fixture(t, prepare, {
     if (ndjson || progress) headers.set('Accept', progress ? 'application/x-ndjson; progress=1' : 'application/x-ndjson');
     return fetch(site + path, { method, headers, body: raw ?? JSON.stringify(body), signal });
   }
-  return { http, store, server, origin, pool, fleet, cookies: [alice, other], fail: () => upstream.destroy(), connected: connections.next,
+  return { http, store, server, origin, pool, channel, cookies: [alice, other], fail: () => upstream.destroy(), connected: connections.next,
     calls: () => calls, finish(next = 'ALLOW') {
       verdict = next;
       upstream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');

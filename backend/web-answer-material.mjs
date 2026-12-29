@@ -15,7 +15,7 @@ export const clockFailure = state => state.invalidTimeZone ? '时区无效，请
 
 export function noConfirmation(intent) {
   if (intent === 'list_reminders') return '本轮未能读取提醒列表。';
-  return '本轮没有更改提醒。请在私聊中写明具体时间和事项，修改或取消时请指明是哪条提醒。';
+  return '本轮没有更改提醒。请在会话中写明具体时间和事项，修改或取消时请指明是哪条提醒。';
 }
 
 export function failedTurn(state, needsClock, local) {

@@ -282,7 +282,7 @@ for (const protocol of ['chat', 'responses']) {
       const contradiction = JSON.stringify({ ...supported, evidence: 'CONTRADICTED', issue: hidden });
       const traffic = fixture(t, protocol, undefined, (_body, index) => index < 2
         ? packet(protocol, index === 0 ? contradiction : draft, [], { stream: false }) : response());
-      await traced('qq', 'qq-01', 'review', async () => {
+      await traced('web', 'web-chat', 'review', async () => {
         // Share the model session so later requests exercise the pinned JSON response path.
         const modelSession = createModelSession();
         const cooldown = createCooldownStore();

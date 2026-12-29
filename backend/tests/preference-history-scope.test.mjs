@@ -29,8 +29,8 @@ test('an ordinary durable preference can refer to ordinary history while excludi
 
   const memory = conversationMemory(pool);
   const scope = { accountId: account, threadId: legacyThread };
-  assert.deepEqual(await memory.ownRecent(window, ''), stale.toReversed());
-  assert.deepEqual(await memory.ownRecent(window, '', null, scope), [ordinary]);
+  assert.deepEqual(await memory.ownRecent(window), stale.toReversed());
+  assert.deepEqual(await memory.ownRecent(window, null, scope), [ordinary]);
   const history = await memory.history(window, '交通', account, [], null, scope);
   assert.deepEqual(history.filter(message => message.role === 'user').map(message => message.content), [ordinary]);
 
@@ -43,7 +43,7 @@ test('an ordinary durable preference can refer to ordinary history while excludi
     recent.push(JSON.parse(input).本人最近发言);
     return JSON.stringify({ op: 'set', topic: '出行方式', value });
   };
-  const handler = runtime.handler({ reply: { mode: 'model' }, web: { friends: [account] } }, withDeliveryReview(generate));
+  const handler = runtime.handler({ reply: { mode: 'model' } }, withDeliveryReview(generate));
   const submitted = () => handler({ ...conversation, sender: account, id: randomUUID(), text: '以后都这样', webReserved: true,
     turn: { memory: {}, completeSaved: assert.fail }, knowledgeHandoff: { assertAccess() {} } }, text => sent.push(text));
   const sent = [];
@@ -68,7 +68,7 @@ async function preferenceTurn(t, { answer = assert.fail, beforeReview } = {}) {
   const window = JSON.stringify(conversationId(conversation));
   const memory = conversationMemory(pool);
   const profile = { topic: '出行方式', value: '高铁' };
-  await memory.applyPreference(window, account, '', 'seed', { op: 'set', ...profile });
+  await memory.applyPreference(window, account, 'seed', { op: 'set', ...profile });
   await memory.remember(window, '长期出行方式', '已保存。', account, [profile]);
   await memory.remember(window, '普通问答', '你好。');
   const store = openTraceStore(pool);
@@ -81,7 +81,7 @@ async function preferenceTurn(t, { answer = assert.fail, beforeReview } = {}) {
   const turn = { memory: { id }, signal: controller.signal,
     completeSaved: (row, db, answer) => runtime.threads.requests.completeSaved(account, id, request.threadId, row, db, answer),
     authority: { assertAccess: (db, status = 'running') => assertDurableWebAccess(pool, scope, db, status) } };
-  const handle = runtime.handler({ reply: { mode: 'model' }, web: { friends: [account] } }, withDeliveryReview(answer, beforeReview), undefined, 'web');
+  const handle = runtime.handler({ reply: { mode: 'model' } }, withDeliveryReview(answer, beforeReview), undefined, 'web');
   const sent = [];
   return { pool, account, id, window, sent, controller, reminders: runtime.reminders,
     ask: text => handle({ ...conversation, id, text, sender: account, turn, webReserved: true }, message => sent.push(message)),

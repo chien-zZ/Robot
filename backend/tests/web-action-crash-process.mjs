@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { chatServer } from '../console-api.mjs';
 import { accountAuth } from '../console-auth.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { registrations } from './web-action-test-adapters.mjs';
 
@@ -22,8 +22,8 @@ const store = {
     return responder({ reply }, { pool: [scripted] })(...args);
   },
 };
-const fleet = makeFleet([], '.', store);
+const channel = webChannel(store);
 const auth = accountAuth(consoleAccounts(pool));
-const server = chatServer({ store, channel: fleet.web, auth }).listen(0, '127.0.0.1');
+const server = chatServer({ store, channel, auth }).listen(0, '127.0.0.1');
 await once(server, 'listening');
 process.send({ origin: `http://127.0.0.1:${server.address().port}` });

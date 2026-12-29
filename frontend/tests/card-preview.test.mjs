@@ -254,7 +254,7 @@ test('真实管理端与对话端登录页均集成无文字全息卡，切换�
           signedIn = false;
           return json({ ok: true });
         }
-        if (url === '/api/bots') return json([]);
+        if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
         if (url === '/api/chat/threads') return json({ threads: [] });
         if (url === '/api/me/profile') return json({ displayName: null, avatarUrl: null });
         if (url === '/api/chat') return json({ reminders: [] });

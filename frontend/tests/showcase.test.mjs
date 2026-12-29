@@ -94,7 +94,6 @@ test('公开数据含图注、隐藏字段和图片只保留已审核的内容',
   assertNoPrivateKeys(data);
   const assets = JSON.parse(readFileSync(new URL('../src/showcase-assets.json', import.meta.url), 'utf8'));
   const reviewed = {
-    c2: '7df8687331fc36ca882f7b76646d3e08e7caceb1ea8920a8b46e9d34343aa53d',
     c2WebLive: '1406c99c61fcc66cffd377217fcedef50691842eb92649658dd79d3c2f5c7ca6',
   };
   assert.deepEqual(Object.keys(assets).sort(), Object.keys(reviewed));
@@ -275,9 +274,9 @@ test('同题对照保留历史原文、实测截图和未解决的追问问题�
   assert.match(c1Text, /2026年英雄联盟全球总决赛（S16）的冠军是 \*\*BLG/);
   assert.match(c1Text, /预期表现/);
   assert.match(c1Text, /实际表现/);
-  assert.doesNotMatch(c1Text, /c1-search-review-wechat\.png|s赛的冠军是哪只队伍/, 'C1 must not conflate unrelated WeChat screenshot');
+  assert.doesNotMatch(c1Text, /s赛的冠军是哪只队伍/, 'C1 must keep exact paired question');
   assert.equal(document.querySelector('.compare-shot img'), null);
-  assert.equal(blobs.length, 2);
+  assert.equal(blobs.length, 1);
 
   // Switch to C2 and verify before/after + documented unstable follow-up
   findButton(document, 'C2').click();
@@ -350,12 +349,12 @@ test('修复历史按日期整理，并区分修复前实测与修复后模拟',
   assert.match(historyText, /提醒可以直接改时间/);
   assert.match(historyText, /改到12:10/);
   assert.match(historyText, /看比赛结果时可以核对出处/);
-  assert.match(historyText, /QQ 和微信都支持，各自窗口分开记/);
+  assert.match(historyText, /不同会话分开记/);
   assert.equal(document.querySelector('.history-try'), null, 'history cards should stay concise without repetitive try-it panels');
   assert.doesNotMatch(
     historyText,
-    /首字超时|渠道|流式|过滤思考段|候选模型|QQ 与微信共用|不再漏出|不会直接断掉|到时间会自动弹出/,
-    'visible history copy must use plain user language without engineering jargon or misleading cross-platform claims',
+    /首字超时|渠道|流式|过滤思考段|候选模型|不再漏出|不会直接断掉|到时间会自动弹出/,
+    'visible history copy must use plain user language without engineering jargon or misleading claims',
   );
   for (const item of items) {
     assert.ok(item.querySelector('.history-title')?.textContent.trim().length >= 5);
@@ -382,13 +381,13 @@ test('修复历史可用键盘切换三个展示标签', async t => {
   }
 });
 
-test('仅年份案例两张截图使用声明式原生 HTML auto popover 就地预览并保留图注', async () => {
+test('仅年份案例网页截图使用声明式原生 HTML auto popover 就地预览并保留图注', async () => {
   const { dom, blobs } = createShowcaseDom();
   const { window } = dom;
   const { document } = window;
   const expected = [
     { id: 'C1', shots: 0, kinds: [], mustMatch: [/T1/, /证据边界说明/] },
-    { id: 'C2', shots: 2, kinds: ['原始对话截图', '新录网页截图'], mustMatch: [/头像已脱敏/, /网页实测/, /本轮无法确认实时时间/] },
+    { id: 'C2', shots: 1, kinds: ['新录网页截图'], mustMatch: [/网页实测/, /本轮无法确认实时时间/] },
     { id: 'C3', shots: 0, kinds: [], mustMatch: [/读书会预算最初是多少元？/, /没有记录/, /3100元/, /评测范围与局限/] },
   ];
   try {
@@ -398,7 +397,7 @@ test('仅年份案例两张截图使用声明式原生 HTML auto popover 就地�
     assert.equal(document.querySelectorAll('.case-rail-item').length, 18);
     assert.equal(document.querySelector('.showcase-intro'), null, 'cases intro boilerplate should be removed');
     assert.match(document.querySelector('#showcase-cases-heading')?.textContent || '', /对话测试案例（18 组）/);
-    assert.equal(blobs.length, 2, 'only the audited pair of images should be loaded');
+    assert.equal(blobs.length, 1, 'only the audited web image should be loaded');
     assert.ok(blobs.every(b => b.type === 'image/png' && b.size > 5000));
 
     let triggerCount = 0;
@@ -413,7 +412,6 @@ test('仅年份案例两张截图使用声明式原生 HTML auto popover 就地�
       const stageText = stage.textContent;
       for (const pattern of spec.mustMatch) assert.match(stageText, pattern, `${spec.id} should match ${pattern}`);
       assert.doesNotMatch(stageText, /60e6a0cf-0331-44c2-a9b3-fadb3f964b41|731648f8-b6d7-48e5-ae50-d86ab14fda4c/);
-      assert.doesNotMatch(stageText, /\["qq","robot"/);
 
       const triggers = [...stage.querySelectorAll('button.showcase-shot-trigger')];
       assert.equal(triggers.length, spec.shots, `${spec.id} should render ${spec.shots} popover trigger(s)`);
@@ -455,7 +453,7 @@ test('仅年份案例两张截图使用声明式原生 HTML auto popover 就地�
         triggerCount += 1;
       }
     }
-    assert.equal(triggerCount, 2, 'both evidence images should bind declarative auto popovers');
+    assert.equal(triggerCount, 1, 'audited evidence image should bind declarative auto popover');
     assert.equal(window.history.state?.__echoShowcaseReturn, undefined, 'no navigation history snapshot plumbing should remain');
   } finally {
     window.close();

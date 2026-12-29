@@ -1,7 +1,7 @@
 import { applicationPool } from './application-postgres.mjs';
 import { legacyAccountAuth, accountFixture, loginCookie } from './account-fixtures.mjs';
 import { modelConnections } from './model-connection-fixture.mjs';
-import { verdictText } from './review-packets.mjs';
+import { verdictText, knowledgeProof } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { installTracing, openTraceStore } from '../agent-trace.mjs';
 import { chatServer, consoleServer } from '../console-api.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { poolCooldown, resetPoolCooldown } from '../model-pool.mjs';
 import { replyRuntime, responder } from '../reply.mjs';
@@ -109,14 +109,14 @@ async function assertSwitch(db, reason, protocol, purposes) {
   if (bodies) assert.match(bodies, /\[redacted\]/u);
 }
 
-async function botTurn(t, pool, platform, text, settings = reply, knowledge) {
-  const cfg = { reply: settings, [platform]: { friends: ['friend'] } };
+async function requestTurn(t, pool, text, settings = reply, knowledge) {
+  const cfg = { reply: settings };
   const answer = responder(cfg, { pool, knowledge });
   const runtime = replyRuntime(await applicationPool(t));
   const handle = runtime.handler(cfg, (text, _cfg, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
   try {
-    await handle({ platform, account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend', id: 'turn', text },
+    await handle({ platform: 'web', account: 'web-chat', kind: 'friend', chat: 'friend', sender: 'friend', id: 'turn', text },
       text => sent.push(text));
     return sent;
   } finally {
@@ -136,12 +136,12 @@ async function webTurn(t, pool, question, connections = modelConnections()) {
   const store = { pool: await applicationPool(t), model: () => reply,
     answer: connections.observe((_settings, ...args) => answer(...args)) };
   const dir = mkdtempSync(join(tmpdir(), 'robot-pool-web-'));
-  const fleet = makeFleet([], dir, store);
+  const channel = webChannel(store);
   t.after(async () => {
-    await fleet.close();
+    await channel.close();
     rmdirSync(dir);
   });
-  const origin = await listen(t, chatServer({ store, channel: fleet.web, auth: await legacyAccountAuth(store.pool) }));
+  const origin = await listen(t, chatServer({ store, channel, auth: await legacyAccountAuth(store.pool) }));
   const response = await post(origin, '/api/chat', { question }, { Accept: 'application/x-ndjson', Cookie: await loginCookie(origin) });
   assert.equal(response.status, 200);
   const frames = [];
@@ -157,13 +157,13 @@ async function webTurn(t, pool, question, connections = modelConnections()) {
 }
 
 const modelError = { error: { message: `上游故障 ${fakeKeys.join(' ')}` } };
-for (const [status, headers, reason, cooldownMs, platform] of [
-  [503, {}, 'http_503', 60000, 'qq'],
-  [429, { 'Retry-After': '12' }, 'http_429', 12000, 'wechat'],
-  [401, {}, 'http_401', 300000, 'qq'],
-  [200, {}, 'upstream_error_payload', 60000, 'wechat'],
+for (const [status, headers, reason, cooldownMs] of [
+  [503, {}, 'http_503', 60000],
+  [429, { 'Retry-After': '12' }, 'http_429', 12000],
+  [401, {}, 'http_401', 300000],
+  [200, {}, 'upstream_error_payload', 60000],
 ]) {
-  test(`${platform} 起手 ${reason} 后整轮锁定备选并脱敏`, options, async t => {
+  test(`网页起手 ${reason} 后整轮锁定备选并脱敏`, options, async t => {
     const path = await traces(t);
     const a = await upstream(t, 'primary', 'responses', (_, res) => json(res, modelError, status, headers));
     const answerText = `备选正文 ${fakeKeys.join(' ')}`;
@@ -175,8 +175,8 @@ for (const [status, headers, reason, cooldownMs, platform] of [
       chat(res, [{ type: 'thinking', text: '隐藏' }, { type: 'text', text: answerText }]);
     });
     const started = Date.now();
-    assert.deepEqual(await botTurn(t, [{ ...a.candidate, reasoningEffort: 'low' }, { ...b.candidate, reasoningEffort: 'high' }],
-      platform, '以后帮我推荐一下午饭？'), [answerText]);
+    assert.deepEqual(await requestTurn(t, [{ ...a.candidate, reasoningEffort: 'low' }, { ...b.candidate, reasoningEffort: 'high' }],
+      '以后帮我推荐一下午饭？'), [answerText]);
     assert.deepEqual([a.requests.length, b.requests.length], [2, 3]);
     assert.equal(a.requests[0].reasoning.effort, 'low');
     assert.ok(b.requests.every(body => body.reasoning_effort === 'high'));
@@ -224,13 +224,13 @@ test('知识库起手切换后在备选完成带引用回答与审核', options,
     assert.equal(material.question, question);
     assert.deepEqual(material.evidence.map(({ id, excerpt }) => [id, excerpt]), [['S1', excerpt]]);
     if (system.startsWith('审核草稿')) {
-      assert.equal(material.draft, `${excerpt} [S1]。 ${fakeKeys[1]}`);
-      return chat(res, JSON.stringify({
+      assert.equal(material.draft, `${excerpt} [S1]。`);
+      return chat(res, JSON.stringify(knowledgeProof({
         policy: 'PASS', evidence: 'SUPPORTED', issue: '', sourceIds: ['S1'], needsSearch: false, query: '',
         requirements: [{ fact: '审批期限', status: 'SUPPORTED', answer: `${excerpt} [S1]`, proof: [{ id: 'S1', quote: excerpt }] }],
-      }));
+      })));
     }
-    chat(res, `${excerpt} [S1]。 ${fakeKeys[1]}`);
+    chat(res, `${excerpt} [S1]。`);
   });
   const path = await traces(t);
   let validated = 0;
@@ -249,8 +249,8 @@ test('知识库起手切换后在备选完成带引用回答与审核', options,
       return true;
     },
   };
-  const [text] = await botTurn(t, [a.candidate, b.candidate], 'qq', question, { ...reply, mode: 'knowledge' }, knowledge);
-  assert.match(text, /审批期限为三天.*\[1\][\s\S]+规则\.txt/u);
+  const [text] = await requestTurn(t, [a.candidate, b.candidate], question, { ...reply, mode: 'knowledge' }, knowledge);
+  assert.match(text, /审批期限为三天.*\[1\][\s\S]+规则\\\.txt/u);
   assert.deepEqual([a.requests.length, b.requests.length], [2, 2]);
   assert.equal(validated, a.requests.length + b.requests.length + 1);
   await assertSwitch(path, 'http_503', 'chat', ['knowledge_answer', 'audit']);
@@ -324,10 +324,10 @@ test('全冷却时优先尝试最早到期候选，仍失败则使用标准兜�
   const a = await upstream(t, 'primary', 'chat', (_, res) => { order.push('primary'); json(res, modelError, 401); });
   const b = await upstream(t, 'backup', 'responses', (_, res) => { order.push('backup'); json(res, modelError, 429, { 'Retry-After': '12' }); });
   const pool = [a.candidate, b.candidate];
-  assert.deepEqual(await botTurn(t, pool, 'qq', '你好'), [replyFallback.service]);
+  assert.deepEqual(await requestTurn(t, pool, '你好'), [replyFallback.service]);
   assert.deepEqual(order, ['primary', 'backup']);
   assert.ok(poolCooldown.until(a.candidate) > poolCooldown.until(b.candidate) && poolCooldown.until(b.candidate) > Date.now());
-  assert.deepEqual(await botTurn(t, pool, 'qq', '你好'), [replyFallback.service]);
+  assert.deepEqual(await requestTurn(t, pool, '你好'), [replyFallback.service]);
   assert.deepEqual(order, ['primary', 'backup', 'backup', 'primary']);
 });
 
@@ -336,7 +336,7 @@ async function consoleStore(t) {
 }
 
 async function modelConsole(t, store) {
-  const origin = await listen(t, consoleServer({ fleet: { ids: ['test-slot'] }, store, auth: accountFixture().auth }));
+  const origin = await listen(t, consoleServer({ store, auth: accountFixture().auth }));
   const Cookie = await loginCookie(origin);
   return (path, data) => data === undefined
     ? fetch(origin + path, { headers: { Cookie }, signal: AbortSignal.timeout(8000) })
@@ -417,12 +417,6 @@ test('模型设置 422 返回原文及结构化字段，拒绝时不泄露密钥
   const legacyModelError = { message: '请输入有效的模型名称', field: 'model', candidateIndex: 0 };
   await checkError(await save({ ...first, pool: undefined, model: '' }), 422, legacyModelError);
   await checkError(await probe({ ...first, model: '' }), 422, legacyModelError);
-  await checkError(await request('/api/bots/test-slot/toggle', { enabled: 'true', apiKey: fakeKeys[0] }), 422, {
-    message: '请选择开启或关闭',
-  });
-  await checkError(await request('/api/bots/test-slot/clear-memory', { apiKey: fakeKeys[1] }), 422, {
-    message: '请确认清理记忆',
-  });
   assert.deepEqual(await store.model(), before);
 });
 

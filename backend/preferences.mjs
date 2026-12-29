@@ -76,13 +76,12 @@ export async function preferenceIntent(text, prefs, recent, classify) {
   return clarify;
 }
 
-export async function preparePreference(event, window, memory, complete, { prefix, ordinaryScope, storage, signal }) {
-  const text = (event.text ?? '').trim();
-  const input = prefix ? text.replace(/^@\S+\s+/u, '') : text;
+export async function preparePreference(event, window, memory, complete, { ordinaryScope, storage, signal }) {
+  const input = (event.text ?? '').trim();
   const snapshot = db => memory.profiles.snapshot(window, event.sender, db);
   const defaults = await storage(snapshot);
   const prefs = defaults.map(({ topic, value }) => ({ topic, value }));
-  const readRecent = db => memory.recentTurns(window, prefix, event.turn?.previous?.row, ordinaryScope, db);
+  const readRecent = db => memory.recentTurns(window, event.turn?.previous?.row, ordinaryScope, db);
   let sources;
   const recent = async () => (sources = await storage(readRecent)).map(row => row.text);
   const action = await preferenceIntent(input, prefs, recent, (data, instructions) => complete(data, instructions, 'preference'));
@@ -98,7 +97,7 @@ export async function preparePreference(event, window, memory, complete, { prefi
     }
     if (clearsTrace) return clearTraceScope(traceScope(window), db, signal);
   };
-  const pendingPreference = db => memory.applyPreference(window, event.sender, prefix, event.id, { ...action, originTurn },
+  const pendingPreference = db => memory.applyPreference(window, event.sender, event.id, { ...action, originTurn },
     { db, signal, beforeApply });
   return { action, pendingPreference, preferenceIdentity: [action.op, action.topic, action.value, before, sources] };
 }

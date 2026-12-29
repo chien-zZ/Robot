@@ -16,9 +16,9 @@ const writeTables = {
   tickets: 'travel_sandbox_tickets', reminders: 'private_reminders', preferences: 'preferences', documents: 'documents',
 };
 
-async function uploadKnowledge(t, { store, pool, fleet }, document) {
+async function uploadKnowledge(t, { store, pool, channel }, document) {
   const auth = accountAuth(consoleAccounts(pool));
-  const client = await accountClient(t, consoleServer({ auth, knowledge: store.knowledge, store, fleet }));
+  const client = await accountClient(t, consoleServer({ auth, knowledge: store.knowledge, store, channel }));
   const cookie = await loginCookie(client.origin);
   const query = new URLSearchParams({ filename: document.filename, visibility: 'workspace' });
   const response = await client.request(`/api/knowledge/documents?${query}`, { method: 'POST', cookie,

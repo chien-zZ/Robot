@@ -114,8 +114,8 @@ async function prepareRoot(root, database, settings) {
   await access(python);
   await mkdir(join(backend, 'console-db'), { recursive: true });
   await mkdir(join(backend, 'knowledge'));
-  await mkdir(join(root, '.qq-console'));
-  await writeFile(join(root, '.qq-console', 'settings.json'), JSON.stringify(settings));
+  await mkdir(join(root, '.echo-console'));
+  await writeFile(join(root, '.echo-console', 'settings.json'), JSON.stringify(settings));
   await writeFile(join(backend, 'console-db', 'database-name.json'), JSON.stringify(database));
   await symlink(dirname(dirname(python)), join(backend, 'knowledge', '.venv'), 'junction');
 }
@@ -142,12 +142,12 @@ export async function startNormalConsole(t, { database, password }, databasePort
   });
   const [port, webChatPort] = await consolePorts();
   await prepareRoot(root, database, { port, webChatPort, databasePort, databasePassword: password,
-    key: randomBytes(32).toString('hex'), slots: [], wechat: false });
+    key: randomBytes(32).toString('hex') });
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => /^(path|systemroot|windir|temp|tmp|tmpdir)$/iu.test(name)));
   const loader = new URL('./normal-console-loader.mjs', import.meta.url);
   child = spawn(process.execPath, ['--import', loader.href, join('backend', 'console.mjs')], { cwd: root, windowsHide: true, env: {
-    ...env, ROBOT_WEB_CHAT: '1', PGSSLMODE: 'disable', PGGSSENCMODE: 'disable', PYTHONNOUSERSITE: '1', PYTHONUTF8: '1',
+    ...env, PGSSLMODE: 'disable', PGGSSENCMODE: 'disable', PYTHONNOUSERSITE: '1', PYTHONUTF8: '1',
     PYTHONDONTWRITEBYTECODE: '1', MYPROJECT_KB_SERVICE_TOKEN: serviceToken,
     MYPROJECT_KB_MODEL_ENV_FILE: join(root, 'absent-model-settings.env'),
     MYPROJECT_KB_CHAT_ENABLED: 'false', MYPROJECT_KB_EMBEDDING_ENABLED: 'false',

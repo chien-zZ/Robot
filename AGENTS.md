@@ -1,6 +1,6 @@
 # AGENTS.md — AI development rules (`回声`)
 
-> `回声` (`Robot`): Web chat and WeChat only (§B0).
+> `回声` (`Robot`): Web application (§B0).
 >
 > **Enforcement tags** (required for MUST rules): `S` static check · `T` test · `A` prior human approval · `R` post-hoc audit.
 
@@ -65,7 +65,7 @@
 - 7.2 A new or changed layout MUST first fix the main task, single visual focus, region roles and wide/narrow reading order. Brand and core navigation/toolbar items MUST fit one line; rare actions MUST NOT take focus; buttons MUST be grouped by scope (page/list/object) with clear primary, secondary and destructive roles. [enforce: A+R]
 - 7.3 Before UI edits, MUST list rules and acceptance items. Render affected pages in a real browser at desktop and narrow widths with representative, empty and error states. Save screenshots in `tmp/` and inspect by eye. Report paths and check for unintended Chinese label/button wraps, harsh borders or fixed-height inner scroll boxes. Check size/radius balance and surface hierarchy. Both visual review and §4.5 MUST pass. [enforce: R]
 - 7.4 **Orchestrator** (`gpt-6.3-astra`) leads, splits work, sets contracts backend first, delegates and accepts. Write only `AGENTS.md`, `handoff.md`, `_bmad-output/` (from subagent reports), `scripts/delegate.py`, `scripts/check_*.py`. Never commit or push. Delegate what and why. Relay UI requests without design input. Review host results, screenshots and diffs. Report only observed symptoms. Answer via `--resume`. Escalate only L2/L3, §B2 or requirement trade-offs. Report CLI failure. No fallback or takeover. [enforce: S+R]
-- 7.5 **Backend Codex** (`gpt-6.3-astra`, effort high), `python scripts/delegate.py backend "<task>"`: scope `backend/` `docs/` `README.md` `start.sh` `local-dev.mjs` `compose.wechat.yaml`, runtime `scripts/`, `tmp/`. [enforce: S]
+- 7.5 **Backend Codex** (`gpt-6.3-astra`, effort high), `python scripts/delegate.py backend "<task>"`: scope `backend/` `docs/` `README.md` `start.sh` `local-dev.mjs` `.gitignore`, runtime `scripts/`, `tmp/`. [enforce: S]
 - 7.6 **Frontend Antigravity** (`gemini-4-neon-high`, effort high), `python scripts/delegate.py frontend "<task>"`: owns UI design and code and §7.1–7.3; scope `frontend/` `tmp/`; `--interactive` for approvals. [enforce: S]
 - 7.7 `delegate.py` MUST fail out-of-scope writes (exit 3), rerun role §4.5 checks on host, resume the recorded session with failures ≤ 2 times (exit 5) and save each diff as `tmp/delegate/<stamp>-<role>.patch` for `git apply -R`. [enforce: S]
 
@@ -84,13 +84,13 @@
 | P09 | Baseline file | `quality-baseline.json` |
 | P10 | Controlled operations | §B2 |
 | P11 | Sources of truth | §B1 |
-| P12 | Chains needing non-mock tests | knowledge batch import writes and overwrite permission · model pool failover · message dedup and allow-list triggers · console-db Alembic chain |
+| P12 | Chains needing non-mock tests | knowledge batch import writes and overwrite permission · model pool failover · Web request deduplication and access checks · console-db Alembic chain |
 | P13 | Contracts and consumers | §B3 |
 
 ## Appendix B Project
 
-- **B0 Product**: Design for web chat first (`frontend/chat.html`: streaming, tools, memory, review, trace). All future channel development is limited to web chat and one personal WeChat account. WeChat reuses chat with allow-lists and @-mention triggers. Shared: admin console (`frontend/index.html`); knowledge base (`backend/knowledge`) for an employee assistant: travel, expense, HR rules (public PRC rules + a fictional firm's); no answer beyond evidence; travel expense demo. Legacy names (`myproject_kb`, `MYPROJECT_KB_*`, `.qq-console`) stay until a rename plan is approved.
-- **B1 Sources of truth**: `backend/console-db/database-name.json` names the application PostgreSQL database (`echo_console`). The Alembic graph in `backend/console-db/` owns accounts, chat history, channel state, deduplication, reminders, tracing, knowledge documents, pgvector embeddings, workflows and travel tickets. Deployment configuration and external bridge login volumes have separate owners. Frontend state is derived; `.env` is deployment config; browsers never store model keys; build output and `tmp/` are derived or evidence.
-- **B2 Controlled operations**: `alembic upgrade/downgrade` · deleting Postgres volumes or `.qq-console/` data · rewriting existing `backend/console-db/versions/` scripts · changing `.env` or model keys · sending real chat or knowledge text to a real model endpoint · `git reset --hard` / `push --force` · deleting acceptance evidence.
-- **B3 Contracts and consumers**: backend HTTP API (`console-api.mjs`, knowledge `http_contract.py`) → frontend `*-api.js` → tests on both ends; knowledge Python interface → `knowledge-runtime.mjs` → web chat / WeChat; models → Alembic → PostgreSQL integration tests.
+- **B0 Product**: Web chat (`frontend/chat.html`: streaming, tools, memory, review, trace). Administration: admin console (`frontend/index.html`); knowledge base (`backend/knowledge`) for an employee assistant: travel, expense, HR rules (public PRC rules + a fictional firm's); no answer beyond evidence; travel expense demo. Legacy names (`myproject_kb`, `MYPROJECT_KB_*`) stay until a rename plan is approved.
+- **B1 Sources of truth**: `backend/console-db/database-name.json` names the application PostgreSQL database (`echo_console`). The Alembic graph in `backend/console-db/` owns accounts, chat history, deduplication, reminders, tracing, knowledge documents, pgvector embeddings, workflows and travel tickets. Deployment configuration is managed separately. Frontend state is derived; `.env` is deployment config; browsers never store model keys; build output and `tmp/` are derived or evidence.
+- **B2 Controlled operations**: `alembic upgrade/downgrade` · deleting Postgres volumes or private deployment data · rewriting existing `backend/console-db/versions/` scripts · changing `.env` or model keys · sending real chat or knowledge text to a real model endpoint · `git reset --hard` / `push --force` · deleting acceptance evidence.
+- **B3 Contracts and consumers**: backend HTTP API (`console-api.mjs`, knowledge `http_contract.py`) → frontend `*-api.js` → tests on both ends; knowledge Python interface → `knowledge-runtime.mjs` → web chat; models → Alembic → PostgreSQL integration tests.
 - **B4 Required reading**: UI/style → `~/.codex/skills/taste/SKILL.md` and `~/.codex/skills/apple-hig-web-design/SKILL.md`; components → also `~/.codex/skills/taste/component-taste.md`; scope or runtime → `README.md`, `docs/local-console.md`; models or migrations → `backend/console-db/`, `backend/knowledge/src/myproject_kb/`.

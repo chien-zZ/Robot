@@ -1,16 +1,21 @@
 """Explicit admin database cutover. Run before Alembic, with application writers stopped."""
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 
-from setup_console import DATABASE_VOLUME, PROJECT, STATE, database_config, database_name, prepare, write_compose
+from setup_console import DATABASE_VOLUME, PGDATA, PROJECT, STATE, database_config, database_name, prepare, verify_database_mount
 
-LEGACY_DATABASE = "qq_console"
-PGDATA = "/var/lib/postgresql/data"
+LEGACY_DATABASE = os.environ.get("ECHO_PREVIOUS_DATABASE") or None
+if LEGACY_DATABASE and (
+    not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", LEGACY_DATABASE)
+    or LEGACY_DATABASE in {"postgres", "template0", "template1", database_name()}
+):
+    raise SystemExit("请核实 ECHO_PREVIOUS_DATABASE，仅允许指定不同的原应用库名。")
 PROJECT_LABEL = "com.docker.compose.project"
 BOOTSTRAP_LABEL = "io.robot.console.bootstrap"
 IDENTITY = "SELECT system_identifier::text || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_control_system()"
@@ -25,7 +30,7 @@ def text(*args):
     return docker(*args, stdout=subprocess.PIPE).stdout.decode("utf-8").strip()
 
 
-def database_volume(settings_path, marker, volume_name):
+def database_volume(settings_path, marker, volume_name, *, initialize=False):
     volumes = text("volume", "ls", "--format", "{{.Name}}").splitlines()
     token = marker.read_text(encoding="ascii").strip() if marker.exists() else None
     if volume_name not in volumes:
@@ -34,6 +39,10 @@ def database_volume(settings_path, marker, volume_name):
             name.startswith(f"{PROJECT}_") for name in volumes
         ):
             raise SystemExit("已有管理台缺少数据库卷；请恢复原卷，部署不会创建替代卷。")
+        if LEGACY_DATABASE:
+            raise SystemExit("指定了原库名，不能初始化新存储。")
+        if not initialize and not token:
+            raise SystemExit("未选择已有存储。请设置 ECHO_CONSOLE_DIR，只有全新安装可使用 --initialize。")
         if not token:
             token = secrets.token_hex(24)
             with marker.open("x", encoding="ascii") as stream:
@@ -85,7 +94,7 @@ def container_identity(container):
         if result.returncode == 0:
             return text("exec", container, "psql", "-XwAt", "-U", "postgres", "-d", "postgres", "-c", IDENTITY)
         time.sleep(2)
-    raise SystemExit("数据库尚未就绪，请查看 docker compose -f .qq-console/compose.json logs database。")
+    raise SystemExit("数据库尚未就绪，请查看 所选配置目录的 database 服务日志。")
 
 
 def validate_archive(container, archive):
@@ -93,7 +102,7 @@ def validate_archive(container, archive):
         docker("exec", "-i", container, "pg_restore", "--exit-on-error", "--file=/dev/null", stdin=stream)
 
 
-def backup(container, database=LEGACY_DATABASE, destination=None):
+def backup(container, database, destination=None):
     directory = destination.parent if destination else STATE / "backups"
     directory.mkdir(mode=0o700, exist_ok=True)
     # A completed file is published only after successful dump and full archive read.
@@ -144,7 +153,7 @@ def reconcile_database(connection, canonical, identity, make_backup, fresh, quie
     current = names()
     if set(current) == {canonical}:
         return current[canonical]
-    if set(current) != {LEGACY_DATABASE} or fresh:
+    if not LEGACY_DATABASE or set(current) != {LEGACY_DATABASE} or fresh:
         raise SystemExit(f"数据库名称状态不符合预期（现有：{', '.join(sorted(current)) or '无'}）；请核对原卷与备份。")
     oid = current[LEGACY_DATABASE]
     quiesce()
@@ -163,7 +172,7 @@ def reconcile_database(connection, canonical, identity, make_backup, fresh, quie
     return oid
 
 
-def deploy_database(mode="deploy", run_upgrade=None):
+def deploy_database(mode="deploy", run_upgrade=None, *, initialize=False):
     import psycopg
 
     STATE.mkdir(mode=0o700, exist_ok=True)
@@ -171,13 +180,13 @@ def deploy_database(mode="deploy", run_upgrade=None):
     marker = STATE / "database.bootstrap"
     try:
         _, volume_name = database_config()
-        fresh = database_volume(settings_path, marker, volume_name)
+        fresh = database_volume(settings_path, marker, volume_name, initialize=initialize)
         if not fresh and not (STATE / "compose.json").is_file():
             raise SystemExit("已有管理台缺少 compose.json；请从备份恢复原配置和数据库镜像。")
-        if not settings_path.is_file():
+        if (STATE / "compose.json").is_file() and mode != "daily":
+            verify_compose_volume(volume_name)
+        if not settings_path.is_file() or mode != "daily":
             prepare()
-        elif mode != "daily":
-            write_compose(json.loads(settings_path.read_text(encoding="utf-8")))
         settings = json.loads(settings_path.read_text(encoding="utf-8"))
         canonical = database_name()
         verify_compose_volume(volume_name)
@@ -195,7 +204,7 @@ def deploy_database(mode="deploy", run_upgrade=None):
                 run_upgrade(maintenance, options, canonical, identity, container, fresh)
                 marker.unlink(missing_ok=True)
                 return
-            oid = reconcile_database(maintenance, canonical, identity, lambda _oid: backup(container), fresh)
+            oid = reconcile_database(maintenance, canonical, identity, lambda _oid: backup(container, LEGACY_DATABASE), fresh)
             with psycopg.connect(dbname=canonical, **options) as target:
                 if target.execute(IDENTITY).fetchone()[0] != identity or target.execute(
                     "SELECT oid FROM pg_database WHERE datname = current_database()"
@@ -214,11 +223,9 @@ def deploy_database(mode="deploy", run_upgrade=None):
 def verify_compose_volume(volume_name):
     config = json.loads(text(*COMPOSE, "config", "--format", "json"))
     volume = config.get("volumes", {}).get("database", {})
-    mounts = config.get("services", {}).get("database", {}).get("volumes", [])
+    verify_database_mount(config.get("services", {}).get("database", {}))
     external_ok = volume_name == DATABASE_VOLUME or volume.get("external") is True
-    if volume.get("name") != volume_name or not external_ok or not any(
-        mount.get("type") == "volume" and mount.get("source") == "database" and mount.get("target") == PGDATA for mount in mounts
-    ):
+    if volume.get("name") != volume_name or not external_ok:
         raise SystemExit("Compose 数据库配置和已校验的数据卷不匹配；未启动数据库容器。")
 
 

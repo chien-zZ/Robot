@@ -4,7 +4,6 @@
 @import './chat-account.css';
 @import './auth.css';
 @import './confirmation.css';
-@import './history.css';
 @import './knowledge.css';
 @import './knowledge-explorer.css';
 @import './knowledge-batch.css';
@@ -224,11 +223,11 @@ small, .mono { color: var(--text-secondary); }
 }
 
 @media (forced-colors: active) {
-  .masthead nav a[aria-current]:not(:focus-visible), .robot-select[aria-pressed=true]:not(:focus-visible) {
+  .masthead nav a[aria-current]:not(:focus-visible) {
     outline: 1px solid SelectedItem;
     outline-offset: -2px;
   }
-  .panel, .list, .account-list, .login-card, .confirmation, .chat-history {
+  .panel, .list, .login-card, .confirmation {
     border: 1px solid CanvasText;
   }
 }
@@ -241,7 +240,7 @@ small, .mono { color: var(--text-secondary); }
   padding: var(--space-xl) var(--workspace-gutter);
 }
 
-.page-heading, .section-label, .actions, .toolbar, .scan {
+.page-heading, .section-label, .actions, .toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-md);

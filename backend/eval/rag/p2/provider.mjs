@@ -13,7 +13,7 @@ export function select(settings) {
   return { candidate, encrypted: selected.secret, policy: settings.agentPolicy };
 }
 
-export async function configured(path = new URL('../../../../.qq-console/settings.json', import.meta.url)) {
+export async function configured(path) {
   const { settings } = loadConsoleSettings(path, { webChatEnabled: false });
   const pool = createConsolePool(settings);
   try {

@@ -12,12 +12,12 @@ import {
   knownLabel,
 } from './execution-format.js';
 
-const platforms = { qq: 'QQ', wechat: '微信', web: '网页', console: '管理台', knowledge: '知识库' };
+const platforms = { web: '网页', console: '管理台', knowledge: '知识库' };
 const statuses = {
   ...MCP_STATUS_LABELS,
   ...AUDIT_VERDICT_LABELS,
   approved: '审核通过', needs_knowledge: '需检索知识库',
-  confirmed: '平台已确认', rejected: '平台拒绝', unconfirmed: '送达未确认', accepted: '微信服务已受理',
+  confirmed: '已确认', rejected: '已拒绝', unconfirmed: '送达未确认', accepted: '服务已受理',
   queued: '已进入发送队列', submitting: '正在提交发送', http_response: '已返回网页响应',
   authorization_changed: '授权已变更', not_authorized: '未获回复授权', not_eligible: '不符合触发条件',
   duplicate: '重复事件', blocked: '审核未通过', timeout: '模型超时', network_error: '模型网络错误',
@@ -86,15 +86,15 @@ function filterForm(query) {
   const form = el('form', null, 'panel trace-filters');
   const platform = el('select');
   platform.name = 'platform';
-  for (const [value, text] of [['', '全部平台'], ...Object.entries(platforms)]) {
+  for (const [value, text] of [['', '全部来源'], ...Object.entries(platforms)]) {
     const option = el('option', text);
     option.value = value;
     platform.append(option);
   }
   platform.value = query.get('platform') ?? '';
-  const platformLabel = el('label', '平台');
+  const platformLabel = el('label', '来源');
   platformLabel.append(enhanceSelect(platform, { guardStationaryPointer: true }));
-  form.append(platformLabel, filterField('slot', '实例', 'qq-01', query));
+  form.append(platformLabel, filterField('slot', '实例', 'web', query));
 
   const advanced = el('div', null, 'trace-advanced');
   advanced.id = 'trace-advanced-filters';
@@ -142,7 +142,7 @@ function filterForm(query) {
 function traceTable(rows, query) {
   const table = el('table');
   const head = el('tr');
-  for (const title of ['开始时间', '平台 / 实例', '结果', '追踪编号']) {
+  for (const title of ['开始时间', '来源 / 实例', '结果', '追踪编号']) {
     const th = el('th', title);
     th.scope = 'col';
     head.append(th);

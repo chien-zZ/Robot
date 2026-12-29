@@ -168,7 +168,7 @@ async function replyAfterApproval(t, protocol, verdict, failSave) {
   const runtime = replyRuntime({ query, connect: async () => ({ query, release() {} }) });
   t.after(() => runtime.close());
   const cooldown = createCooldownStore();
-  const handler = runtime.handler({ web: { friends: ['reader'] }, reply: { mode: 'model' } },
+  const handler = runtime.handler({ reply: { mode: 'model' } },
     (text, config, history, rules, options) => f.model.answer(text, history, rules, { ...options, cooldown }), reviewReply);
   const checks = [];
   f.checkpoint.verifyStatus = (db, effects) => {

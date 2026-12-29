@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { accountAuth } from '../console-auth.mjs';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { chatServer } from '../console-api.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { toolSuccess } from '../tool-result.mjs';
 import { passages } from './knowledge-handoff-fixture.mjs';
@@ -62,8 +62,8 @@ const store = {
         ...(fixture && { now: fixture.now }) });
   },
 };
-const fleet = makeFleet([], directory, store);
+const channel = webChannel(store);
 const auth = accountAuth(consoleAccounts(pool));
-const server = chatServer({ store, channel: fleet.web, auth }).listen(0, '127.0.0.1');
+const server = chatServer({ store, channel, auth }).listen(0, '127.0.0.1');
 await once(server, 'listening');
 process.send(`http://127.0.0.1:${server.address().port}`);

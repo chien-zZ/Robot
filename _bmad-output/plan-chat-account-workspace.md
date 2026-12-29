@@ -30,7 +30,7 @@ A signed-in web user can start an independent conversation, resume a previous on
 
 ## Code map and implementation
 
-- Reuse `backend/console-fleet.mjs`, `conversation.mjs`, `reply.mjs` and `web-chat.mjs` for account-owned SQLite threads, existing conversation memory, stream revisions and reminder delivery.
+- Reuse `backend/web-channel.mjs`, `conversation.mjs`, `reply.mjs` and `web-chat.mjs` for account-owned SQLite threads, existing conversation memory, stream revisions and reminder delivery.
 - Extend the shared routes in `backend/console-api.mjs`, `console-auth.mjs` and `console-accounts.mjs` for self-service. Use a new PostgreSQL revision. Preserve prior revisions and existing edits. Do not run B2 operations.
 - Reuse `frontend/chat.html`, `src/chat.js`, `src/chat-ui.jsx`, `src/auth.js`, the existing XProvider, markdown renderer, welcome, sender and showcase. Update `frontend/dev.mjs` to match the API and use separate modules for new concerns.
 - Refresh based on the current selected conversation. Handle account changes, aborted requests and the latest-turn restriction. Keep persisted account and chat data server-owned.

@@ -20,7 +20,7 @@ test.afterEach(resetPoolCooldown);
 
 test('debug accepts only the simulated case for full administrators', async t => {
   const { users, auth } = accountFixture();
-  const client = await accountClient(t, consoleServer({ auth, fleet: { ids: [] }, store: { answer: assert.fail, configure: assert.fail } }));
+  const client = await accountClient(t, consoleServer({ auth, store: { answer: assert.fail, configure: assert.fail } }));
   const path = '/api/model/review/debug';
   assert.equal((await client.post(path, http.debug)).status, 401);
   const cookie = await loginCookie(client.origin);
@@ -157,7 +157,7 @@ test('production responder routes mixed protocols, fails over review only, repai
   assert.equal(Object.hasOwn(detail, 'refs'), false);
 });
 
-test('WeChat requires real mention, current access and approval even for legacy settings without a reviewer argument', async t => {
+test('Web requires a matching account, current access and approval even for legacy settings without a reviewer argument', async t => {
   const seen = [], delivered = [], saves = [], claimed = new Set();
   const query = async (sql, params) => {
     if (sql.startsWith('INSERT INTO handled')) {
@@ -183,23 +183,22 @@ test('WeChat requires real mention, current access and approval even for legacy 
     const content = audit ? index === 1 ? 'ALLOW' : verdictText() : '**已审正文**';
     res.end(await packet('chat', content, [], { stream: false }).text());
   }));
-  const cfg = { reply: { mode: 'model' }, wechat: { groups: ['group'] } };
+  const cfg = { reply: { mode: 'model' } };
   const respond = responder(cfg, { LLM_BASE_URL: origin, LLM_MODEL: 'writer' });
   const handle = runtime.handler(cfg, (text, current, ...args) => respond(text, ...args));
-  const receive = (id, mentions = ['bot']) => handle({
-    id, mentions, platform: 'wechat', account: 'bot', sender: 'reader', kind: 'group', chat: 'group', text: '请回复。',
+  const receive = (id, chat = 'reader') => handle({
+    id, platform: 'web', account: 'web-chat', sender: 'reader', kind: 'friend', chat, text: '请回复。',
   }, text => delivered.push(text), () => authorized);
-  await receive('unmentioned', []);
-  await receive('invalid');
-  await receive('invalid');
-  assert.equal(delivered.length, 1);
-  assert.doesNotMatch(delivered[0], /已审正文/u);
+  await receive('invalid-owner', 'other');
+  await assert.rejects(receive('invalid'), /审核服务/u);
+  assert.deepEqual(delivered, []);
   assert.deepEqual(saves, []);
   await receive('ok');
-  assert.equal(delivered[1], '已审正文');
-  assert.deepEqual(saves, ['已审正文']);
+  await receive('ok');
+  assert.deepEqual(delivered, ['**已审正文**']);
+  assert.deepEqual(saves, ['**已审正文**']);
   await receive('revoked');
-  assert.equal(delivered.length, 2);
+  assert.equal(delivered.length, 1);
   assert.equal(saves.length, 1);
   assert.deepEqual(seen, Array(3).fill(['generation', 'review']).flat());
 });

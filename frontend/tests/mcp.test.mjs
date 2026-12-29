@@ -4,7 +4,7 @@ import {
   DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, fp, json, makeServer, makeTools, mountAdmin, stubDialogs, tick,
 } from './mcp-helpers.mjs';
 
-test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权与空态，且不请求机器人或知识库接口', async t => {
+test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权与空态，且不请求知识库接口', async t => {
   const seen = [];
   let attempt = 0;
   const pending = deferred();
@@ -31,7 +31,7 @@ test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权
   assert.deepEqual(navLinks[modelIdx + 1], ['#mcp', 'MCP 配置']);
   assert.equal(document.querySelector('#title').textContent, 'MCP 配置');
   assert.match(document.querySelector('#view').textContent, /正在加载 MCP 服务列表/);
-  assert.equal(seen.some(u => u.includes('/api/bots') || u.includes('/api/knowledge')), false);
+  assert.equal(seen.some(u => u.includes('/api/knowledge')), false);
 
   pending.resolve(json({ servers: [], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS }));
   await tick();

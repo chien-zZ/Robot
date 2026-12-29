@@ -18,25 +18,23 @@ const verdict = (refs, envelope = envelopes.allow) => JSON.stringify({
   version: 1, findings: envelope.findings.map(item => item.check === 'grounding' ? { ...item, refs } : item),
 });
 
-test('ordinary review on both channels binds the original draft, private state and reviewer signal', async () => {
-  for (const channel of ['web', 'wechat']) {
-    const body = '周一请改期。';
-    let bound;
-    const calls = [];
-    const checked = await auditReply(reviewReply, {
-      question, draft: body, independentReview: { ...independentReview, channel, onResult(result, input) { bound = { result, input }; } },
-      async complete(content, instructions, purpose, extra) {
-        calls.push([JSON.parse(content).draft, purpose, extra.signal === signal]);
-        assert.match(instructions, /含义一致的转述/u);
-        return verdict([]);
-      },
-    }, signal);
-    assert.deepEqual(checked, { text: body, rewritten: false });
-    assert.deepEqual(calls, [[body, 'audit', true]]);
-    assert.equal(matchesReview(bound.result, bound.input), true);
-    assert.equal(matchesReview(bound.result, { ...bound.input, draft: body + '！' }), false);
-    assert.equal(matchesReview(bound.result, { ...bound.input, binding: {} }), false);
-  }
+test('ordinary review on the Web binds the original draft, private state and reviewer signal', async () => {
+  const body = '周一请改期。';
+  let bound;
+  const calls = [];
+  const checked = await auditReply(reviewReply, {
+    question, draft: body, independentReview: { ...independentReview, channel, onResult(result, input) { bound = { result, input }; } },
+    async complete(content, instructions, purpose, extra) {
+      calls.push([JSON.parse(content).draft, purpose, extra.signal === signal]);
+      assert.match(instructions, /含义一致的转述/u);
+      return verdict([]);
+    },
+  }, signal);
+  assert.deepEqual(checked, { text: body, rewritten: false });
+  assert.deepEqual(calls, [[body, 'audit', true]]);
+  assert.equal(matchesReview(bound.result, bound.input), true);
+  assert.equal(matchesReview(bound.result, { ...bound.input, draft: body + '！' }), false);
+  assert.equal(matchesReview(bound.result, { ...bound.input, binding: {} }), false);
 });
 
 test('legacy ALLOW remains scoped to the old adapter and a v1 rejection never asks for another verdict', async () => {

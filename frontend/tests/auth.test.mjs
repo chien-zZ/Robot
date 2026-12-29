@@ -51,7 +51,7 @@ test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin
         assert.deepEqual(body, { email: 'admin@example.test', password: 'admin-password-15-chars' });
         return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       }
-      if (url === '/api/bots') return json([]);
+      if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       if (url === '/api/me/profile') return json({ displayName: 'admin@example.test', avatarUrl: null });
       if (url === '/api/logout') {
         logoutCalls++;
@@ -172,13 +172,13 @@ test('注册发送验证码、自动登录跳转对话，以及自动登录失�
 
 test('/admin 对普通账号拒绝访问且不请求管理接口，对服务端故障提供重试', async t => {
   let meAttempts = 0;
-  let botCalls = 0;
+  let adminApiCalls = 0;
   const { document } = mountPage(t, {
     html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/admin',
     fetchImpl: async url => {
-      if (url === '/api/bots') {
-        botCalls++;
-        return json([]);
+      if (url === '/api/knowledge/library') {
+        adminApiCalls++;
+        return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       }
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
       if (url === '/api/me') {
@@ -192,20 +192,20 @@ test('/admin 对普通账号拒绝访问且不请求管理接口，对服务端�
   });
   await tick();
   assert.match(document.querySelector('#login-title').textContent, /无法验证登录状态/);
-  assert.equal(botCalls, 0);
+  assert.equal(adminApiCalls, 0);
 
   document.querySelector('#login button').click();
   await tick();
   assert.match(document.querySelector('#login-title').textContent, /无权访问管理台/);
   assert.equal(document.querySelector('#shell').hidden, true);
-  assert.equal(botCalls, 0);
+  assert.equal(adminApiCalls, 0);
   assert.equal(document.querySelector('#login a').href, 'http://127.0.0.1:9090/');
 
   const recheck = [...document.querySelectorAll('#login button')].find(b => b.textContent === '重新检查权限');
   recheck.click();
   await tick();
   assert.equal(document.querySelector('#shell').hidden, false);
-  assert.equal(botCalls, 1);
+  assert.equal(adminApiCalls, 1);
 });
 
 test('对话端：未登录展示登录注册并停止轮询，已登录管理员留在对话，退出后回到登录页', async t => {
@@ -580,7 +580,7 @@ test('管理端与对话端登录兼容旧版历史密码（超长、短密、�
           logins.push(JSON.parse(init.body));
           return json({ id: 'legacy-1', email: 'legacy@example.test', role: item.role });
         }
-        if (url === '/api/bots') return json([]);
+        if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
         if (url === '/api/chat/history') return json({ history: [] });
         if (url === '/api/chat') return json({ reminders: [] });
         return json({}, 404);
@@ -634,7 +634,7 @@ test('管理端与对话端在登录或 /api/me 返回 mustChangePassword 时立
   assert.equal(admin.document.querySelector('#shell').hidden, true);
   assert.deepEqual(admin.navigated, []);
   assert.match(admin.document.querySelector('#login-title').textContent, /请先更改临时密码/);
-  assert.equal(adminSeen.some(u => u.includes('/api/bots') || u.includes('/api/me/profile') || u.includes('/api/admin/users')), false);
+  assert.equal(adminSeen.some(u => u.includes('/api/knowledge') || u.includes('/api/me/profile') || u.includes('/api/admin/users')), false);
 
   // Same as temporary password is rejected locally
   admin.document.querySelector('#auth-temp-password').value = 'TempPass-2026!';

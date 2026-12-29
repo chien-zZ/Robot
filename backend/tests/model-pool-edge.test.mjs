@@ -17,7 +17,7 @@ import { responder } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 
-const config = { reply: { mode: 'model', systemPrompt: '助手' }, qq: { friends: ['friend'] } };
+const config = { reply: { mode: 'model', systemPrompt: '助手' } };
 const chatOk = content => Response.json({
   choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
 });

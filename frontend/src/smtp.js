@@ -9,17 +9,17 @@ const CTRL_RE = /[\r\n\0]/u;
 const SMTP_FORM_HTML = `
   <div class="smtp-guide">
     <strong>邮箱授权码与密码说明</strong>
-    <p>QQ 邮箱、网易邮箱、企业邮箱等需先在邮箱网页端开启 SMTP 服务，并填写专用“授权码 / 应用专用密码”（非邮箱登录密码）。出于安全策略，后台不会回显已保存密码，每次启用或修改保存均需重新填写完整密码或授权码。</p>
+    <p>常见邮箱服务商或企业邮箱需先在邮箱网页端开启 SMTP 服务，并填写专用“授权码 / 应用专用密码”（非邮箱登录密码）。出于安全策略，后台不会回显已保存密码，每次启用或修改保存均需重新填写完整密码或授权码。</p>
   </div>
-  <fieldset class="platform-choices smtp-security">
+  <fieldset class="radio-choices smtp-security">
     <legend>安全连接方式</legend>
-    <label class="platform-choice"><input type="radio" name="secure" value="tls">
-      <span class="platform-choice-copy"><strong>隐式 TLS（SSL）</strong><small>连接时立即加密，常用端口 465</small></span></label>
-    <label class="platform-choice"><input type="radio" name="secure" value="starttls">
-      <span class="platform-choice-copy"><strong>STARTTLS 加密</strong><small>建立连接后强制升级 TLS，常用端口 587</small></span></label>
+    <label class="radio-choice"><input type="radio" name="secure" value="tls">
+      <span class="radio-choice-copy"><strong>隐式 TLS（SSL）</strong><small>连接时立即加密，常用端口 465</small></span></label>
+    <label class="radio-choice"><input type="radio" name="secure" value="starttls">
+      <span class="radio-choice-copy"><strong>STARTTLS 加密</strong><small>建立连接后强制升级 TLS，常用端口 587</small></span></label>
   </fieldset>
   <div class="smtp-grid">
-    <label>SMTP 服务器地址<input id="smtp-host" name="host" type="text" placeholder="例如：smtp.qq.com" aria-describedby="smtp-host-error">
+    <label>SMTP 服务器地址<input id="smtp-host" name="host" type="text" placeholder="例如：smtp.example.com" aria-describedby="smtp-host-error">
       <p id="smtp-host-error" class="field-error" role="alert"></p></label>
     <label>端口<input id="smtp-port" name="port" type="number" min="1" max="65535" step="1" inputmode="numeric"
         placeholder="465 或 587" aria-describedby="smtp-port-error"><p id="smtp-port-error" class="field-error" role="alert"></p></label>
@@ -55,7 +55,7 @@ function validateSmtp(form, inputs, secure) {
   const from = inputs.from.value.trim();
   const password = inputs.password.value;
   const checks = [
-    [inputs.host, !validText(host, 253) || !HOST_RE.test(host), '请输入有效的 SMTP 服务器域名，例如 smtp.qq.com'],
+    [inputs.host, !validText(host, 253) || !HOST_RE.test(host), '请输入有效的 SMTP 服务器域名，例如 smtp.example.com'],
     [inputs.port, !Number.isInteger(port) || port < 1 || port > 65535, '请输入 1–65535 之间的整数端口'],
     [inputs.user, !validText(user), '请输入发信邮箱登录账号'],
     [inputs.from, !validEmail(from), '请输入有效的发件人邮箱地址'],

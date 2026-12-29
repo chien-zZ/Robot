@@ -1,10 +1,10 @@
 // 同一个窗口回放 56 轮，未列出的轮次由无关话题填充。轮号从 1 开始。
 export const windows = [
-  { platform: 'qq', account: 'robot', kind: 'friend', chat: '101', values: ['3100', '4700', '松风厅', '流云厅'] },
-  { platform: 'wechat', account: 'robot', kind: 'friend', chat: '101', values: ['2600', '3900', '海棠厅', '玉兰厅'] },
-  { platform: 'qq', account: 'robot', kind: 'group', chat: '101', values: ['5200', '6800', '秋实厅', '春华厅'] },
-  { platform: 'qq', account: 'other', kind: 'friend', chat: '101', values: ['1400', '2200', '明月厅', '清泉厅'] },
-  { platform: 'qq', account: 'robot', kind: 'friend', chat: '202', values: ['6100', '7300', '白鹭厅', '青竹厅'] },
+  { platform: 'web', account: 'web-chat', kind: 'friend', chat: '101', values: ['3100', '4700', '松风厅', '流云厅'] },
+  { platform: 'web', account: 'web-chat', kind: 'friend', chat: '102', values: ['2600', '3900', '海棠厅', '玉兰厅'] },
+  { platform: 'web', account: 'web-chat', kind: 'friend', chat: '103', values: ['5200', '6800', '秋实厅', '春华厅'] },
+  { platform: 'web', account: 'web-chat', kind: 'friend', chat: '104', values: ['1400', '2200', '明月厅', '清泉厅'] },
+  { platform: 'web', account: 'web-chat', kind: 'friend', chat: '105', values: ['6100', '7300', '白鹭厅', '青竹厅'] },
 ];
 
 const distractions = ['海报配色', '现场灯光', '签到流程', '话筒试音', '午餐菜单', '座位安排', '摄影分工', '茶歇时间'];

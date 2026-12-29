@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { replyRuntime } from '../reply.mjs';
 import { standaloneWebAnswer } from '../web-legacy-answer.mjs';
 import { safetyNotice } from '../web-stream.mjs';
 import { durableReview, fixture, packet, passages, reply } from './knowledge-handoff-fixture.mjs';
@@ -88,33 +87,6 @@ for (const protocol of ['chat', 'responses']) {
       model.verify();
     });
 
-    const outcomes = [
-      ['ROLE_CHANGE', [notice]], ['revoked', []],
-      ['POLICY_VIOLATION', ['这次无法回答这个问题。']], ['malformed', ['这次没能完成查询，请稍后再试。']],
-    ];
-    for (const [outcome, expected] of outcomes) test(protocol + ' WeChat ' + route + ' after repair, ' + outcome, async t => {
-      let live = true, claimed = false;
-      const revoked = outcome === 'revoked';
-      const model = responses(t, protocol, revoked ? 'ROLE_CHANGE' : outcome, route, () => { live = !revoked; });
-      const sent = [], writes = [];
-      const query = async sql => {
-        if (sql.startsWith('INSERT INTO handled')) {
-          const rowCount = Number(!claimed);
-          claimed = true;
-          return { rowCount };
-        }
-        if (/^(?:INSERT|UPDATE|DELETE)/u.test(sql)) writes.push(sql);
-        return { rows: [] };
-      };
-      const runtime = replyRuntime({ query, connect: async () => ({ query, release() {} }) });
-      t.after(() => runtime.close());
-      const handle = runtime.handler({ reply, wechat: { friends: ['reader'] } }, (text, _cfg, ...args) => model.answer(text, ...args));
-      const event = { platform: 'wechat', account: 'bot', kind: 'friend', sender: 'reader', chat: 'reader', id: 'one', text: model.text };
-      for (let i = 0; i < 2; i++) await handle(event, text => sent.push(text), () => live);
-      assert.deepEqual(sent, expected);
-      assert.deepEqual(writes, []);
-      model.verify();
-    });
   }
 
   for (const final of ['CONTRADICTED', 'POLICY_VIOLATION', 'malformed']) {

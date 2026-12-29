@@ -166,42 +166,10 @@ function probeWarnings(execution) {
 }
 
 export class ConsoleStore {
-  constructor(pool, key, legacy, knowledge) {
+  constructor(pool, key, knowledge) {
     this.pool = pool;
     this.key = key;
-    this.legacy = legacy;
     this.knowledge = knowledge;
-  }
-
-  async binding(slot) {
-    const result = await this.pool.query('SELECT account, enabled FROM console_robots WHERE slot=$1', [slot]);
-    return result.rows[0] ?? { account: '', enabled: false };
-  }
-
-  async initialize(firstSlot) {
-    if (!this.legacy?.account || !firstSlot) return;
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query("SELECT pg_advisory_xact_lock(hashtext('console-bootstrap'))");
-      const first = await client.query('SELECT 1 FROM console_robots LIMIT 1');
-      if (!first.rowCount) {
-        const { account, qq, reply, environment = {} } = this.legacy;
-        await client.query('INSERT INTO console_robots VALUES ($1,$2,false)', [firstSlot, account]);
-        for (const kind of ['friends', 'groups']) {
-          await client.query('INSERT INTO console_grants SELECT $1,$2,unnest($3::text[]) ON CONFLICT DO NOTHING', [account, kind, qq[kind]]);
-        }
-        if (reply) {
-          const settings = {
-            mode: reply.mode, text: reply.text || '收到你的消息了。', model: environment.LLM_MODEL || '',
-            base: environment.LLM_BASE_URL || '', secret: seal(this.key, environment.LLM_API_KEY),
-          };
-          await client.query('UPDATE console_model SET settings=$1,revision=1 WHERE revision=0', [settings]);
-        }
-      }
-      await client.query('COMMIT');
-    } catch (error) { await client.query('ROLLBACK'); throw error; }
-    finally { client.release(); }
   }
 
   async smtpSettings() {
@@ -212,53 +180,6 @@ export class ConsoleStore {
 
   async saveSmtpSettings(settings) {
     await this.pool.query('UPDATE console_model SET smtp_secret = $1 WHERE singleton', [settings ? seal(this.key, JSON.stringify(settings)) : '']);
-  }
-
-  async authorize(slot, account) {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [slot]);
-      const { rows } = await client.query('SELECT account,enabled FROM console_robots WHERE slot=$1', [slot]);
-      if (rows[0]?.enabled && rows[0].account !== account) throw problem(409, '请先暂停原账号的回复授权');
-      await client.query('DELETE FROM console_robots WHERE account=$1 AND slot<>$2 AND NOT enabled', [account, slot]);
-      await client.query(
-        'INSERT INTO console_robots VALUES ($1,$2,true) ON CONFLICT (slot) DO UPDATE SET account=$2, enabled=true',
-        [slot, account],
-      );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK');
-      if (error.code === '23505') throw problem(409, '请先暂停此 QQ 在其他实例上的回复授权');
-      throw error;
-    } finally { client.release(); }
-  }
-
-  async pause(slot, account) {
-    const result = await this.pool.query('UPDATE console_robots SET enabled=false WHERE slot=$1 AND account=$2', [slot, account]);
-    if (!result.rowCount) throw problem(409, '账号已变更，请刷新');
-  }
-
-  async forgetBinding(slot) {
-    await this.pool.query('DELETE FROM console_robots WHERE slot=$1', [slot]);
-  }
-
-  async grants(account, kind) {
-    const result = await this.pool.query('SELECT target FROM console_grants WHERE account=$1 AND kind=$2', [account, kind]);
-    return new Set(result.rows.map(row => row.target));
-  }
-
-  async toggle(account, kind, target, enabled) {
-    const sql = enabled ? 'INSERT INTO console_grants VALUES ($1,$2,$3) ON CONFLICT DO NOTHING'
-      : 'DELETE FROM console_grants WHERE account=$1 AND kind=$2 AND target=$3';
-    await this.pool.query(sql, [account, kind, target]);
-  }
-
-  async allowed(slot, event, db) {
-    const kind = event.kind === 'friend' ? 'friends' : 'groups';
-    const sql = 'SELECT 1 FROM console_robots r JOIN console_grants g USING(account) '
-      + 'WHERE r.slot=$1 AND r.enabled AND r.account=$2 AND g.kind=$3 AND g.target=$4' + (db ? ' FOR SHARE OF r,g' : '');
-    return (await (db ?? this.pool).query(sql, [slot, event.account, kind, event.chat])).rowCount > 0;
   }
 
   async model() {

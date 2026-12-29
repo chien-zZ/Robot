@@ -23,7 +23,7 @@ async function fixture(t, writer = http.legacy.pool[0]) {
       return { rowCount: 1 };
     },
   }, key);
-  const { origin, request } = await accountClient(t, consoleServer({ fleet: { ids: [] }, store, auth: accountFixture().auth }));
+  const { origin, request } = await accountClient(t, consoleServer({ store, auth: accountFixture().auth }));
   const cookie = await loginCookie(origin);
   async function call(path = '', body, status = 200) {
     const response = await request('/api/model' + path, { cookie, method: body ? 'POST' : 'GET', body });
@@ -153,7 +153,7 @@ test('management routes require a full administrator even when the caller has a 
     return { role: 'admin', temporaryAccess: { role: 'demo_admin' } };
   } };
   const store = { model: assert.fail, configure: assert.fail };
-  const { request, post } = await accountClient(t, consoleServer({ auth, fleet: { ids: [] }, store, knowledge: { embeddingMetadata: assert.fail } }));
+  const { request, post } = await accountClient(t, consoleServer({ auth, store, knowledge: { embeddingMetadata: assert.fail } }));
   for (const suffix of ['', '/embedding']) assert.equal((await request('/api/model' + suffix)).status, 403);
   for (const suffix of ['/save', '/test', '/review/debug']) assert.equal((await post('/api/model' + suffix, http.probe)).status, 403);
 });

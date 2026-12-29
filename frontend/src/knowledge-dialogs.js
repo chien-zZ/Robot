@@ -99,7 +99,7 @@ export function uploadDialog(ui, onDone) {
   const dialog = el('dialog', null, 'confirmation kb-dialog');
   const form = el('form', null, 'kb-dialog-form');
   const heading = el('h2', '上传文档');
-  const hint = el('p', '支持 .md（≤ 4 MB）以及 .txt、.docx、.pdf（≤ 2 MB）。上传后默认可直接被机器人检索。', 'kb-dialog-hint');
+  const hint = el('p', '支持 .md（≤ 4 MB）以及 .txt、.docx、.pdf（≤ 2 MB）。上传后默认可直接用于对话检索。', 'kb-dialog-hint');
   const dropzone = el('label', null, 'kb-dropzone');
   const fileInput = el('input');
   Object.assign(fileInput, { type: 'file', accept: ACCEPTED_TYPES, className: 'sr-only' });

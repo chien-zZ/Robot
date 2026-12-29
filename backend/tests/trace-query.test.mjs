@@ -10,11 +10,11 @@ import { openTraceStore } from '../agent-trace.mjs';
 import { consoleServer } from '../console-api.mjs';
 import { traceDetail, traceEventBody } from '../trace-query.mjs';
 
-test('追踪接口要求管理员会话，按实例和事件过滤，分页且保护正文', async t => {
+test('追踪接口要求管理员会话，按来源和事件过滤，分页且保护正文', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'trace-query-'));
   const pool = await applicationPool(t);
   const store = openTraceStore(pool, { now: () => 1234567890000 });
-  const request = await store.begin('qq', 'qq-01', 'private-scope', true);
+  const request = await store.begin('web', 'web-chat', 'private-scope', true);
   const external = 'mcp_' + 'a'.repeat(32);
   const event = await store.write(request, 'model.response', 'received', { ms: 42, prompt: 'private-message', tool: 'private-content' },
     { output: 'private-content', apiKey: 'test-secret' })();
@@ -36,8 +36,8 @@ test('追踪接口要求管理员会话，按实例和事件过滤，分页且�
   await store.write(request, 'mcp.attempt', 'quota', { tool: external, attempt: 1, ms: 3, mcp: { permissionMs: 2, requests: 0 } })();
   await store.write(request, 'request', 'failed', {})();
   await store.end(request.id);
-  for (let i = 0; i < 31; i++) await store.begin('wechat', 'wechat-01', null, false);
-  const server = consoleServer({ fleet: {}, store: {}, auth: accountFixture().auth, assets: dir, tracePool: pool }).listen(0, '127.0.0.1');
+  for (let i = 0; i < 31; i++) await store.begin('console', 'console', null, false);
+  const server = consoleServer({ store: {}, auth: accountFixture().auth, assets: dir, tracePool: pool }).listen(0, '127.0.0.1');
   t.after(async () => {
     await new Promise(resolve => server.close(resolve));
     rmSync(dir, { recursive: true });
@@ -53,10 +53,10 @@ test('追踪接口要求管理员会话，按实例和事件过滤，分页且�
   const get = resource => fetch(origin + '/api/traces' + resource, { headers: { Cookie } });
   assert.equal((await get('?id=invalid')).status, 400);
   assert.equal((await get('/99999999-9999-9999-9999-999999999999')).status, 404);
-  const filtered = await (await get('?slot=qq-01&status=unconfirmed')).json();
+  const filtered = await (await get('?slot=web-chat&status=unconfirmed')).json();
   assert.deepEqual(filtered.rows.map(row => [row.id, row.outcome]), [[request.id, 'unconfirmed']]);
-  const first = await (await get('?platform=wechat')).json();
-  const second = await (await get('?platform=wechat&cursor=' + first.next)).json();
+  const first = await (await get('?platform=console')).json();
+  const second = await (await get('?platform=console&cursor=' + first.next)).json();
   assert.equal(first.rows.length, 30);
   assert.equal(second.rows.length, 1);
   assert.ok(first.rows.every(row => row.id !== second.rows[0].id));

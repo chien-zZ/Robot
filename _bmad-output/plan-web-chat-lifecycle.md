@@ -44,14 +44,14 @@ context: [AGENTS.md, README.md, docs/local-console.md]
 ## Code Map
 
 - `backend/web-chat.mjs`, `console-api.mjs`: reuse authenticated `/api/chat`, same-origin writes, request caps and NDJSON. Existing stream closes currently abort; introduce an opt-in contract without changing old callers' frames.
-- `backend/web-threads.mjs`, `console-fleet.mjs`, `reply.mjs`, `conversation.mjs`: reuse account-keyed SQLite, handled claims, reviewed-reply commit and scope cleanup. A new server-owned job is separate from a browser subscription; keep approved memory authoritative for completed answers.
+- `backend/web-threads.mjs`, `web-channel.mjs`, `reply.mjs`, `conversation.mjs`: reuse account-keyed SQLite, handled claims, reviewed-reply commit and scope cleanup. A new server-owned job is separate from a browser subscription; keep approved memory authoritative for completed answers.
 - `backend/agent-trace.mjs` and the existing request logger: log persist and terminal result with correlation IDs and no user text or credentials. Distinguish transport disconnect from generation cancellation.
 - `frontend/src/chat.js`, `chat-api.js`, `chat-transcript.js`, `chat-sidebar.jsx`, `chat-ui.jsx`, `frontend/dev.mjs`: reuse the composer pipeline, stream parser, sidebar/drawer and existing API proxy. Keep current view state separate from active-per-thread generation.
 
 ## Tasks & Acceptance
 
 **Execution:**
-- [x] `backend/web-chat.mjs`, `web-threads.mjs`, `console-api.mjs`, `console-fleet.mjs`, `reply.mjs`: add durable admission and resume/stop first; publish the final opt-in request/event and thread metadata contract in `docs/local-console.md` before frontend edits. Add account-scoped pin/delete, topic title, and terminal trace logging. Split code deliveries if needed for the repository size limit.
+- [x] `backend/web-chat.mjs`, `web-threads.mjs`, `console-api.mjs`, `web-channel.mjs`, `reply.mjs`: add durable admission and resume/stop first; publish the final opt-in request/event and thread metadata contract in `docs/local-console.md` before frontend edits. Add account-scoped pin/delete, topic title, and terminal trace logging. Split code deliveries if needed for the repository size limit.
 - [x] `backend/tests/account-http.test.mjs`, `console.test.mjs`, `agent-trace.test.mjs`: test with real HTTP, temporary SQLite and a controllable local model; cover disconnect, restart, duplicates, explicit stop, review failure, isolation, delete and legacy clients.
 - [x] `frontend/src/chat.js`, `chat-api.js`, `chat-transcript.js`, `chat-sidebar.jsx`, `chat-sidebar.css`, `chat-ui.jsx`, `frontend/dev.mjs`: connect draft, generation status, recovery and menu actions; read all required UI guidance first. Frontend role owns layout, screenshots and build tests.
 - [x] `frontend/tests/chat-workspace.test.mjs`, `chat.test.mjs`: replace assertions for empty entries with draft behavior; cover late responses, recovery state, pin/delete, errors and stale sidebar state.

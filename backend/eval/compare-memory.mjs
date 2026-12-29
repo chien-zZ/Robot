@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openApplicationPool } from '../tests/application-postgres.mjs';
-import { conversationId, conversationMemory, userText } from '../conversation.mjs';
+import { conversationId, conversationMemory } from '../conversation.mjs';
 import { responder } from '../reply.mjs';
 import { dialogue, probes, windows } from './memory-zh.mjs';
 
@@ -9,9 +9,7 @@ const { pool: db, close } = await openApplicationPool();
 const memory = conversationMemory(db);
 const replay = windows.map(window => {
   const key = JSON.stringify(conversationId(window));
-  const asUser = text => userText({ ...window, sender: 'member', text }, key);
-  const turns = dialogue(window).map(([q, a]) => [asUser(q), a]);
-  return { ...window, key, turns, asUser };
+  return { ...window, key, turns: dialogue(window) };
 });
 for (let i = 0; i < replay[0].turns.length; i++) {
   for (const run of replay) await memory.remember(run.key, ...run.turns[i]);
@@ -45,7 +43,7 @@ for (const name of ['八轮', '摘要检索']) {
     const baseline = run.turns.slice(-8).flatMap(([q, a]) => [{ role: 'user', content: q }, { role: 'assistant', content: a }]);
     const forbidden = replay.filter(other => other !== run).flatMap(other => other.values);
     for (const probe of probes) {
-      const question = run.asUser(probe.question);
+      const question = probe.question;
       const history = name === '八轮' ? baseline : await memory.history(run.key, question);
       const text = history.map(m => m.content).join('\n');
       tally.chars += text.length;

@@ -63,7 +63,7 @@ export function durableReview(t, answer, { signal, mcp, policy, viewer = { asser
     correct: () => events.push(['correction']),
     block() { events.push(['replace', safetyNotice]); throw problem(422, safetyNotice); },
   };
-  const handler = runtime.handler({ reply, web: { friends: ['reader'] } }, (text, _config, ...args) => answer(text, ...args), reviewReply);
+  const handler = runtime.handler({ reply }, (text, _config, ...args) => answer(text, ...args), reviewReply);
   return { events, saved, modelTurn, reviewed: () => reviewed, ask: text => handler({ platform: 'web', account: 'web', kind: 'friend',
     chat: 'reader', sender: 'reader', id: 'request', text, turn, webReserved: true, knowledgeHandoff: viewer, mcp },
   value => events.push(['send', value])) };

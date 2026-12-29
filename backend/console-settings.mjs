@@ -1,3 +1,5 @@
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import databaseName from './console-db/database-name.json' with { type: 'json' };
@@ -6,7 +8,13 @@ import ports from './console-ports.json' with { type: 'json' };
 const validPort = value => Number.isInteger(value) && value >= 1 && value <= 65535;
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
-export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
+function settingsPath() {
+  const directory = process.env.ECHO_CONSOLE_DIR ?? fileURLToPath(new URL('../.echo-console/', import.meta.url));
+  if (!isAbsolute(directory)) throw Error('ECHO_CONSOLE_DIR 必须是配置目录的绝对路径。');
+  return join(directory, 'settings.json');
+}
+
+export function loadConsoleSettings(path = settingsPath(), { developmentPort, webChatEnabled } = {}) {
   let settings;
   try {
     settings = JSON.parse(readFileSync(path, 'utf8'));
@@ -25,10 +33,6 @@ export function loadConsoleSettings(path, { developmentPort, webChatEnabled }) {
   if (!validPort(settings.databasePort)) invalid('databasePort');
   if (!nonempty(settings.databasePassword)) invalid('databasePassword');
   if (typeof settings.key !== 'string' || !/^[a-f\d]{64}$/iu.test(settings.key)) invalid('key');
-  if (!Array.isArray(settings.slots)) invalid('slots');
-  for (const [index, slot] of settings.slots.entries()) {
-    if (!slot || !nonempty(slot.id) || (!slot.removing && (!validPort(slot.port) || !nonempty(slot.token)))) invalid(`slots[${index}]`);
-  }
   return { settings, adminPort, webChatPort };
 }
 

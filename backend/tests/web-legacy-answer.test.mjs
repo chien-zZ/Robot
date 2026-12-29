@@ -2,7 +2,7 @@ import { findings, knowledgeProof, verdictText } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatServer } from '../console-api.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { responder } from '../reply.mjs';
 import { standaloneWebAnswer } from '../web-legacy-answer.mjs';
 import { safetyNotice } from '../web-stream.mjs';
@@ -70,8 +70,8 @@ test('standalone JSON Web rejects a truncated provider approval and leaves histo
   assert.deepEqual(material[2], ['第二问']);
 });
 
-for (const useFleet of [false, true]) {
-  test(`JSON Web veto returns 422 and retains no draft ${useFleet ? 'through the Web channel' : 'standalone'}`, async t => {
+for (const useChannel of [false, true]) {
+  test(`JSON Web veto returns 422 and retains no draft ${useChannel ? 'through the Web channel' : 'standalone'}`, async t => {
     const calls = [], writes = [];
     const query = async (sql, params) => {
       if (sql.includes('FROM console_accounts')) return { rows: [{ status: 'active', credential_version: 0 }] };
@@ -96,9 +96,9 @@ for (const useFleet of [false, true]) {
         return verdictText();
       },
     };
-    const fleet = useFleet ? makeFleet([], '.', store) : undefined;
-    if (fleet) t.after(() => fleet.close());
-    const chat = await accountClient(t, chatServer({ store, channel: fleet?.web, auth: accountFixture().auth }));
+    const channel = useChannel ? webChannel(store) : undefined;
+    if (channel) t.after(() => channel.close());
+    const chat = await accountClient(t, chatServer({ store, channel, auth: accountFixture().auth }));
     const cookie = await loginCookie(chat.origin);
     const veto = await chat.post('/api/chat', { question: '第一问' }, cookie);
     assert.equal(veto.status, 422);
@@ -109,6 +109,6 @@ for (const useFleet of [false, true]) {
     assert.equal(next.status, 200);
     assert.deepEqual(await next.json(), { answer: '已审核答复' });
     assert.deepEqual(calls, ['answer', 'audit', 'answer', 'audit']);
-    assert.deepEqual(writes, useFleet ? [['第二问', '已审核答复']] : []);
+    assert.deepEqual(writes, useChannel ? [['第二问', '已审核答复']] : []);
   });
 }

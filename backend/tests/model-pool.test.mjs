@@ -1,3 +1,4 @@
+import { verdictText } from './review-packets.mjs';
 import { applicationPool } from './application-postgres.mjs';
 import { accountFixture, adminLogin } from './account-fixtures.mjs';
 import assert from 'node:assert/strict';
@@ -31,8 +32,8 @@ import { replyFallback } from '../search-review.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { consoleServer } from '../console-api.mjs';
 
-const config = { reply: { mode: 'model', systemPrompt: '助手' }, qq: { friends: ['friend'] } };
-const qqEvent = (id, text) => ({ platform: 'qq', account: 'bot', kind: 'friend', chat: 'friend', sender: 'friend', id, text });
+const config = { reply: { mode: 'model', systemPrompt: '助手' } };
+const webEvent = (id, text) => ({ platform: 'web', account: 'web-chat', kind: 'friend', chat: 'friend', sender: 'friend', id, text });
 const chatOk = content => Response.json({ choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] });
 const respOk = text => Response.json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }] });
 
@@ -83,14 +84,14 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
     }
     const sys = body.messages[0].content;
     if (sys.startsWith('判断当前发言人')) return chatOk('<think>分析</think>\n```json\n{"op":"none"}\n```');
-    if (sys.startsWith('你负责发送前审核')) return chatOk('<think>检查</think>ALLOW。');
+    if (sys.startsWith('独立审核')) return chatOk(verdictText());
     return chatOk('备模型正常回复 secret-one secret-two');
   });
 
   const answer = responder(config, { pool });
   const handle = createHandler(config, db, (text, _, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
-  await handle(qqEvent('1', '以后帮我推荐一下午饭？'), text => sent.push(text));
+  await handle(webEvent('1', '以后帮我推荐一下午饭？'), text => sent.push(text));
   assert.deepEqual(sent, ['备模型正常回复 secret-one secret-two']);
   // Generation and review each fail over once. The answer stays pinned to the preference candidate.
   assert.deepEqual(calls.map(c => c.model), ['m1', 'm2', 'm2', 'm1', 'm2']);
@@ -106,7 +107,7 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
   assert.equal(switched.detail.reason, 'http_503');
   assert.equal(switched.detail.attempts, 2);
   assert.doesNotMatch(JSON.stringify(detail), /secret-one|secret-two/u);
-  assert.match(bodies, /\[redacted\]/u);
+  assert.equal(bodies, '');
   assert.doesNotMatch(bodies, /secret-one|secret-two/u);
 });
 
@@ -227,7 +228,7 @@ test('流式出字后断流不切换模型，已接通后审核格式错或安�
   assert.deepEqual(hitDrop, ['https://c1.test/v1/chat/completions']);
 });
 
-test('已接通后审核格式错不切换模型，走现有业务兜底', async t => {
+test('已接通后审核格式错不切换模型，禁止交付草稿', async t => {
   const pool = [
     { id: 'c1', label: '主', base: 'https://c1.test/v1', model: 'm1', protocol: 'chat', enabled: true },
     { id: 'c2', label: '备', base: 'https://c2.test/v1', model: 'm2', protocol: 'chat', enabled: true },
@@ -236,14 +237,14 @@ test('已接通后审核格式错不切换模型，走现有业务兜底', async
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     hitAudit.push(url);
     const body = JSON.parse(options.body);
-    if (body.messages[0].content.startsWith('你负责发送前审核')) return chatOk('INVALID_VERDICT_TEXT');
+    if (body.messages[0].content.startsWith('独立审核')) return chatOk('INVALID_VERDICT_TEXT');
     return chatOk('正常草稿');
   });
   const answer = responder(config, { pool });
   const handle = createHandler(config, await applicationPool(t), (text, _, ...args) => answer(text, ...args), reviewReply);
   const sent = [];
-  await handle(qqEvent('9', '你好'), text => sent.push(text));
-  assert.deepEqual(sent, [replyFallback.service]);
+  await assert.rejects(handle(webEvent('9', '你好'), text => sent.push(text)), /审核服务/u);
+  assert.deepEqual(sent, []);
   assert.ok(hitAudit.every(url => url.startsWith('https://c1.test')));
 });
 
@@ -336,7 +337,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
 
   // Verify HTTP API body limit > 16KB allowed (200) and > 64KB rejected (413) for /api/model/save
   const dir = mkdtempSync(join(tmpdir(), 'console-api-limit-'));
-  const server = consoleServer({ fleet: { ids: [] }, store, auth: accountFixture().auth, assets: dir }).listen(0, '127.0.0.1');
+  const server = consoleServer({ store, auth: accountFixture().auth, assets: dir }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); rmSync(dir, { recursive: true }); });
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -429,7 +430,7 @@ test('全部候选冷却且均不可达时按最先到期顺序依次尝试后�
   const handle = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) =>
     answer(text, history, instructions, { ...options, cooldown, now: () => now }), reviewReply);
   const sent = [];
-  await handle(qqEvent('10', '你好'), text => sent.push(text));
+  await handle(webEvent('10', '你好'), text => sent.push(text));
   assert.deepEqual(visited, ['https://b.test/v1/chat/completions', 'https://a.test/v1/chat/completions']);
   assert.deepEqual(sent, [replyFallback.service]);
 });
@@ -538,7 +539,7 @@ test('偏好识别触发首笔请求且全候选不可达时，走标准服务�
   const handle = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) =>
     answer(text, history, instructions, { ...options, cooldown }), reviewReply);
   const sent = [];
-  await handle(qqEvent('11', '以后帮我推荐一下午饭？'), text => sent.push(text));
+  await handle(webEvent('11', '以后帮我推荐一下午饭？'), text => sent.push(text));
   assert.deepEqual(sent, [replyFallback.service]);
   assert.deepEqual(calls, ['https://a.test/v1/chat/completions', 'https://b.test/v1/chat/completions']);
 });

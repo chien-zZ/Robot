@@ -68,7 +68,7 @@ test('管理端与对话端在会话检查完成前及鉴权 503 报错时均支
       fetchImpl: async url => {
         if (url === '/api/me') return pendingMe.promise;
         if (url === '/api/auth/config') return json({});
-        if (url.startsWith('/api/bots') || url.startsWith('/api/chat')) privateCalls.push(url);
+        if (url.startsWith('/api/knowledge') || url.startsWith('/api/chat')) privateCalls.push(url);
         return json({}, 404);
       },
     });
@@ -242,7 +242,7 @@ test('管理端已登录顶栏支持公共展示、个人资料/头像/改密操
     fetchImpl: async (url, init) => {
       if (url === '/api/me') return currentUser ? json(currentUser) : json({ message: '请登录账号' }, 401);
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/bots') return json([]);
+      if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       if (url === '/api/me/profile' && (!init || !init.method || init.method === 'GET')) {
         profileGets += 1;
         if (currentUser?.id === 'a1') return json(profileA);

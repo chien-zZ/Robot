@@ -420,7 +420,7 @@ test('ui.api 仅在 422 保留结构化定位字段，并映射网络失败、�
     && err.candidateId === 'c2' && err.ignored === undefined);
 
   globalThis.fetch = async () => json({ message: '无权', field: 'apiKey', candidateIndex: 0, candidateId: 'c1' }, 403);
-  await assert.rejects(() => api('bots'), err =>
+  await assert.rejects(() => api('knowledge/library'), err =>
     err.status === 403 && err.message === '无权'
     && err.field === undefined && err.candidateIndex === undefined && err.candidateId === undefined);
 
@@ -501,7 +501,6 @@ test('已登录态遇到 401 退回登录页时展示会话过期提示', async 
     if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
     if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
     if (url === '/api/auth/config') return json({}, 404);
-    if (url === '/api/bots') return json([]);
     if (url === '/api/model' && !options?.method) {
       return json({ revision: 1, mode: 'model', text: '收到', systemPrompt: '', pool: samplePool });
     }

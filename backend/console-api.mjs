@@ -29,51 +29,6 @@ async function input(req, maxBytes = 16000) {
   } catch { throw problem(400, '无效的 JSON 请求'); }
 }
 
-function instanceRoutes(fleet, store, provision) {
-  const changing = new Set();
-  const reads = new Map([
-    ['qr', slot => fleet.qr(slot)],
-    ['directory', (slot, query) => fleet.directoryList(slot, query.get('account'), query.get('kind'))],
-    ['history', (slot, query) => fleet.transcript(slot, query.get('account'), query.get('kind'), query.get('target'))],
-  ]);
-  const writes = new Map([
-    ['login', async slot => {
-      const wechat = fleet.wechat;
-      if (slot !== wechat?.slot) throw problem(404, '未找到操作');
-      await wechat.login();
-    }],
-    ['delete', (slot, data) => {
-      if (!provision) throw problem(404, '未找到操作');
-      return provision.remove(slot, data);
-    }],
-    ['pause', async (slot, data) => { await store.pause(slot, fleet.accountKey(slot, data.account)); }],
-    ['authorize', async (slot, data) => {
-      if (!data.account || (await fleet.current(slot)).account !== data.account) throw problem(409, '登录账号已改变，请刷新');
-      await store.authorize(slot, fleet.accountKey(slot, data.account));
-    }],
-    ['toggle', async (slot, data) => {
-      if (typeof data.enabled !== 'boolean') throw problem(422, '请选择开启或关闭');
-      await fleet.requireTarget(slot, data.account, data.kind, data.target);
-      await store.toggle(fleet.accountKey(slot, data.account), data.kind, data.target, data.enabled);
-    }],
-    ['clear-memory', async (slot, data) => {
-      if (data.confirmed !== true) throw problem(422, '请确认清理记忆');
-      await fleet.clearMemory(slot, data.account, data.kind, data.target);
-    }],
-  ]);
-  return async ({ req, params: [slot, action], data, query }) => {
-    if (!fleet.ids.includes(slot)) throw problem(404, '机器人实例不存在');
-    if (req.method === 'GET' && reads.has(action)) return reads.get(action)(slot, query);
-    if (req.method !== 'POST') throw problem(405, '操作方式无效');
-    if (changing.has(slot)) throw problem(409, '此实例正在执行其他操作，请稍后重试');
-    const write = writes.get(action);
-    if (!write) throw problem(404, '未找到操作');
-    changing.add(slot);
-    try { return await write(slot, data); }
-    finally { changing.delete(slot); }
-  };
-}
-
 function route(label, method, handle, options = {}) {
   const segments = label.split('/').map(part => part.startsWith(':') ? '([^/]+)' : RegExp.escape(part));
   return { label, pattern: new RegExp('^' + segments.join('/') + '$'), method, handle, ...options };
@@ -154,8 +109,8 @@ function httpServer(assets, files, routes, { server = createServer(), knowledge,
         const value = await dispatch(request, auth);
         if (res.writableEnded || res.destroyed) return;
         request.viewer?.assertLive();
-        res.setHeader('Content-Type', Buffer.isBuffer(value) ? 'image/png' : 'application/json; charset=utf-8');
-        res.end(Buffer.isBuffer(value) ? value : JSON.stringify(value ?? { ok: true }));
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify(value ?? { ok: true }));
       } catch (error) {
         if (res.destroyed || res.writableEnded) return;
         if (res.headersSent) return res.end();
@@ -465,7 +420,7 @@ async function embeddingMetadata(knowledge, res) {
 }
 
 export function consoleServer({
-  fleet, store, accounts, auth, smtp, assets, provision, tracePool, server, includeChat, knowledge, navigation, temporaryAccess,
+  channel, store, accounts, auth, smtp, assets, tracePool, server, includeChat, knowledge, navigation, temporaryAccess,
 }) {
   const admin = ['index.html', 'text/html'];
   const files = {
@@ -474,15 +429,12 @@ export function consoleServer({
     '/echo-logo.svg': echoLogo,
   };
   const routes = [
-    ...chatRoutes(includeChat ? store : undefined, includeChat ? fleet?.web : undefined),
+    ...chatRoutes(includeChat ? store : undefined, includeChat ? channel : undefined),
     navigationRoute(navigation, (knowledge ?? store?.knowledge)?.travelDemo === true),
     ...accountRoutes(auth),
     ...adminAccountRoutes(accounts, auth),
     ...temporaryAccessRoutes(route, temporaryAccess, auth),
     ...mcpRoutes(route, store?.mcp?.admin),
-    route('/api/bots', 'GET', () => Promise.all(fleet.ids.map(fleet.describe))),
-    route('/api/bots/add', 'POST', provision && (({ data }) => provision.add(data.platform))),
-    route('/api/bots/:slot/:action', undefined, instanceRoutes(fleet, store, provision)),
     route('/api/demo/config', 'GET', temporaryAccess && (async () => ({
       modelMode: (await store.model()).mode, knowledge: Boolean(store.knowledge?.evidence),
       workflows: ['chat', 'knowledge', 'preferences', 'reminders', 'tasks'],

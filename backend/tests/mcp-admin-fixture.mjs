@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { accountAuth } from '../console-auth.mjs';
 import { consoleServer } from '../console-api.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { mcpRuntime } from '../mcp-runtime.mjs';
 import { applicationPool } from './application-postgres.mjs';
@@ -24,9 +24,9 @@ export async function adminFixture(t, transport, answerSettings) {
   const auth = accountAuth(accounts);
   const store = new ConsoleStore(pool, randomBytes(32));
   store.mcp = mcpRuntime(pool, store.key, transport);
-  const fleet = makeFleet([], new URL('.', import.meta.url).pathname, store);
-  const client = await accountClient(t, consoleServer({ fleet, store, accounts, auth, includeChat: true }));
-  t.after(async () => { await store.mcp.health.stop(); await fleet.close(); });
+  const channel = webChannel(store);
+  const client = await accountClient(t, consoleServer({ channel, store, accounts, auth, includeChat: true }));
+  t.after(async () => { await store.mcp.health.stop(); await channel.close(); });
   const admin = await loginCookie(client.origin);
   const user = await loginCookie(client.origin, { email: userEmail, password: adminLogin.password });
   if (answerSettings) {

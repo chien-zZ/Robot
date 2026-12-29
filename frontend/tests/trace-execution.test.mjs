@@ -130,7 +130,7 @@ test('旧追踪或无模型派发的请求详情显示明确空态且不报错',
   const ui = setupView(t);
   const traceId = '33333333-3333-4333-8333-333333333333';
   globalThis.fetch = async () => json({
-    id: traceId, started: 1766040000000, ended: 1766040000020, platform: 'qq', slot: 'qq-01',
+    id: traceId, started: 1766040000000, ended: 1766040000020, platform: 'web', slot: 'web',
     outcome: 'not_authorized', events: [], execution: { attempts: [], stages: {}, timing: {} },
   });
   await traces(ui, new URLSearchParams({ trace: traceId }));

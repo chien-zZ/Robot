@@ -98,7 +98,7 @@ test('a Web approval audits the original relative goal even when the confirmatio
     options.onTaskGoal(question);
     return '今天就是 2032-03-08。';
   };
-  const handler = runtime.handler({ web: { friends: ['reader'] }, reply: { mode: 'model' } }, answer, reviewReply);
+  const handler = runtime.handler({ reply: { mode: 'model' } }, answer, reviewReply);
   const modelTurn = createModelTurn();
   const turn = { modelTurn, signal: modelTurn.signal, memory: { id: 'approval' }, actionDecision: true,
     authority: { assertAccess() {} }, completeSaved: assert.fail, delta: assert.fail };

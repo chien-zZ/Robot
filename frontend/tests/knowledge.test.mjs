@@ -91,7 +91,7 @@ test('知识库展示文件夹与文档、支持分片分页预览和本地筛�
 
   assert.match(ui.view.textContent, /人事制度/);
   assert.match(ui.view.textContent, /报销规范/);
-  assert.match(ui.view.textContent, /默认可被机器人检索/);
+  assert.match(ui.view.textContent, /默认可在对话中检索/);
   assert.match(ui.view.textContent, /差旅费须在返回后七日内提交/);
   assert.match(ui.view.textContent, /总则 › 时限/);
 

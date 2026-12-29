@@ -9,7 +9,13 @@ import {
 
 const MAX_POOL = 10;
 const GENERATED_DEFAULT_LABEL = /^(?:主模型|备选模型 [1-9])$/u;
+const WEB_MODES = new Set(['model', 'knowledge']);
+const DEFAULT_WIRE_TEXT = '收到';
 let draftSequence = 0;
+
+function preserveWireText(value) {
+  return typeof value === 'string' && value.trim() && value.length <= 1500 ? value : DEFAULT_WIRE_TEXT;
+}
 
 function nextId() {
   return `cand_${Date.now().toString(36)}_${(++draftSequence).toString(36)}`;
@@ -129,27 +135,29 @@ function promptField(container, current) {
 
 function buildGeneralSection(current) {
   const general = el('section', null, 'model-section');
+  const unconfiguredNotice = el(
+    'p',
+    '当前尚未启用网页对话模型。请选择回复模式，添加并启用至少一个候选模型后保存。',
+    'model-unconfigured-notice',
+  );
+  unconfiguredNotice.setAttribute('role', 'status');
+  unconfiguredNotice.hidden = WEB_MODES.has(current.mode);
+  general.append(unconfiguredNotice);
+
   const modeWrap = el('label', '回复模式');
   const mode = el('select');
-  for (const [value, label] of [['fixed', '固定回复'], ['model', '大模型回复'], ['knowledge', '知识库问答']]) {
+  for (const [value, label] of [['model', '大模型回复'], ['knowledge', '知识库问答']]) {
     const option = el('option', label);
     option.value = value;
     mode.append(option);
   }
-  mode.value = current.mode;
+  mode.value = WEB_MODES.has(current.mode) ? current.mode : 'model';
   modeWrap.append(mode);
   general.append(modeWrap);
   enhanceSelect(mode, { guardStationaryPointer: true });
 
-  const textWrap = el('label', '固定回复文字');
-  const text = el('textarea');
-  text.value = current.text;
-  text.maxLength = 1500;
-  textWrap.append(text);
-  general.append(textWrap);
-
   const prompt = promptField(general, current);
-  return { general, mode, text, textWrap, prompt };
+  return { general, mode, prompt, unconfiguredNotice };
 }
 
 function buildReviewSection(current) {
@@ -383,9 +391,9 @@ function setFeedbackError(feedback, message, onReload = null) {
 }
 
 async function submitPoolSave({
-  state, poolList, mode, text, prompt, policyCtrl, save, feedback, ui, renderPool,
+  state, poolList, mode, prompt, policyCtrl, save, feedback, ui, renderPool,
 }) {
-  clearSaveValidationErrors(state, poolList, mode, text, prompt, syncCardStatus, policyCtrl);
+  clearSaveValidationErrors(state, poolList, mode, prompt, syncCardStatus, policyCtrl);
   const includePolicy = policyCtrl?.available && !policyCtrl.section.hidden;
   let agentPolicyPayload;
   if (includePolicy) {
@@ -393,7 +401,7 @@ async function submitPoolSave({
     if (parsedPolicy.error) {
       feedback.dataset.tone = 'error';
       applySaveValidationError({
-        state, poolList, mode, text, prompt, policyCtrl, feedback,
+        state, poolList, mode, prompt, policyCtrl, feedback,
         error: { message: parsedPolicy.error, field: parsedPolicy.field },
         syncCard: syncCardStatus,
       });
@@ -410,15 +418,16 @@ async function submitPoolSave({
     const { revision, mode: savedMode, text: savedText } = state.current;
     const review = state.role === 'review';
     const inherit = state.source?.value === 'inherit';
+    const nextMode = WEB_MODES.has(mode?.value) ? mode.value : 'model';
     const result = await api('model/save', review ? {
-      revision, mode: savedMode, text: savedText,
+      revision, mode: savedMode, text: preserveWireText(savedText),
       reviewPool: inherit ? null : state.candidates.map(serializeCandidate),
     } : {
       revision,
-      mode: mode.value,
-      text: text.value,
+      mode: nextMode,
+      text: preserveWireText(savedText),
       ...(!prompt.disabled && { systemPrompt: prompt.value }),
-      ...(mode.value !== 'fixed' && { pool: state.candidates.map(serializeCandidate) }),
+      pool: state.candidates.map(serializeCandidate),
       ...(includePolicy && { agentPolicy: agentPolicyPayload }),
     });
     if (!ui.fresh()) return;
@@ -439,7 +448,7 @@ async function submitPoolSave({
     for (const section of sections) section.inert = false;
     if (error.status === 422) {
       applySaveValidationError({
-        state, poolList, mode, text, prompt, policyCtrl, feedback, error, syncCard: syncCardStatus,
+        state, poolList, mode, prompt, policyCtrl, feedback, error, syncCard: syncCardStatus,
       });
     } else if (error.status === 409) {
       setFeedbackError(feedback, error.message, ui.reload ? () => ui.reload() : null);
@@ -472,8 +481,7 @@ function renderLoadingState(title) {
   return panel;
 }
 
-function bindGeneration({ mode, text, textWrap, prompt }, state, poolList, poolSection, policyCtrl) {
-  text.oninput = () => text.removeAttribute('aria-invalid');
+function bindGeneration({ mode, prompt }, state, poolList, poolSection, policyCtrl) {
   prompt.oninput = () => {
     prompt.removeAttribute('aria-invalid');
     state.promptVersion += 1;
@@ -483,12 +491,10 @@ function bindGeneration({ mode, text, textWrap, prompt }, state, poolList, poolS
   };
 
   function showMode() {
-    const fixed = mode.value === 'fixed';
-    poolSection.hidden = fixed;
-    policyCtrl.section.hidden = fixed || !policyCtrl.available;
-    prompt.parentElement.hidden = fixed || !Object.hasOwn(state.current, 'systemPrompt');
+    poolSection.hidden = false;
+    policyCtrl.section.hidden = !policyCtrl.available;
+    prompt.parentElement.hidden = !Object.hasOwn(state.current, 'systemPrompt');
     prompt.disabled = prompt.parentElement.hidden;
-    textWrap.hidden = !fixed;
   }
 
   mode.onchange = () => {
@@ -512,7 +518,7 @@ function bindReview({ source, hint }, state, poolSection) {
 
 export async function model(ui, role = 'generation') {
   const review = role === 'review';
-  const title = review ? '审核模型' : 'QQ、微信和网页共用的回复方式';
+  const title = review ? '审核模型' : '网页对话回复方式';
   const loading = renderLoadingState(title);
   ui.view.replaceChildren(loading);
   let initial;
@@ -534,7 +540,7 @@ export async function model(ui, role = 'generation') {
   form.append(el('h2', title));
 
   const controls = review ? buildReviewSection(initial) : buildGeneralSection(initial);
-  const { general, mode, text, prompt, source } = controls;
+  const { general, mode, prompt, source, unconfiguredNotice } = controls;
   const state = {
     role, source,
     current: initial,
@@ -566,6 +572,7 @@ export async function model(ui, role = 'generation') {
   const handlers = createPoolActions(state, poolList, undoBar, ui, renderPool);
   function renderPool() {
     clearSuccess();
+    if (unconfiguredNotice) unconfiguredNotice.hidden = WEB_MODES.has(state.current.mode);
     syncReview?.();
     renderUndoBar(undoBar, state, renderPool, poolList);
     renderPoolList(poolList, addBtn, state, handlers);
@@ -574,7 +581,7 @@ export async function model(ui, role = 'generation') {
   form.onsubmit = event => {
     event.preventDefault();
     if (save.disabled || !ui.fresh()) return;
-    submitPoolSave({ state, poolList, mode, text, prompt, policyCtrl, save, feedback, ui, renderPool });
+    submitPoolSave({ state, poolList, mode, prompt, policyCtrl, save, feedback, ui, renderPool });
   };
   form.append(general, poolSection);
   if (policyCtrl) form.append(policyCtrl.section);

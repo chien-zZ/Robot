@@ -4,7 +4,7 @@ import pg from 'pg';
 import { consoleAccounts } from '../console-accounts.mjs';
 import { accountAuth } from '../console-auth.mjs';
 import { chatServer } from '../console-api.mjs';
-import { makeFleet } from '../console-fleet.mjs';
+import { webChannel } from '../web-channel.mjs';
 import { travelWorker } from './travel-resume-fixture.mjs';
 
 const [payload] = await once(process, 'message');
@@ -30,13 +30,13 @@ knowledge.travelStep = async (account, request, step) => {
 };
 const unexpected = () => { throw Error('Resume attempted to call the model'); };
 const store = { pool, knowledge, model: unexpected, answer: unexpected };
-const fleet = makeFleet([], directory, store);
-const server = chatServer({ store, channel: fleet.web, auth: accountAuth(consoleAccounts(pool)) }).listen(0, '127.0.0.1');
+const channel = webChannel(store);
+const server = chatServer({ store, channel, auth: accountAuth(consoleAccounts(pool)) }).listen(0, '127.0.0.1');
 await once(server, 'listening');
 process.send(server.address().port);
 await disconnected;
 server.closeAllConnections();
 await new Promise(resolve => server.close(resolve));
-await fleet.close();
+await channel.close();
 await knowledge.close();
 await pool.end();
