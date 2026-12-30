@@ -1,3 +1,5 @@
+import { RECENT_CASES, RECENT_FEATURES } from './showcase-recent.js';
+import { RECENT_HISTORY } from './showcase-updates.js';
 import { EXTRA_CASES } from './showcase-cases-extra.js';
 
 export const EVIDENCE_TONES = {
@@ -12,14 +14,29 @@ export const EVIDENCE_TONES = {
 };
 
 export const MEDIA_KIND_TONES = {
+  演示截图: 'trace',
   原始对话截图: 'live',
   新录网页截图: 'live',
 };
 
 export const FEATURES = [
   {
+    id: 'account-rbac-audit',
+    title: '账号权限管控与登录变更审计',
+    problem: '新同事需要开通账号，管理员怎样找到正确的人，并确认谁改过权限？',
+    approach: '打开管理台「用户管理」直接建号，或按邮箱、角色和状态筛选。可在对应行调整角色、停用账号或重置密码，再打开历史记录核对操作人和时间。',
+    evidenceType: '隔离实测',
+    evidenceText: '12 月 30 日用 48 个测试账号联调，组合筛选得到预期的 7 条记录。重置密码后必须先改密，降权后旧会话失效。',
+    pointers: ['直接建号', '组合筛选', '变更记录'],
+    media: {
+      key: 'accounts',
+      kind: '演示截图',
+      caption: '在示例账号的历史记录中，按日期查看建号和角色变更。切到「登录记录」可单独核对登录情况。',
+    },
+  },
+  ...RECENT_FEATURES,
+  {
     id: 'action-consent',
-    num: '01',
     title: '逐项确认与拒绝',
     problem: '用户要求先看修改方案、确认后再写入，却没能收到可供确认的提案。',
     approach: '把待批准操作单独送审，列明目标、参数和影响。每项都由用户决定，执行前再核对权限。',
@@ -30,7 +47,6 @@ export const FEATURES = [
   },
   {
     id: 'calculation-proof',
-    num: '02',
     title: '从手册查用量，再算总数',
     problem: '工具算出了 352 枚角扣，用户却没有收到答案。计算正确后，还要能核对每件用量的出处。',
     approach: '把手册原句、问题中的数量和计算回执一起核对。区分原文引用与计算结果，审核通过再保存答案。',
@@ -41,7 +57,6 @@ export const FEATURES = [
   },
   {
     id: 'task-planning',
-    num: '03',
     title: '只看方案或按步骤执行',
     problem: '读取两项数据再求和，怎样让模型自己安排步骤，又不在用户只要方案时擅自执行？',
     approach: '模型提出步骤，服务端核对工具、输入和依赖。只看方案时不调用工具。明确要求执行并通过意图复核后，才按依赖传递实际读数。',
@@ -52,7 +67,6 @@ export const FEATURES = [
   },
   {
     id: 'task-resume',
-    num: '04',
     title: '任务中断后继续办理',
     problem: '离开网页或服务重启后，怎样接着办，又避免重复执行已经完成的步骤？',
     approach: '在原会话补充信息或明确续办。先复核身份、工具版本和证据，能复用的结果继续用。写入结果不明就停下核对。',
@@ -63,7 +77,6 @@ export const FEATURES = [
   },
   {
     id: 'travel-lost-receipt',
-    num: '05',
     title: '差旅票据遗失补办工作流',
     scopeLabel: '沙盒演示 · 默认关闭',
     problem: '遗失票据后，员工要核对补办材料，重试时还要避免重复建单。',
@@ -74,7 +87,6 @@ export const FEATURES = [
   },
   {
     id: 'model-pool',
-    num: '06',
     title: '模型主备切换与等待时限',
     problem: '主用模型迟迟没有输出，或不接受某个参数时，网页可能一直等不到回复。',
     approach: '首个启用项自动作为主用。接通前可按顺序切换，接通后同轮沿用该模型。按接口分别处理推理选项与首次输出时限。',
@@ -85,7 +97,6 @@ export const FEATURES = [
   },
   {
     id: 'kb-citation',
-    num: '07',
     title: '知识库带出处回答与原文核对',
     problem: '口语化提问容易被漏查或误拒，缺少核对也可能答偏，或引用已撤回、无权查看的资料。',
     approach:
@@ -97,11 +108,10 @@ export const FEATURES = [
       '2026-12-14 在 8 份公开法规与差旅资料上开展 33 次真实模型重放（其中 5 次因服务故障未完成）：' +
       '部分原误拒问题已能带原文出处作答，仍有少量超时、误拒或补充表述缺出处。',
     jumpCaseId: 'C4',
-    pointers: ['案例 C4', '案例 C5', '案例 C6', '案例 C7', '案例 C8'],
+    pointers: ['差旅补贴', '节假日', '电子发票', '年休假'],
   },
   {
     id: 'long-memory',
-    num: '08',
     title: '中文长对话记忆',
     problem: '只保留最近 8 轮会忘掉几十轮前的决定，全量塞历史又太贵。',
     approach:
@@ -114,7 +124,6 @@ export const FEATURES = [
   },
   {
     id: 'stream-withdraw',
-    num: '09',
     title: '网页实时执行进度与整答审核交付',
     problem: '提前露出未审核草稿会造成晚到否决无法拦截泄露，中间工具超时重试的报错拼进正文也会干扰阅读。',
     approach:
@@ -126,20 +135,18 @@ export const FEATURES = [
   },
   {
     id: 'search-review',
-    num: '10',
     title: '联网搜索结果核对',
     problem: '联网回答可能与所附网页内容不一致，或把未经核实的信息混进答复。',
     approach:
       '将原问题、回答草稿、当天日期与搜索摘录一并核对；' +
       '依据不足时最多补搜一次，不通过时最多更正一次并复核，最终只保留通过核对的网页来源（知识库问答也共用这套先核对再发出的机制）。',
     evidenceType: '真实模型重放',
-    evidenceText: '见对话测试案例 C1（同题历史留存与 2026-12-06 网页重放对照）。',
+    evidenceText: '赛事冠军查询（同题历史留存与 2026-12-06 网页重放对照）。',
     jumpCaseId: 'C1',
-    pointers: ['案例 C1'],
+    pointers: ['核对年份'],
   },
   {
     id: 'ssrf-guard',
-    num: '11',
     title: '安全读取网页（SSRF 防护）',
     problem: '模型驱动的抓取器可能被指向内网地址，或被网页里的指令操控。',
     approach:
@@ -151,7 +158,6 @@ export const FEATURES = [
   },
   {
     id: 'user-profile',
-    num: '12',
     title: '用户偏好',
     problem: '要区分"以后坐高铁"（长期）和"这次坐飞机"（一次性），且"忘记"要真的删干净。',
     approach: '明确指令本地处理；存储的值必须出现在用户原话里，前置否定会阻止写入；忘记偏好时一并删除用过它的历史问答。',
@@ -162,7 +168,6 @@ export const FEATURES = [
   },
   {
     id: 'call-budget',
-    num: '13',
     title: '工具防循环、每轮策略与有据收尾',
     problem: '多步工具调用、参数错误或重试可能陷入死循环，而粗暴共享低上限又会阻断合法的连续查询链。',
     approach:
@@ -174,7 +179,6 @@ export const FEATURES = [
   },
   {
     id: 'request-trace',
-    num: '14',
     title: '全链路请求追踪、执行用量与耗时诊断',
     problem: '模型切换、工具调用、回复审核与外部请求任一环节超时或异常时，仅看最终结果难定位卡点，全量落盘又会暴露密钥与私密正文。',
     approach:
@@ -186,7 +190,6 @@ export const FEATURES = [
   },
   {
     id: 'web-chat-threads',
-    num: '15',
     title: '网页多会话持久化与切页续答',
     problem: '新建空白会话容易留下杂乱历史，首条提问若等回复完成才入库，切换对话、离开页面或刷新会丢失提问与生成进度。',
     approach:
@@ -196,21 +199,9 @@ export const FEATURES = [
     evidenceText: '2026-12-10 隔离浏览器验收与前后端回归覆盖首问入库、断线续答、停止重发、置顶删除与异常态。',
     pointers: ['断线续答', '历史恢复'],
   },
-  {
-    id: 'account-rbac-audit',
-    num: '16',
-    title: '账号权限管控与登录变更审计',
-    problem: '多用户共用的网页聊天与管理台需要安全的注册准入、即时吊销会话，以及长账号和日志列表下的稳定操作体验。',
-    approach:
-      '注册集成邮件验证码、人机挑战与密码规则；管理员可切换角色、停用或重新启用账号（停用与重置密码立即吊销旧会话）、' +
-      '签发临时密码并强制首次登录后改密，同时保留至少一位启用管理员与可分页登录变更记录；管理台长列表支持区内独立滚动。',
-    evidenceType: '自动化测试',
-    evidenceText: '前后端权限与并发回归覆盖最后管理员保护、会话即时吊销、强制改密与宽窄屏独立滚动验收。',
-    pointers: ['停用账号', '登录记录'],
-  },
+
   {
     id: 'kb-batch-source-preview',
-    num: '17',
     title: '知识库目录整理、批量导入与高亮原文预览',
     problem: '逐份上传或移动制度耗时易误删，重复拉起检索进程拖慢浏览，且只给文件名或原始 JSON 不便于核对条款。',
     approach:
@@ -223,7 +214,6 @@ export const FEATURES = [
   },
   {
     id: 'web-reminders',
-    num: '18',
     title: '一次性提醒与重试去重',
     problem: '页面提示创建失败，提醒却已保存。点击重试后，同一件事可能提醒两遍。',
     approach: '网页把提醒和请求结果一起保存。同一请求重试只留一条，另发一条相同内容仍视为新请求。支持在同一对话内口语改期。',
@@ -234,7 +224,6 @@ export const FEATURES = [
   },
   {
     id: 'mcp-readonly-tools',
-    num: '19',
     title: '只读 MCP 工具与连接复用',
     problem: '一次天气查询可能要先定位、再查预报。每一步都重建连接会增加等待。',
     approach: '普通网页对话可使用管理员批准的只读工具。限同一轮、同一服务复用连接，每次发送前复核授权和额度。已经发出的查询不自动重发。',
@@ -245,7 +234,6 @@ export const FEATURES = [
   },
   {
     id: 'grounded-multi-step-review',
-    num: '20',
     title: '跨资料检索、只读计算与联合复核',
     problem: '同一轮里既要查上传资料又要核算数值时，容易漏查、编造算式回执、截断千位分组数字、错用档位或在文档变更后发出旧值。',
     approach:
@@ -255,11 +243,12 @@ export const FEATURES = [
     evidenceType: '自动化测试',
     evidenceText: '两种协议的隔离脚本测试覆盖跨领域换文重算、36 组联合核验与连接池复核中位数 208.5 → 64–65 ms。',
     jumpCaseId: 'C10',
-    pointers: ['案例 C10', '案例 C11'],
+    pointers: ['用量重算', '增减量核对'],
   },
 ];
 
 export const CASES = [
+  ...RECENT_CASES,
   {
     id: 'C1',
     title: '当年赛事冠军答成往年结果',
@@ -343,10 +332,12 @@ export const CASES = [
 ];
 
 export const HISTORY_MILESTONES = [
+  ...RECENT_HISTORY,
   {
     id: 'consent-review',
     date: '2026-12-24',
-    title: '先看提案再拒绝，标签不变（C12）',
+    time: '15:46',
+    title: '先看提案再拒绝，标签不变',
     points: [
       '单独审核待批准操作，修正分段响应编号冲突和计划格式提示。两轮真实模型测试各 0/6，最后换成一旧一新两题，均能拒绝。',
       '两题均未派发写入。其他原题未全部重测，也未验证真实批准后的写入。',
@@ -355,53 +346,59 @@ export const HISTORY_MILESTONES = [
   {
     id: 'calculation-review',
     date: '2026-12-24',
-    title: '补齐引文和算式核对（C13）',
-    detail: '前一天角扣题算出 352 却未通过本地核对。明确引文和回执格式后，真实模型复测 3 道合成题均带出处交付，耗时约 20 至 69 秒。',
+    time: '14:40',
+    title: '补齐引文和算式核对',
+    detail: '前一天角扣题算出 352 却未通过本地核对。14:40 明确引文和回执格式，14:55 用真实模型复测，3 道合成题均带出处交付，耗时约 20 至 69 秒。',
+  },
+  {
+    id: 'review-format',
+    date: '2026-12-23',
+    time: '22:19',
+    title: '计算结果复测，原题和新题均通过审核',
+    detail: '区分首次审核和复审的回答格式后，真实模型复测原题算出 888，新题算出 1161，均通过审核。原题上次被拒的确切原因没有留存。',
   },
   {
     id: 'protocol-timeout',
     date: '2026-12-23',
-    title: '修正参数与首次输出时限（C18）',
+    time: '21:40',
+    title: '修正参数与首次输出时限',
     points: [
       '修复前另做接口实测，有一次等了 58.642 秒才收到首次有效输出。仅对受影响的模型，分段返回时默认等候首次输出的时限从 15 秒调至 60 秒。',
       '修复后实测 5 题，首次输出均在 15 秒内，只有问候和引用完成。修复后超过 15 秒的等待仅用模拟时钟验证。',
     ],
   },
   {
-    id: 'review-format',
-    date: '2026-12-23',
-    title: '计算有结果，复审仍拦截（C18）',
-    detail: '区分首次审核和复审的回答格式后，真实模型复测原题算出 888，新题算出 1161，均通过审核。原题上次被拒的确切原因没有留存。',
-  },
-  {
     id: 'planning-results',
     date: '2026-12-23',
-    title: '按前两步的读数求和（C14）',
+    title: '按前两步的读数求和',
     detail: '补充工具返回值说明后，一道合成题由真实模型自主安排读数与求和，得到 4311。两次只要方案仍未达标。',
   },
   {
     id: 'reminder-retry',
     date: '2026-12-22',
-    title: '提醒失败后重试，只留一条（C16）',
+    time: '16:03',
+    title: '提醒失败后重试，只留一条',
     detail: '提醒和请求结果一起保存。同一故障脚本下，重试后从 2 条降到 1 条。送达结果不明时仍需核对。',
   },
   {
     id: 'resume-receipts',
     date: '2026-12-22',
-    title: '重启后按已保存的结果续办（C15）',
+    title: '重启后按已保存的结果续办',
     detail: '脚本测试中，4 次能核实进度的任务均完成。另 2 次缺少可信结果，系统停止并保留待核对状态。',
-  },
-  {
-    id: 'review-length',
-    date: '2026-12-21',
-    title: '较长的审核结果可以完整核对',
-    detail: '审核和普通答复分开限制长度。真实模型返回的 1990 个字符、9 项要求全部读完，但第 4 项引文与摘录不符，答案仍未发出。',
   },
   {
     id: 'plan-and-confirm',
     date: '2026-12-21',
+    time: '23:06',
     title: '分开处理方案、执行和逐项确认',
     detail: '只要方案时不执行。执行时缺信息可稍后补充。隔离浏览器测试用模拟工具验证了逐项批准，以及批准第一项后拒绝第二项。',
+  },
+  {
+    id: 'review-length',
+    date: '2026-12-21',
+    time: '21:23',
+    title: '较长的审核结果可以完整核对',
+    detail: '审核和普通答复分开限制长度。真实模型返回的 1990 个字符、9 项要求全部读完，但第 4 项引文与摘录不符，答案仍未发出。',
   },
   {
     id: '2026-12-20-grounded-calc-joint-review',
@@ -426,7 +423,7 @@ export const HISTORY_MILESTONES = [
     date: '2026-12-18',
     title: '可展开查看执行步骤，重复查询会复用已有结果',
     points: [
-      '网页回答实时展示检索、工具调用与审核步骤及耗时，中间重试恢复的报错留在折叠过程里，最终正文保持干净；同轮外部查询可复用连接（C17）。',
+      '网页回答实时展示检索、工具调用与审核步骤及耗时，中间重试恢复的报错留在折叠过程里，最终正文保持干净；同轮外部查询可复用连接。',
       '管理台支持按模型独立设置推理强度、自定义每轮工具上限与有据收尾策略，并在请求记录中区分实付美元与预计人民币费用。',
     ],
   },
