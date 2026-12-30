@@ -1,4 +1,4 @@
-import { button, element as el } from './ui.js';
+import { button, element as el, refreshButton } from './ui.js';
 import { enhanceSelect } from './select.js';
 import { fetchAdminUserEvents } from './admin-users-api.js';
 import { buildStatusTag, formatBeijingTimestamp, roleText, validIsoDate } from './users-table.js';
@@ -169,7 +169,10 @@ function buildDrawerChrome({ onRefresh, onClose, onSwitchGroup }) {
   headCopy.append(title, metaRow);
 
   const headActions = el('div', null, 'history-drawer-head-actions');
-  const refreshBtn = button('刷新', onRefresh, 'quiet history-drawer-refresh');
+  const refreshBtn = refreshButton(onRefresh, {
+    className: 'quiet history-drawer-refresh',
+    describedBy: title.id,
+  });
   refreshBtn.dataset.action = 'refresh-events';
   const closeBtn = button('关闭', onClose, 'quiet history-drawer-close');
   closeBtn.dataset.action = 'close-history';

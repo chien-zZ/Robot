@@ -1,4 +1,7 @@
 import { requestJson } from './http.js';
+import { icon } from './select.js';
+
+const REFRESH_ICON_PATH = 'M13.25 8a5.25 5.25 0 1 1-1.3-3.45M13.25 2.75v2.5h-2.5';
 
 export function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -11,6 +14,19 @@ export function button(text, click, className = 'secondary') {
   const node = element('button', text, className);
   node.type = 'button';
   node.addEventListener('click', click);
+  return node;
+}
+
+export function renderRefreshLabel(node) {
+  node.replaceChildren(icon(REFRESH_ICON_PATH, 'page-refresh-icon', 15), element('span', '刷新', 'page-refresh-label'));
+}
+
+export function refreshButton(click, { className = 'quiet', busy = false, describedBy = '' } = {}) {
+  const cls = [className, 'page-refresh-btn'].filter(Boolean).join(' ');
+  const node = button('', click, cls);
+  renderRefreshLabel(node);
+  if (busy) node.setAttribute('aria-busy', 'true');
+  if (describedBy) node.setAttribute('aria-describedby', describedBy);
   return node;
 }
 

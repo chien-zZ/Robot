@@ -44,6 +44,7 @@ export async function handleAdminLoadError(ui, error, { heading, forbiddenHeadin
     const notice = document.querySelector('#notice');
     if (notice) notice.textContent = '';
   }
+  ui.undockRefresh?.({ hidden: true });
   const panel = el('section', null, 'panel empty-state admin-state-panel');
   const detail = el('p', error.message, 'admin-state-error');
   detail.setAttribute('role', 'alert');
@@ -114,7 +115,7 @@ function buildAccountsShell({ onCreate }) {
 
   const body = el('div', null, 'accounts-body');
   panel.append(head, feedbackEl, body);
-  return { panel, head, heading, summary, createBtn, feedbackEl, body };
+  return { panel, headActions, heading, summary, createBtn, feedbackEl, body };
 }
 
 function renderAccountsStatePanel(body, state, handlers) {
@@ -425,6 +426,7 @@ function renderAccountsHeader(shell, state, ui, filterBar) {
     shell.summary.textContent = '按邮箱、角色、状态或登录时间查找与管理正式账号';
   }
   ui.setRefreshBusy?.(state.status === 'loading');
+  ui.setRefreshHidden?.(state.status === 'forbidden' || state.status === 'error');
   shell.createBtn.hidden = state.status === 'forbidden';
   filterBar.node.hidden = state.status === 'forbidden';
 }
@@ -432,6 +434,7 @@ function renderAccountsHeader(shell, state, ui, filterBar) {
 export async function users(ui, query = new URLSearchParams()) {
   const activeTab = query?.get('tab') === 'passes' ? 'passes' : 'accounts';
   mountUsersModeTabs(ui.pageActions, activeTab);
+  ui.setRefreshHidden?.(true);
   if (activeTab === 'passes') return passesWorkspace(ui);
 
   const currentAccountId = ui.account?.id || null;
@@ -476,7 +479,8 @@ export async function users(ui, query = new URLSearchParams()) {
     ...createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList: loader.load, setFeedback, currentAccountId }),
     ...createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList: loader.load, setFeedback, render }),
   };
-  ui.setRefresh?.(() => { if (ui.fresh()) handlers.onRefresh(); });
+  ui.dockRefresh?.(shell.headActions, { prepend: true, describedBy: shell.heading.id });
+  ui.setRefreshHandler?.(handlers.onRefresh);
 
   ui.view.replaceChildren(
     shell.panel, dialogs.create.dialog, dialogs.action.dialog, dialogs.reset.dialog, drawer.dialog,

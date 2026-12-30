@@ -1,4 +1,4 @@
-import { button, element as el } from './ui.js';
+import { button, element as el, refreshButton } from './ui.js';
 import { enhanceSelect } from './select.js';
 import {
   deleteLibraryItems,
@@ -93,7 +93,7 @@ export function moveItemsDialog(ui, { onDone, onRefresh }) {
   errorBox.hidden = true;
   const error = el('p', null, 'kb-dialog-error');
   error.setAttribute('role', 'alert');
-  const refreshBtn = button('刷新当前目录', () => { dialog.close(); onRefresh?.(); }, 'quiet kb-inline-retry');
+  const refreshBtn = refreshButton(() => { dialog.close(); onRefresh?.(); }, { className: 'quiet kb-inline-retry' });
   refreshBtn.hidden = true;
   errorBox.append(error, refreshBtn);
 
@@ -220,7 +220,7 @@ export function batchDeleteDialog(ui, { onDone, onRefresh }) {
     error.textContent = message;
     errorActions.replaceChildren();
     if (canRetryPreview) errorActions.append(button('重新获取删除预览', () => loadPreview(), 'secondary kb-inline-retry'));
-    if (canRefresh) errorActions.append(button('刷新当前目录', () => { dialog.close(); onRefresh?.(); }, 'quiet kb-inline-retry'));
+    if (canRefresh) errorActions.append(refreshButton(() => { dialog.close(); onRefresh?.(); }, { className: 'quiet kb-inline-retry' }));
     errorBox.hidden = !message;
   }
 

@@ -381,14 +381,16 @@ function buildPassesShell(onIssue) {
   listHeading.id = 'passes-list-title';
   const listSummary = el('small', '按角色与状态筛选，或签发新的面试临时通行证');
   listCopy.append(listHeading, listSummary);
+  const headActions = el('div', null, 'users-head-actions');
   const issueBtn = button('签发通行证', e => onIssue(e.currentTarget), 'primary');
   issueBtn.dataset.action = 'issue-pass';
-  listHead.append(listCopy, issueBtn);
+  headActions.append(issueBtn);
+  listHead.append(listCopy, headActions);
   listPanel.setAttribute('aria-labelledby', listHeading.id);
   const listBody = el('div', null, 'passes-list-body');
   const detailPanel = el('section', null, 'panel user-detail pass-detail');
   detailPanel.setAttribute('aria-labelledby', 'pass-detail-title');
-  return { workspace, listPanel, listHead, listHeading, listSummary, listBody, detailPanel };
+  return { workspace, listPanel, listHead, headActions, listHeading, listSummary, listBody, detailPanel };
 }
 
 export async function passesWorkspace(ui) {
@@ -467,6 +469,7 @@ export async function passesWorkspace(ui) {
 
   shell.listPanel.append(shell.listHead, filterBar.form, shell.listBody);
   shell.workspace.append(shell.listPanel, shell.detailPanel);
+  ui.dockRefresh?.(shell.headActions, { prepend: true, describedBy: shell.listHeading.id });
   ui.view.replaceChildren(shell.workspace, dialogs.issue.dialog, dialogs.duration.dialog, dialogs.action.dialog);
   await loadList({ keepSelection: true });
 }
