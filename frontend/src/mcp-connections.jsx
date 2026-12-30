@@ -34,6 +34,47 @@ const grants = {
   available: { order: 2, label: '未授权' },
 };
 
+const stateHints = {
+  expired: '个人授权已失效，重新授权后可恢复该服务的个人连接。',
+  uncertain: '到期状态待核对，请刷新列表核对或重新授权。',
+  available: '尚未连接该服务，完成授权后仅限当前账号使用。',
+};
+
+function summaryGuidance(servers) {
+  if (!servers?.length) return null;
+  let expired = 0, uncertain = 0, available = 0;
+  for (const server of servers) {
+    if (server.state === 'expired') expired += 1;
+    else if (server.state === 'uncertain') uncertain += 1;
+    else if (server.state === 'available') available += 1;
+  }
+  if (expired && uncertain) {
+    return {
+      tone: 'warn',
+      text: `有 ${expired} 项授权已过期、${uncertain} 项待核对。可先刷新列表，或选择对应服务重新授权。`,
+    };
+  }
+  if (expired) {
+    return {
+      tone: 'warn',
+      text: `有 ${expired} 项个人授权已过期，选择下方对应服务重新授权后即可恢复连接。`,
+    };
+  }
+  if (uncertain) {
+    return {
+      tone: 'warn',
+      text: `有 ${uncertain} 项个人授权状态待核对，请点击刷新列表核对最新状态。`,
+    };
+  }
+  if (available) {
+    return {
+      tone: 'neutral',
+      text: `有 ${available} 项外部服务尚未授权，可按需在下方选择服务去授权。`,
+    };
+  }
+  return null;
+}
+
 function grantState(server, now) {
   if (!server.connected) return server.expiresAt ? 'expired' : 'available';
   // A clock mismatch must neither reveal the account nor trigger a loop of immediate reads.
@@ -154,8 +195,60 @@ function BoundAccount({ server }) {
   );
 }
 
+function ConnectionActions({ hasGrant, needsReauth, direct, authorize, actionLabel, submit, open }) {
+  return (
+    <div className="personal-actions">
+      <Button
+        className={needsReauth ? 'primary' : 'secondary'}
+        type={needsReauth ? 'primary' : 'default'}
+        data-mode="authorize"
+        aria-label={actionLabel(authorize)}
+        onClick={() => direct ? submit('oauth') : open('authorize')}
+      >
+        {authorize}
+      </Button>
+      {direct && (
+        <Button className="quiet" data-mode="token" aria-label={actionLabel('使用令牌')} onClick={() => open('token')}>
+          使用令牌
+        </Button>
+      )}
+      {hasGrant && (
+        <Button className="quiet destructive" data-mode="revoke" danger aria-label={actionLabel('断开')} onClick={() => open('revoke')}>
+          断开
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function ConnectionPanel({ mode, hasGrant, oauth, actionLabel, submit, close }) {
+  if (mode === 'authorize' || mode === 'token') {
+    return (
+      <>
+        {hasGrant && <small className="account-field-hint">重新授权后，回声将用新授权替换原授权。</small>}
+        {oauth && hasGrant && (
+          <Button className="secondary" aria-label={actionLabel('前往服务授权')} onClick={() => submit('oauth')}>前往服务授权</Button>
+        )}
+        <TokenForm submit={submit} close={close} oauth={oauth && hasGrant} actionLabel={actionLabel} />
+      </>
+    );
+  }
+  if (mode === 'revoke') {
+    return (
+      <>
+        <p className="account-field-hint">断开仅移除回声中的授权。若要撤销令牌，请前往签发方操作。</p>
+        <div className="account-modal-actions">
+          <Button className="secondary" onClick={close}>取消</Button>
+          <Button className="danger" danger aria-label={actionLabel('确认断开')} onClick={() => submit('revoke')}>确认断开</Button>
+        </div>
+      </>
+    );
+  }
+  return null;
+}
+
 function Connection({ server, duplicate, mode, select, run, busy }) {
-  const { expiresAt, oauth, name } = server;
+  const { expiresAt, oauth, name, state } = server;
   const row = React.useRef(null);
   const previous = React.useRef(null);
   React.useLayoutEffect(() => {
@@ -166,14 +259,15 @@ function Connection({ server, duplicate, mode, select, run, busy }) {
     }
     previous.current = mode;
   }, [mode, busy]);
-  const { state } = server;
   const hasGrant = state !== 'available';
+  const needsReauth = state === 'expired' || state === 'uncertain';
+  const hint = stateHints[state] || '';
   const label = duplicate ? `${name} ${server.id}` : name;
   const actionLabel = text => duplicate ? `${text} ${label}` : undefined;
   const authorize = hasGrant ? '重新授权' : '去授权';
   const submit = (action, fields) => run(server, action, fields);
   const direct = oauth && !hasGrant;
-  const open = mode => select({ id: server.id, mode });
+  const open = nextMode => select({ id: server.id, mode: nextMode });
   const close = () => select(null);
   return (
     <section ref={row} className="personal-connection" aria-label={label}>
@@ -188,49 +282,45 @@ function Connection({ server, duplicate, mode, select, run, busy }) {
             </span>
           )}
           {!busy && <BoundAccount server={server} />}
+          {!busy && !mode && hint && <small className="account-field-hint personal-state-hint">{hint}</small>}
         </div>
         {!mode && !busy && (
-          <div className="personal-actions">
-            <Button className="secondary" data-mode="authorize" aria-label={actionLabel(authorize)}
-              onClick={() => direct ? submit('oauth') : open('authorize')}>
-              {authorize}
-            </Button>
-            {direct && (
-              <Button className="quiet" data-mode="token" aria-label={actionLabel('使用令牌')} onClick={() => open('token')}>
-                使用令牌
-              </Button>
-            )}
-            {hasGrant && (
-              <Button className="quiet destructive" data-mode="revoke" danger aria-label={actionLabel('断开')} onClick={() => open('revoke')}>
-                断开
-              </Button>
-            )}
-          </div>
+          <ConnectionActions
+            hasGrant={hasGrant}
+            needsReauth={needsReauth}
+            direct={direct}
+            authorize={authorize}
+            actionLabel={actionLabel}
+            submit={submit}
+            open={open}
+          />
         )}
       </div>
-      {(mode === 'authorize' || mode === 'token') && !busy && (
-        <>
-          {hasGrant && <small className="account-field-hint">重新授权后，回声将用新授权替换原授权。</small>}
-          {oauth && hasGrant && (
-            <Button className="secondary" aria-label={actionLabel('前往服务授权')} onClick={() => submit('oauth')}>前往服务授权</Button>
-          )}
-          <TokenForm submit={submit} close={close} oauth={oauth && hasGrant} actionLabel={actionLabel} />
-        </>
-      )}
-      {mode === 'revoke' && !busy && (
-        <>
-          <p className="account-field-hint">断开仅移除回声中的授权。若要撤销令牌，请前往签发方操作。</p>
-          <div className="account-modal-actions">
-            <Button className="secondary" onClick={close}>取消</Button>
-            <Button className="danger" danger aria-label={actionLabel('确认断开')} onClick={() => submit('revoke')}>确认断开</Button>
-          </div>
-        </>
-      )}
+      {!busy && <ConnectionPanel mode={mode} hasGrant={hasGrant} oauth={oauth} actionLabel={actionLabel} submit={submit} close={close} />}
     </section>
   );
 }
 
-export function PersonalConnections({ accountId, threadId, result, onExpired }) {
+function ConnectionsOverview({ servers, guidance, onRefresh }) {
+  return (
+    <>
+      <div className="personal-summary-bar">
+        <p className="account-field-hint personal-scope-note">
+          {servers.length > 0
+            ? '个人授权仅限当前账号使用；实际可用操作以服务已开放能力为准，每次写入需单独确认。'
+            : '个人授权仅反映当前账号已开放的外部服务状态。'}
+        </p>
+        <Button className="secondary personal-refresh-btn" onClick={onRefresh}>刷新列表</Button>
+      </div>
+      {guidance && <p className="personal-guidance" data-tone={guidance.tone}>{guidance.text}</p>}
+      {servers.length === 0 && (
+        <p className="account-modal-note">暂无可授权的服务。当前账号下没有开放个人授权的外部服务；如仍有未完成操作，请在原服务手动办理。</p>
+      )}
+    </>
+  );
+}
+
+function usePersonalConnections({ accountId, threadId, result, onExpired }) {
   const [servers, setServers] = React.useState(null);
   const [active, select] = React.useState(null);
   const [busy, setBusy] = React.useState(true);
@@ -293,16 +383,21 @@ export function PersonalConnections({ accountId, threadId, result, onExpired }) 
   }, [accountId]);
 
   React.useLayoutEffect(() => watchGrantExpiry(busy ? null : servers, active?.id, run), [accountId, servers, active, busy]);
+  return { servers, active, select, busy, error, failedReturn, run };
+}
+
+export function PersonalConnections(props) {
+  const { servers, active, select, busy, error, failedReturn, run } = usePersonalConnections(props);
   const nameCounts = new Map();
   for (const { name } of servers || []) nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+  const guidance = !active && !busy ? summaryGuidance(servers) : null;
   return (
     <div className="account-modal-form personal-connections" aria-busy={busy}>
       {failedReturn && !active && !busy && <div role="alert" className="account-inline-alert">授权未完成，请重新授权。</div>}
       {busy && <p role="status" className="account-modal-note">{servers ? '正在更新授权…' : '正在加载授权列表…'}</p>}
       {error && <div role="alert" className="account-inline-alert">{error.message}</div>}
       {error && !error.blocked && <Button className="secondary" onClick={() => run()}>重新加载</Button>}
-      {servers?.length === 0 && <p className="account-modal-note">暂无可授权的服务。请联系管理员启用需要个人授权的工具。</p>}
-      {servers?.length > 0 && !busy && <p className="account-field-hint">仅当前账号可用，每次写入需单独确认。</p>}
+      {servers && !busy && !active && <ConnectionsOverview servers={servers} guidance={guidance} onRefresh={() => run()} />}
       {servers?.filter(server => !active || active.id === server.id).map(server => (
         <Connection key={server.id} server={server} duplicate={nameCounts.get(server.name) > 1}
           mode={active?.mode} select={select} run={run} busy={busy} />

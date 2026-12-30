@@ -116,12 +116,58 @@ function ActionReferenceMeta({ action }) {
   );
 }
 
-function WebActionCard({ entry, busy, historyLoading, actions }) {
+function StaleActionGuidance({ onOpenConnections }) {
+  return (
+    <div className="web-action-guidance">
+      <p className="web-action-guidance-text">
+        若涉及个人授权过期或变更，可在授权列表核对并重新授权；继续处理前请先核对当前状态，避免重复提交。
+      </p>
+      <Button
+        type="default"
+        size="small"
+        className="turn-retry-btn web-action-connections-btn"
+        data-action="open-connections"
+        onClick={onOpenConnections}
+      >
+        打开授权列表
+      </Button>
+    </div>
+  );
+}
+
+function ActionErrorBlock({ entry, state, loading, refreshing, actions }) {
+  return (
+    <>
+      {entry.error ? (
+        <div className="web-action-error-row">
+          <p className="web-action-error" role="alert">{entry.error}</p>
+          {state === 'error' ? (
+            <Button
+              type="default"
+              size="small"
+              className="turn-retry-btn web-action-retry-btn"
+              disabled={loading || refreshing}
+              onClick={() => actions.refresh(entry.requestId)}
+            >
+              重新加载
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {entry.actionError ? (
+        <p className="web-action-error" role="alert">{entry.actionError}</p>
+      ) : null}
+    </>
+  );
+}
+
+function WebActionCard({ entry, busy, historyLoading, actions, onOpenConnections }) {
   const { action, state } = entry;
   const meta = describeActionStatus(action, state);
   const loading = state === 'loading';
   const refreshing = state === 'refreshing';
   const isPending = action?.status === 'pending';
+  const isStale = action?.status === 'stale';
   const canRefresh = !loading && state !== 'forbidden' && state !== 'error';
   return (
     <section
@@ -150,6 +196,7 @@ function WebActionCard({ entry, busy, historyLoading, actions }) {
           {meta.summary}
         </p>
       ) : null}
+      {isStale && onOpenConnections ? <StaleActionGuidance onOpenConnections={onOpenConnections} /> : null}
       {isPending ? (
         <PendingActionDetails
           entry={entry}
@@ -161,30 +208,12 @@ function WebActionCard({ entry, busy, historyLoading, actions }) {
       ) : (
         <ActionReferenceMeta action={action} />
       )}
-      {entry.error ? (
-        <div className="web-action-error-row">
-          <p className="web-action-error" role="alert">{entry.error}</p>
-          {state === 'error' ? (
-            <Button
-              type="default"
-              size="small"
-              className="turn-retry-btn web-action-retry-btn"
-              disabled={loading || refreshing}
-              onClick={() => actions.refresh(entry.requestId)}
-            >
-              重新加载
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-      {entry.actionError ? (
-        <p className="web-action-error" role="alert">{entry.actionError}</p>
-      ) : null}
+      <ActionErrorBlock entry={entry} state={state} loading={loading} refreshing={refreshing} actions={actions} />
     </section>
   );
 }
 
-export function ActionApprovalPortals({ items, busy, historyLoading, actions }) {
+export function ActionApprovalPortals({ items, busy, historyLoading, actions, onOpenConnections }) {
   if (!items?.length || !actions) return null;
   return items.map(entry => (entry.container?.isConnected
     ? createPortal(
@@ -194,6 +223,7 @@ export function ActionApprovalPortals({ items, busy, historyLoading, actions }) 
         busy={busy}
         historyLoading={historyLoading}
         actions={actions}
+        onOpenConnections={onOpenConnections}
       />,
       entry.container,
       entry.key,

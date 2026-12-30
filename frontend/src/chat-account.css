@@ -141,6 +141,40 @@
   overflow-wrap: anywhere;
 }
 
+.personal-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+
+.personal-scope-note {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.personal-refresh-btn {
+  flex: none;
+  padding-inline: .875rem;
+  font-size: .8125rem;
+}
+
+.personal-guidance {
+  margin: 0;
+  padding: .625rem .75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: .84rem;
+  line-height: 1.55;
+}
+
+.personal-guidance[data-tone="warn"] {
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 500;
+}
+
 .personal-connection {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -153,7 +187,7 @@
 .personal-connection-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-sm);
 }
@@ -182,12 +216,31 @@
   white-space: nowrap;
 }
 
+.personal-grant > span {
+  display: inline-flex;
+  align-items: center;
+  padding: .1rem .55rem;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .personal-grant[data-state="active"] > span {
+  background: var(--success-soft);
   color: var(--success);
 }
 
-.personal-grant[data-state="expired"] > span {
+.personal-grant[data-state="expired"] > span,
+.personal-grant[data-state="uncertain"] > span {
+  background: var(--warn-soft);
   color: var(--warn);
+}
+
+.personal-state-hint {
+  white-space: normal;
 }
 
 .personal-connection .account-modal-actions {
@@ -200,6 +253,15 @@
 }
 
 @media (max-width: 28rem) {
+  .personal-summary-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .personal-refresh-btn {
+    align-self: flex-start;
+  }
+
   .personal-connection-head .account-field {
     flex-basis: 100%;
   }
