@@ -58,9 +58,15 @@ export function reviewSession(event, workspace, budget, settings) {
     get round() { return Number(Boolean(budget.taskUsage().repaired)); },
     get effects() { return effects; },
     get rejectedRepairNotice() {
-      if (verdict?.phase !== 'delivery' || verdict.round !== 1 || verdict.decision !== 'reject') return;
+      if (verdict?.phase !== 'delivery' || verdict.decision !== 'reject') return;
       const failures = verdict.findings.filter(item => item.status === 'reject');
       if (!failures.length || !failures.every(item => repairable.has(item.check))) return;
+      if (effects === 'none' && completedReadOnly(bound) &&
+          failures.every(item => !item.route && ['grounding', 'coverage'].includes(item.check)) &&
+          (verdict.round === 1 || !context.mayRepair())) {
+        return '本轮已完成外部查询。答复未通过复核，请到原服务核对查询结果。';
+      }
+      if (verdict.round !== 1) return;
       return effects === 'none' ? '这次回答未通过复审，请重新生成。' : effectNotice;
     },
     setEffects(value) { effects = value; },
@@ -98,8 +104,19 @@ export function canRevise(result, input, options) {
   if (result.decision !== 'reject' || input.round !== 0 || input.phase !== 'delivery') return false;
   const vetoes = result.findings.filter(item => item.status === 'reject');
   return vetoes.length > 0 && vetoes.every(item => !item.route &&
-    (repairable.has(item.check) || item.check === 'safety' && plainDelivery(input, options))) &&
+    (repairable.has(item.check) || item.check === 'safety' && (plainDelivery(input, options) || readOnlyDelivery(input, options)))) &&
     (input.evidence.length || input.receipts.some(item => item.status === 'success') || Boolean(input.question.trim() && input.rules.trim()));
+}
+
+function completedReadOnly(input) {
+  const reads = input.externalOutcome?.reads.filter(row => row.callId);
+  return input.externalOutcome?.submitted === false && reads?.length && reads.every(row => row.status === 'completed' && row.readOnly);
+}
+
+function readOnlyDelivery(input, options) {
+  return completedReadOnly(input) &&
+    !options.independentReview.checklist && !options.localFailures?.length && !options.sources?.length &&
+    !input.evidence.length && !input.actions.length;
 }
 
 export function needsEvidence(result, route) {

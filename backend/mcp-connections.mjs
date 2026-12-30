@@ -15,6 +15,16 @@ const denied = () => problem(403, '当前账号无法连接该服务。');
 export const invalidOAuth = () => problem(422, '外部授权失败，请重新连接。', { code: 'MCP_OAUTH' });
 const hasPersonal = "EXISTS (SELECT 1 FROM mcp_tools t WHERE t.server_id=s.id AND t.state='approved' AND t.personal)";
 
+// Same visibility as the personal connection list. Never fetch credentials or unoffered tool definitions.
+export async function connectionGaps(pool, actor) {
+  const gaps = await rows(pool, `SELECT s.id, g.grant_id IS NOT NULL AS expired
+    FROM mcp_servers s LEFT JOIN mcp_grants g ON g.server_id=s.id AND g.account_id=$1
+    WHERE s.enabled AND s.deleted_at IS NULL AND ${hasPersonal}
+      AND (g.grant_id IS NULL OR g.expires_at<=clock_timestamp())`, [actor.id]);
+  if (gaps.length && !await requireAccess(pool, actor)) throw denied();
+  return new Map(gaps.map(row => [row.id, row.expired ? 'expired' : 'required']));
+}
+
 function expectAccount(actor, accountId) {
   if (mcpId(accountId, 'accountId') !== actor.id) throw stale();
 }

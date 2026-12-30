@@ -3145,6 +3145,33 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 影响：仅公开前端展示，无真实业务模型调用。可用 git apply -R tmp/showcase-refresh/frontend.patch 撤销前端变更。
 - 遗留：早期无具体时刻的记录按日期展示。未提交、未推送。
 
+## 2026-12-30 通用权限与答复审核
+- 时间：2026-12-30 20:40
+- 分支：feature/permission-aware-review（独立工作目录）
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68，账号管理
+- 目标：当外部服务只能查询时正常解释未保存原因，保留安全拒绝和操作确认。
+- 关键决策：按服务、授权和真实回执区分能力与执行结果，最多一次无工具修正，结果不明先核对。未扩展公开接口。
+- 结果：两次真实模型测试均说明未保存，模拟客户版本不变。最终后端 27 项、前端构建和 264 项通过。独立审查 11 项已处理。
+- 改动文件：backend/ 下 MCP、审核、问答与完成核对模块，backend/tests/ 定向用例及调度，docs/local-console.md。
+- 改动文件：frontend/src/ 下聊天、操作卡和授权列表及样式，frontend/tests/mcp-guidance.test.mjs，_bmad-output/ 本轮计划及报告，handoff.md。
+- 证据：tmp/delegate/permission-final-host-backend.log、20261230-203849-911767-host-frontend.log，frontend/tmp/permission-review-*.png。
+- 证据：_bmad-output/forge-permission-review/live-replay.md。测试中知识库启动曾超时，另一次触及总限时，已调整调度及无用登录，未放宽时限。
+- 影响：仅临时库执行迁移，按授权用已配置模型和虚构资料复测。日常服务未切换，未提交或推送。
+- 回退：独立目录核对 git apply --check -R tmp/delegate/permission-final.patch 后按需反向应用，保留测试证据。
+- 遗留：历史草稿未采集，无法复原原审核逐字内容。真实模型输出有随机性。
+
+## 通用权限审核分支交付
+- 时间：2026-12-30 20:43
+- 分支：feature/permission-aware-review
+- 基线：4dc5ec6，目标 main，合入上游 4bc4fdd
+- 目标：按用户要求提交、推送本轮改造并向 main 提交合并请求。
+- 关键决策：保留两边的交接记录，运行日志和本地复测资料不发布。
+- 结果：分开提交测试调度、审核及回归、前端引导，准备推送评审。
+- 改动文件：沿用上一条记录所列源码、测试和说明，本次追加 handoff.md。
+- 证据：提交 c552259、f315493、94d2c62 及上一轮测试记录。
+- 影响：只推送功能分支，不直接修改 main 或部署服务。
+- 遗留：合并请求以远端状态为准。
+
 ### 最终交付审核开关
 - 时间：2026-12-30 21:41
 - 分支：feature/review-toggle（独立工作树）
@@ -3157,3 +3184,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261230-212737-048243-host-backend.log、tmp/delegate/20261230-213945-707450-host-frontend.log、tmp/review-toggle-screenshots/、tmp/review-toggle-screenshots-r2/。命令和末尾输出见 _bmad-output/plan-review-toggle.md。
 - 影响：管理台保存后新回合生效。意图和清单占生成额度，原模型池与历史记录保留。可在本工作树用 git apply -R tmp/review-toggle-final.patch 回退。
 - 遗留：仅使用合成数据和本地模型替身。未改实际部署开关、未提交、未推送。
+
+### 审核开关分支交付
+- 时间：2026-12-30 21:56
+- 分支：feature/review-toggle
+- 基线：功能提交 d8c38f8，同步 origin/main eeddb6da400af56353205236589146086814c253
+- 目标：提交审核开关并向主线发起合并请求。
+- 关键决策：保留主线的权限审核逻辑与双方交接记录，本机工作记录不随代码发布。
+- 结果：主线合并后串行验收，后端 27 项通过，含 Node 2507 项通过、3 项跳过。前端构建成功，282 项通过。
+- 改动文件：handoff.md，其他合并内容来自主线。
+- 证据：tmp/delegate/pr-serial-host-backend.log、tmp/delegate/pr-serial-host-frontend.log，均退出 0。
+- 影响：推送功能分支并申请合入 main，保持部署设置不变。
+- 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。

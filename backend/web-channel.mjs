@@ -25,7 +25,7 @@ export function webChannel(store) {
       if (turn?.knowledgeHandoff) event.knowledgeHandoff = turn.knowledgeHandoff;
       if (store.mcp && mcpAccess && !mcpAccess.viewer?.temporary) {
         const actor = { id, version: mcpAccess.credentialVersion, viewer: mcpAccess.viewer };
-        event.mcp = (signal, loop) => store.mcp.turn(actor, messageId, signal, loop, turn?.authority?.assertAccess);
+        event.mcp = (signal, loop) => store.mcp.turn(actor, messageId, signal, loop, turn?.authority?.assertAccess, { guidance: true });
         event.mcpDelivery = mcpAccess.delivery;
       }
       await handle(event,

@@ -176,7 +176,7 @@ function mcpOptions(options, evidence, web, mcpTurn) {
   Object.assign(options, { mcpTurn, turn: guarded, onMcpResult: item => {
     if (!firstToolObservation(observed, item.result, item.callId ?? item.subjects)) return;
     (evidence.mcpEvidence ??= []).push(item.result.ok ? item : {
-      ...item, result: { ...item.result, error: { code: item.result.error.code } },
+      ...item, result: { ...item.result, error: { code: item.result.error.code, outcome: item.result.error.outcome } },
     });
   } });
   return guarded;
@@ -277,7 +277,7 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
 
   async function rejected(reason, event, send, authorized, session, pendingReminder, reviewState) {
     const notice = reviewState && reviewState.effects !== 'none'
-      ? (reason === 'date' ? replyFallback.date : '') + effectNotice : reviewState?.rejectedRepairNotice;
+      ? (reason === 'date' ? replyFallback.date : '') + effectNotice : reason !== 'service' && reviewState?.rejectedRepairNotice;
     if (notice) throw problem(422, notice);
     const web = event.turn;
     if (web?.actionDecision && reason === 'service') throw problem(422, '审核暂不可用，请核对操作记录，避免重复提交。');
