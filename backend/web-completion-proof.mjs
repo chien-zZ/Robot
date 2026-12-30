@@ -249,7 +249,10 @@ export function assessCompletion(goal, inventory, draft, ledger, content, uncert
     const dependsOn = item.dependsOn.map(id => claims[id]);
     if (item.dependsOn.some(id => !claims[id])) return { ...item, status: 'unknown' };
     if (unresolved.has(row?.status)) {
-      return { ...item, status: row.status === 'missing' && uncertain(item.tool) ? 'unknown' : row.status, args: row.args };
+      const change = row.status === 'blocked' && item.tool === '' && row.criterion === item.criterion &&
+        dependsOn.every(dep => dep.status === 'verified') && text(row.changeRead, 64);
+      return { ...item, status: row.status === 'missing' && uncertain(item.tool) ? 'unknown' : row.status, args: row.args,
+        ...(change && { changeRead: row.changeRead }) };
     }
     if (row?.status !== 'verified' || !text(row.quote, 4000) || quotes.has(row.quote) || !draft.includes(row.quote)) {
       return { ...item, status: 'unknown' };

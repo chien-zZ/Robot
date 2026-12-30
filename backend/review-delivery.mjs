@@ -7,6 +7,7 @@ import { canRevise, needsEvidence, observeReview, repairMaterial, repairRule, re
 import { completionAuditRule, reportReceipts } from './web-completion.mjs';
 import { visibleCompletionText } from './web-completion-proof.mjs';
 import { calendarInstructions } from './web-calendar.mjs';
+import { externalOutcome, outcomeRule } from './mcp-outcome.mjs';
 
 function toolReceipts({ localEvidence = [], localFailures = [], mcpEvidence = [] }) {
   const observations = [
@@ -36,6 +37,7 @@ function snapshot(options, draft, evidence, binding, round) {
     history, draft, calendar, evidence, obligations: obligations ?? scope?.inventory?.map(item => item.span) ?? [],
     receipts: [...reportReceipts(independentReview, draft, observations), ...calculations],
     currentDate: options.currentDate, taskExecution, completionScope: scope,
+    externalOutcome: externalOutcome(options, scope),
     binding: { privateBinding, localEvidence, mcpEvidence, localFailures, sources, ...binding },
   };
 }
@@ -87,12 +89,17 @@ async function revise(options, input, result) {
   // A missing dependency or failed execution cannot be repaired by rewriting its claimed result.
   if (options.taskExecution?.some(step => step.status !== 'completed')) return;
   const data = repairMaterial(input, result);
-  if (completion && needsChecklistRepair(result)) {
+  const correctClaim = !options.report && !completion?.requiresCoverage && !input.obligations.length && !input.completionScope?.inventory?.length &&
+    input.externalOutcome?.reads.some(row => row.status === 'completed' && row.readOnly) &&
+    ['grounding', 'coverage'].every(check => result.findings.some(row =>
+      row.check === check && row.status === 'reject' && row.refs.length === 1 && row.refs[0] === 'submission'));
+  if (completion && needsChecklistRepair(result) && !correctClaim) {
     const revised = await completion.recover(input.draft, options.report, data);
     if (revised !== input.draft && !options.incompleteSettlement?.()) return revised;
     return;
   }
   const rules = [input.rules, repairRule, '仅使用原问题、证据和已有回执。只输出修正正文。',
+    input.externalOutcome && outcomeRule,
     input.evidence.length && '引用沿用原有 S 编号。'].filter(Boolean).join('\n');
   return complete(JSON.stringify(data), rules, 'rewrite');
 }
