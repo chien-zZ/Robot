@@ -107,7 +107,7 @@ function testLoopbackDelivery(protocol) {
           budgets.add(options.generationBudget);
           return responder({ reply }, { pool, knowledge })(text, history, rules, options);
         });
-      }, { databaseAuth: true });
+      }, { databaseAuth: true, foreignLogin: false });
       const id = randomUUID(), path = `${root}/requests/${id}`;
       const stream = frames(await f.http(root, { progress: true, body: { lifecycle: 'durable', requestId: id, question } }));
       const { value: start } = await stream.next();
@@ -223,7 +223,7 @@ function testEvidenceRevocation(protocol, point) {
       }
       store.knowledge = knowledge;
       store.answer = (reply, ...args) => responder({ reply }, { base, model: 'fixture', protocol, knowledge })(...args);
-    }, { databaseAuth: true, tracing: point !== 'stale' });
+    }, { databaseAuth: true, foreignLogin: false, tracing: point !== 'stale' });
     t.after(resume.resolve);
     const held = point === 'stale'
       ? await holdTraceWrite(t, f.pool, (stage, _, detail) => stage === 'knowledge.validation' && detail.phase === 'post_review')
@@ -478,7 +478,7 @@ function testAutomaticConsultation(protocol) {
           budget = options.generationBudget;
           return responder({ reply }, { base, model: 'fixture', protocol, knowledge })(text, history, rules, options);
         };
-      }, { databaseAuth: true });
+      }, { databaseAuth: true, foreignLogin: false });
       const posts = automaticProvider(t, protocol, base, outcome, { revoke, mixed, auditGate, spendReserve() {
         // The initial POST spent the ordinary slot. Charge the real closeout reserve for this case without a second POST.
         assert.deepEqual(budget.snapshot(), { model_calls: 1, model_limit: 2 });
