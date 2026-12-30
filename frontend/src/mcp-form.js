@@ -1,5 +1,6 @@
 import { button, element as el } from './ui.js';
 import { formatMcpTime, saveMcpServer, setMcpStatus, testMcpServer } from './mcp-api.js';
+import { observeStickyFormHeader } from './model-header.js';
 import {
   ADVANCED_FIELDS, buildAdvancedFields, buildBaseFields, readFormPayload,
 } from './mcp-form-fields.js';
@@ -147,7 +148,7 @@ function renderDraftSection(ctx) {
 }
 
 function syncFormButtons(ctx) {
-  const { state, server, inputs, headersEditor, paramsEditor, testBtn, saveBtn, cancelBtn } = ctx;
+  const { state, server, inputs, headersEditor, paramsEditor, testBtn, saveBtn, cancelBtn, syncMetrics } = ctx;
   const isEdit = Boolean(server);
   const hardChanged = hasHardTargetChange(server, inputs, headersEditor, paramsEditor);
   const hasStaleDraft = Boolean(state.draft && state.draftStale);
@@ -172,6 +173,7 @@ function syncFormButtons(ctx) {
     saveBtn.textContent = isEdit ? '请先重新测试连接' : '请先测试连接';
     saveBtn.disabled = true;
   }
+  syncMetrics?.();
 }
 
 async function handleTestConnection(ctx) {
@@ -192,6 +194,7 @@ async function handleTestConnection(ctx) {
   const testedSignature = connectionSignature(inputs, headersEditor, paramsEditor);
   const testedHardChange = hasHardTargetChange(server, inputs, headersEditor, paramsEditor);
   state.busy = true;
+  ui.setRefreshBusy?.(true);
   testBtn.textContent = '正在测试连接…';
   setFeedback('busy', '正在向目标 MCP 服务建立连接并拉取工具目录…');
   syncFormButtons(ctx);
@@ -234,7 +237,10 @@ async function handleTestConnection(ctx) {
   } finally {
     state.busy = false;
     testBtn.textContent = '测试连接并获取目录';
-    if (ui.fresh()) syncFormButtons(ctx);
+    if (ui.fresh()) {
+      ui.setRefreshBusy?.(false);
+      syncFormButtons(ctx);
+    }
   }
 }
 
@@ -269,6 +275,7 @@ async function handleSaveSubmit(ctx) {
     payload = { ...payload, draftId: state.draft.draftId, selections: built.selections };
   }
   state.busy = true;
+  ui.setRefreshBusy?.(true);
   setFeedback('busy', '正在保存 MCP 服务配置…');
   syncFormButtons(ctx);
   try {
@@ -308,7 +315,10 @@ async function handleSaveSubmit(ctx) {
     if (error.status === 422 && error.field) highlightFieldError(form, details, error.field);
   } finally {
     state.busy = false;
-    if (ui.fresh()) syncFormButtons(ctx);
+    if (ui.fresh()) {
+      ui.setRefreshBusy?.(false);
+      syncFormButtons(ctx);
+    }
   }
 }
 
@@ -320,21 +330,26 @@ export function createMcpForm({
   const form = el('form', null, 'panel mcp-form');
   form.noValidate = true;
 
-  const head = el('header', null, 'mcp-form-head');
+  const head = el('header', null, 'model-form-head mcp-form-head');
+  const headCopy = el('div', null, 'model-form-head-copy');
   const title = el('h2', isEdit ? `编辑 MCP 服务：${server.name}` : '添加 MCP 服务');
   title.tabIndex = -1;
+  headCopy.append(title);
+
   const subtitle = el('p', isEdit
     ? '仅修改名称、备注或限额可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
     : '测试连接后，逐项核对工具的用途、参数和风险。写入仅限个人授权，并由用户逐次确认。', 'mcp-form-desc');
-  head.append(title, subtitle);
 
   const feedback = el('p', '', 'mcp-feedback');
   feedback.setAttribute('role', 'status');
   feedback.setAttribute('aria-live', 'polite');
+
+  const sticky = observeStickyFormHeader(form, head, feedback);
   const setFeedback = (tone, text) => {
     feedback.dataset.tone = tone;
     feedback.textContent = text;
     feedback.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+    sticky.syncMetrics();
   };
 
   let ctx;
@@ -377,16 +392,35 @@ export function createMcpForm({
   const saveBtn = el('button', isEdit ? '保存配置' : '确认草稿并保存', isEdit ? 'primary' : 'secondary');
   saveBtn.type = 'submit';
   saveBtn.dataset.action = 'save-mcp';
-  const footer = el('footer', null, 'actions form-actions mcp-form-actions');
-  footer.append(cancelBtn, testBtn, saveBtn);
+
+  const headerActions = el('div', null, 'actions model-form-actions mcp-form-actions');
+  headerActions.append(cancelBtn, saveBtn);
+  head.append(headCopy, headerActions);
+
+  const testBar = el('div', null, 'mcp-test-bar');
+  const testCopy = el('div', null, 'mcp-test-copy');
+  testCopy.append(
+    el('strong', '连接测试与工具目录'),
+    el('small', isEdit
+      ? '调整连接地址、认证或额外参数后须重新测试连接并确认审批草稿。'
+      : '先测试连接拉取工具目录，勾选需批准工具后再点击顶部保存。'),
+  );
+  testBar.append(testCopy, testBtn);
 
   ctx = {
     ui, form, details, server, existingTools, inputs, wraps, limitInputs, overrideControls,
     limitBounds, headersEditor, paramsEditor,
     state, draftPanel, enableWrap, enableBox, testBtn, saveBtn, cancelBtn, setFeedback, onSaved,
+    syncMetrics: sticky.syncMetrics,
   };
   form.onsubmit = event => { event.preventDefault(); handleSaveSubmit(ctx); };
-  form.append(head, feedback, grid, details, draftPanel, enableWrap, footer);
+  form.append(head, feedback, subtitle, grid, details, testBar, draftPanel, enableWrap);
   syncAll();
-  return { form, focusFirst: () => (isEdit ? title : inputs.name).focus(), syncGlobalPolicy };
+  return {
+    form,
+    focusFirst: () => (isEdit ? title : inputs.name).focus(),
+    syncGlobalPolicy,
+    observeLayout: sticky.observeLayout,
+    destroy: sticky.destroy,
+  };
 }

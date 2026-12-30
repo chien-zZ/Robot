@@ -1,4 +1,4 @@
-import { button, element as el, scrollRegion } from './ui.js';
+import { button, element as el, refreshButton, scrollRegion } from './ui.js';
 import { formatCnyEstimate, formatTokenCount, isTokenCount, partialSuffix } from './execution-format.js';
 import { temporaryRoleLabel } from './temporary-access.js';
 
@@ -362,10 +362,15 @@ export function renderPassDetailPanel(panel, detailState, { feedback, revealed, 
 
   const eventsSection = el('section', null, 'user-events-section');
   const eventsHead = el('div', null, 'user-events-head');
-  const refreshBtn = button('刷新详情', handlers.onRefreshDetail, 'quiet user-events-refresh');
+  const eventsHeading = el('h3', '生命周期与访问审计');
+  eventsHeading.id = 'pass-events-title';
+  const refreshBtn = refreshButton(handlers.onRefreshDetail, {
+    className: 'quiet user-events-refresh',
+    describedBy: eventsHeading.id,
+  });
   refreshBtn.dataset.action = 'refresh-pass-detail';
   refreshBtn.disabled = detailState.events.loadingMore;
-  eventsHead.append(el('h3', '生命周期与访问审计'), refreshBtn);
+  eventsHead.append(eventsHeading, refreshBtn);
   const eventsBody = scrollRegion('通行证审计记录', 'user-events-body');
   renderPassEventsBody(eventsBody, detailState.events, { onLoadMore: handlers.onLoadMoreEvents });
   eventsSection.append(eventsHead, eventsBody);

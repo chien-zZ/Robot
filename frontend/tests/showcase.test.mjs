@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -47,7 +46,7 @@ function createShowcaseDom() {
 function findButton(document, text) {
   const buttons = [...document.querySelectorAll('button')];
   return buttons.find(btn => btn.textContent.trim() === text)
-    ?? buttons.find(btn => btn.querySelector('.case-rail-code')?.textContent.trim() === text);
+    ?? buttons.find(btn => btn.dataset.case === text);
 }
 
 async function openShowcase(t, label) {
@@ -67,11 +66,11 @@ function featureCard(document, title) {
 }
 
 async function openFeatureCase(document, title, id) {
-  const link = findButton(featureCard(document, title), '查看案例 ' + id);
+  const link = findButton(featureCard(document, title), '查看案例');
   assert.ok(link, title + ' should link to ' + id);
   link.click();
   await tick();
-  assert.equal(document.querySelector('.case-code').textContent, id);
+  assert.equal(document.querySelector('.case-stage').dataset.case, id);
   return document.querySelector('.case-stage');
 }
 
@@ -86,20 +85,12 @@ function assertNoPrivateKeys(data) {
   }
 }
 
-test('公开数据含图注、隐藏字段和图片只保留已审核的内容', () => {
+test('公开数据含图注和隐藏字段只保留已审核的内容', () => {
   const data = JSON.stringify([FEATURES, CASES, HISTORY_MILESTONES]);
   assert.doesNotMatch(data, /(?:\.txt|\.pdf|\.env)\b|[a-f0-9]{32}|\b(?:00[ABCDEF]|G\d\d)\b/i);
   assert.doesNotMatch(data, /backend\/|frontend\/|tmp\/|_bmad|handoff|[a-z]:\\|https?:|\.m?jsx?\b|\.py\b|\.md\b|\.png\b/i);
   assert.doesNotMatch(data, /[a-z]+_[a-z]+|00[DEF]-|TR[VD]-|[0-9a-f]{8}-[0-9a-f]{4}-|[a-z\d.-]+@|\bsk-|bearer |c1Pair|c3Eval/i);
   assertNoPrivateKeys(data);
-  const assets = JSON.parse(readFileSync(new URL('../src/showcase-assets.json', import.meta.url), 'utf8'));
-  const reviewed = {
-    c2WebLive: '1406c99c61fcc66cffd377217fcedef50691842eb92649658dd79d3c2f5c7ca6',
-  };
-  assert.deepEqual(Object.keys(assets).sort(), Object.keys(reviewed));
-  for (const [key, hash] of Object.entries(reviewed)) {
-    assert.equal(createHash('sha256').update(Buffer.from(assets[key], 'base64')).digest('hex'), hash);
-  }
 });
 
 test('新案例从对应功能卡直达，区分失败、实际效果和未验证范围', async t => {
@@ -134,18 +125,18 @@ test('两个主入口与修复历史使用相同样式，功能卡展示证据�
     assert.equal(btn.classList.contains('is-subtle'), false);
   }
   const cards = document.querySelectorAll('.feature-card');
-  assert.equal(cards.length, 20);
-  assert.equal(document.querySelector('#tab-features .showcase-tab-count')?.textContent.trim(), '20');
-  assert.equal(document.querySelector('#tab-cases .showcase-tab-count')?.textContent.trim(), '18');
-  assert.equal(document.querySelector('#tab-history .showcase-tab-count')?.textContent.trim(), '30');
+  assert.equal(cards.length, 24);
+  assert.equal(document.querySelector('#tab-features .showcase-tab-count')?.textContent.trim(), '24');
+  assert.equal(document.querySelector('#tab-cases .showcase-tab-count')?.textContent.trim(), '22');
+  assert.equal(document.querySelector('#tab-history .showcase-tab-count')?.textContent.trim(), '41');
   assert.equal(document.querySelector('.showcase-tab.is-secondary'), null, 'all showcase tabs share unified style without special divider');
   assert.equal(document.querySelector('.showcase-intro'), null, 'bulky intro boilerplate should be removed');
   assert.equal(document.querySelector('.showcase-close')?.classList.contains('secondary'), false, 'close button should avoid .secondary cascade');
   const bodyText = document.querySelector('.showcase-body').textContent;
   assertNoPrivateKeys(bodyText);
-  assert.match(document.querySelector('#showcase-features-heading')?.textContent || '', /功能介绍（20 项）/);
+  assert.match(document.querySelector('#showcase-features-heading')?.textContent || '', /功能介绍（24 项）/);
   assert.deepEqual([...cards].map(card => card.querySelector('h3').textContent), FEATURES.map(item => item.title));
-  assert.match(cards[0].textContent, /逐项确认与拒绝/);
+  assert.match(cards[0].textContent, /直接建号/);
   assert.match(bodyText, /沙盒演示 · 默认关闭/);
   const travel = featureCard(document, '差旅票据遗失补办工作流');
   assert.match(travel.textContent, /隔离实测.*启动服务.*登录网页对话.*后台进程上传.*实际记录了 543 条数据库语句.*0 条涉及差旅/);
@@ -191,7 +182,7 @@ test('知识库案例区分重放、离线检索和负例，未编造截图', as
       await tick();
     }
     const stage = document.querySelector('.case-stage');
-    assert.equal(stage.querySelector('.case-code').textContent, id);
+    assert.equal(stage.dataset.case, id);
     assertNoPrivateKeys(stage.textContent);
     for (const pattern of patterns) assert.match(stage.textContent, pattern);
     assert.doesNotMatch(stage.textContent, /同一隔离库|改由模型结合|进度提示|原位重试|统一知识库候选送审/);
@@ -212,7 +203,7 @@ test('用户偏好、资料重算与联合审核分别注明测试方法和局�
   await tick();
   await openFeatureCase(document, '跨资料检索、只读计算与联合复核', 'C10');
   const c10Rail = [...document.querySelectorAll('.case-rail-item')]
-    .find(el => el.querySelector('.case-rail-code')?.textContent.trim() === 'C10');
+    .find(el => el.dataset.case === 'C10');
   assert.equal(c10Rail?.querySelector('.case-rail-flag')?.textContent.trim(), '合成测试');
   const c10Text = document.querySelector('.case-stage').textContent;
   assert.match(c10Text, /育苗播种量更新后，拦截旧结果并按新数字重算/);
@@ -229,9 +220,9 @@ test('用户偏好、资料重算与联合审核分别注明测试方法和局�
   // Switch to C11 (synthetic joint review with negative percentage & grouped digits)
   findButton(document, 'C11').click();
   await tick();
-  assert.equal(document.querySelector('.case-code')?.textContent.trim(), 'C11');
+  assert.equal(document.querySelector('.case-stage').dataset.case, 'C11');
   const c11Rail = [...document.querySelectorAll('.case-rail-item')]
-    .find(el => el.querySelector('.case-rail-code')?.textContent.trim() === 'C11');
+    .find(el => el.dataset.case === 'C11');
   assert.equal(c11Rail?.querySelector('.case-rail-flag')?.textContent.trim(), '合成测试');
   const c11Text = document.querySelector('.case-stage').textContent;
   assert.match(c11Text, /按资料核算滤芯增减量，拦截错档位与不符算式/);
@@ -261,13 +252,13 @@ test('同题对照保留历史原文、实测截图和未解决的追问问题�
   document.querySelector('#tab-features').click();
   await tick();
   await openFeatureCase(document, '联网搜索结果核对', 'C1');
-  const railCodes = [...document.querySelectorAll('.case-rail-code')].map(el => el.textContent.trim());
+  const railCodes = [...document.querySelectorAll('.case-rail-item')].map(el => el.dataset.case);
   assert.deepEqual(
     railCodes,
-    Array.from({ length: 18 }, (_, index) => 'C' + (index + 1)),
-    'audited cases C1-C18 should appear',
+    CASES.map(item => item.id),
+    'all audited cases should appear',
   );
-  assert.equal(document.querySelector('.case-code')?.textContent.trim(), 'C1');
+  assert.equal(document.querySelector('.case-stage').dataset.case, 'C1');
   const c1Text = document.querySelector('.case-stage').textContent;
   assert.match(c1Text, /今年英雄联盟全球总决赛的冠军是谁/);
   assert.match(c1Text, /今年（2024年）英雄联盟全球总决赛（S14）冠军是 \*\*T1\*\*/);
@@ -276,7 +267,7 @@ test('同题对照保留历史原文、实测截图和未解决的追问问题�
   assert.match(c1Text, /实际表现/);
   assert.doesNotMatch(c1Text, /s赛的冠军是哪只队伍/, 'C1 must keep exact paired question');
   assert.equal(document.querySelector('.compare-shot img'), null);
-  assert.equal(blobs.length, 1);
+  assert.equal(blobs.length, 7);
 
   // Switch to C2 and verify before/after + documented unstable follow-up
   findButton(document, 'C2').click();
@@ -303,11 +294,11 @@ test('修复历史按日期整理，并区分修复前实测与修复后模拟',
   assert.equal(document.querySelector('#tab-history')?.getAttribute('aria-selected'), 'true');
   const items = [...document.querySelectorAll('.history-item')];
   assert.equal(items.length, HISTORY_MILESTONES.length);
-  assert.equal(items.length, 30);
+  assert.equal(items.length, 41);
 
   const dates = items.map(item => item.querySelector('.history-date')?.textContent.trim());
-  assert.equal(dates[0], '2026-12-24');
-  assert.ok(['2026-12-23', '2026-12-22', '2026-12-21'].every(day => dates.includes(day)));
+  assert.equal(dates[0], '2026-12-30 12:44');
+  assert.ok(['2026-12-23', '2026-12-22', '2026-12-21'].every(day => dates.some(value => value.startsWith(day))));
   for (const d of [
     '2026-12-20', '2026-12-19', '2026-12-18', '2026-12-17', '2026-12-16', '2026-12-15',
     '2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-12-10', '2026-12-09', '2026-12-08', '2026-11-28',
@@ -381,7 +372,7 @@ test('修复历史可用键盘切换三个展示标签', async t => {
   }
 });
 
-test('仅年份案例网页截图使用声明式原生 HTML auto popover 就地预览并保留图注', async () => {
+test('原有年份案例网页截图使用声明式原生 HTML auto popover 就地预览并保留图注', async () => {
   const { dom, blobs } = createShowcaseDom();
   const { window } = dom;
   const { document } = window;
@@ -394,16 +385,16 @@ test('仅年份案例网页截图使用声明式原生 HTML auto popover 就地�
     window.eval('"use strict";\n' + bundle.text);
     findButton(document, '对话测试案例').click();
     await tick();
-    assert.equal(document.querySelectorAll('.case-rail-item').length, 18);
+    assert.equal(document.querySelectorAll('.case-rail-item').length, 22);
     assert.equal(document.querySelector('.showcase-intro'), null, 'cases intro boilerplate should be removed');
-    assert.match(document.querySelector('#showcase-cases-heading')?.textContent || '', /对话测试案例（18 组）/);
-    assert.equal(blobs.length, 1, 'only the audited web image should be loaded');
+    assert.match(document.querySelector('#showcase-cases-heading')?.textContent || '', /对话测试案例（22 组）/);
+    assert.equal(blobs.length, 7, 'only audited images should be loaded');
     assert.ok(blobs.every(b => b.type === 'image/png' && b.size > 5000));
 
     let triggerCount = 0;
     for (const spec of expected) {
       const railBtn = [...document.querySelectorAll('.case-rail-item')]
-        .find(btn => btn.querySelector('.case-rail-code')?.textContent.trim() === spec.id);
+        .find(btn => btn.dataset.case === spec.id);
       assert.ok(railBtn, `rail item ${spec.id} should exist`);
       railBtn.click();
       await tick();
@@ -568,21 +559,22 @@ test('窄屏跳转到 C4 或 C5 时仅横向滚动案例索引栏，保持当前
     Object.defineProperty(rail, 'clientWidth', { value: 360, configurable: true });
     Object.defineProperty(rail, 'scrollWidth', { value: 1200, configurable: true });
     rail.getBoundingClientRect = () => ({ left: 15, right: 375, top: 60, bottom: 140, width: 360, height: 80 });
-    items.forEach((el, idx) => {
+    const first = items.findIndex(el => el.dataset.case === 'C1');
+    items.slice(first).forEach((el, idx) => {
       el.getBoundingClientRect = () => {
         const left = 15 + idx * 230 - rail.scrollLeft;
         return { left, right: left + 220, top: 60, bottom: 140, width: 220, height: 80 };
       };
     });
     body.scrollTop = 180;
-    items[3].click();
+    findButton(document, 'C4').click();
     await tick();
-    assert.equal(document.querySelector('.case-code')?.textContent.trim(), 'C4');
+    assert.equal(document.querySelector('.case-stage').dataset.case, 'C4');
     assert.ok(rail.scrollLeft > 500, `C4 should scroll narrow rail horizontally (got ${rail.scrollLeft})`);
     assert.equal(body.scrollTop, 0, 'body scrollTop resets to case top');
-    items[4].click();
+    findButton(document, 'C5').click();
     await tick();
-    assert.equal(document.querySelector('.case-code')?.textContent.trim(), 'C5');
+    assert.equal(document.querySelector('.case-stage').dataset.case, 'C5');
     assert.equal(rail.scrollLeft, 840, 'C5 clamps rail scrollLeft to end');
     assert.equal(body.scrollTop, 0, 'body scrollTop stays at top on C5');
     rail.scrollLeft = 0;

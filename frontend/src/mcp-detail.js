@@ -1,4 +1,4 @@
-import { button, element as el } from './ui.js';
+import { button, element as el, refreshButton } from './ui.js';
 import {
   formatAuthSummary, formatCoreLimitsSummary, formatHealthSchedule,
   formatMcpTime, healthMeta, resolveMcpOverrideInfo,
@@ -123,13 +123,19 @@ function buildToolsSection(server, toolsState, handlers) {
   const heading = toolsState.status === 'ready'
     ? `已发现工具 · ${toolsState.tools.length}（已批准 ${approvedCount}）`
     : '已发现工具';
+  const headingNode = el('h3', heading);
+  headingNode.id = 'mcp-tools-title';
   copy.append(
-    el('h3', heading),
+    headingNode,
     el('small', `最近目录同步：${formatMcpTime(server.discoveredAt, '尚未同步')}`),
   );
 
   const actions = el('div', null, 'mcp-section-actions');
-  const refreshBtn = button(toolsState.refreshing ? '正在刷新…' : '刷新目录', handlers.onRefreshTools, 'secondary');
+  const refreshBtn = refreshButton(handlers.onRefreshTools, {
+    className: 'secondary',
+    busy: toolsState.refreshing,
+    describedBy: headingNode.id,
+  });
   refreshBtn.dataset.action = 'refresh-tools';
   refreshBtn.disabled = toolsState.status === 'loading' || toolsState.refreshing || toolsState.saving;
 
@@ -159,7 +165,7 @@ function buildToolsSection(server, toolsState, handlers) {
     const empty = el('div', null, 'mcp-sub-state is-empty');
     empty.append(
       el('p', '尚未发现任何工具'),
-      el('small', '点击「刷新目录」获取工具列表，再逐项核对并批准权限。'),
+      el('small', '点击「刷新」获取工具列表，再逐项核对并批准权限。'),
     );
     body.append(empty);
   } else {
@@ -181,8 +187,13 @@ function buildMetricsSection(metricsState, onReloadMetrics) {
   const section = el('section', null, 'mcp-detail-section');
   const head = el('div', null, 'mcp-section-head');
   const copy = el('div', null, 'mcp-section-copy');
-  copy.append(el('h3', '调用与检查统计（UTC）'), el('small', '业务调用、手动检查与定时检查分开统计。'));
-  const refreshBtn = button('刷新统计', onReloadMetrics, 'quiet');
+  const headingNode = el('h3', '调用与检查统计（UTC）');
+  headingNode.id = 'mcp-metrics-title';
+  copy.append(headingNode, el('small', '业务调用、手动检查与定时检查分开统计。'));
+  const refreshBtn = refreshButton(onReloadMetrics, {
+    className: 'quiet',
+    describedBy: headingNode.id,
+  });
   refreshBtn.dataset.action = 'refresh-metrics';
   refreshBtn.disabled = metricsState.status === 'loading';
   head.append(copy, refreshBtn);
