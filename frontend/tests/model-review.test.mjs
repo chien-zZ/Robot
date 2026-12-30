@@ -158,3 +158,131 @@ test('同编号跨角色的测试结果和缺少版本更新的保存响应均�
   await tick();
   assert.match(find('.model-feedback').textContent, /重新加载/);
 });
+
+test('仅切换交付审核开关时不重发 reviewPool（保留主模型标签与密钥），保存前后区分待保存与已生效', async t => {
+  const poolWithDefaultLabel = [{ ...http.explicit.reviewPool[0], label: '主模型' }];
+  const initial = { ...http.explicit, deliveryReviewEnabled: true, reviewPool: poolWithDefaultLabel };
+  const { find, requests, replies, save } = await openEditor(t, initial);
+  const toggle = find('input[data-field=deliveryReviewEnabled]');
+  assert.equal(find('[data-field=label]').value, '');
+  assert.equal(toggle.checked, true);
+  assert.equal(find('.model-review-badge').textContent, '已开启');
+  assert.equal(find('.model-review-policy').dataset.pending, 'false');
+
+  toggle.checked = false;
+  toggle.onchange();
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.equal(find('.model-review-badge').textContent, '待保存：将按配置跳过');
+  assert.match(find('.model-review-policy-hint').textContent, /尚未保存，服务端当前仍处于「已开启」状态/);
+  assert.doesNotMatch(find('.model-review-policy-hint').textContent, /当前已生效/);
+
+  replies.push(json({ ...initial, revision: 9, deliveryReviewEnabled: false }));
+  save.click();
+  await tick();
+  const [url1, body1] = requests.pop();
+  assert.equal(url1, '/api/model/save');
+  assert.equal(body1.deliveryReviewEnabled, false);
+  assert.ok(!Object.hasOwn(body1, 'reviewPool'));
+  assert.equal(find('input[data-field=deliveryReviewEnabled]').checked, false);
+  assert.equal(find('.model-review-policy').dataset.pending, 'false');
+  assert.equal(find('.model-review-badge').textContent, '按配置跳过');
+  assert.match(find('.model-review-policy-hint').textContent, /当前已生效：最终语义审核按配置跳过/);
+  assert.match(find('.model-feedback').textContent, /按配置跳过/);
+
+  // Re-enable toggle only: pending state before save, omits reviewPool on save
+  const toggle2 = find('input[data-field=deliveryReviewEnabled]');
+  toggle2.checked = true;
+  toggle2.onchange();
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.equal(find('.model-review-badge').textContent, '待保存：将开启审核');
+  assert.match(find('.model-review-policy-hint').textContent, /尚未保存，服务端当前仍处于「按配置跳过」状态/);
+  replies.push(json({ ...initial, revision: 10, deliveryReviewEnabled: true }));
+  save.click();
+  await tick();
+  const [, body2] = requests.pop();
+  assert.equal(body2.deliveryReviewEnabled, true);
+  assert.ok(!Object.hasOwn(body2, 'reviewPool'));
+  assert.equal(find('.model-review-policy').dataset.pending, 'false');
+  assert.equal(find('.model-review-badge').textContent, '已开启');
+});
+
+test('开关保存遇 422/409/503 失败时保持待保存状态，不误报已生效；同时改池时一并提交 reviewPool', async t => {
+  const initial = { ...http.explicit, deliveryReviewEnabled: true };
+  const { find, requests, replies, save } = await openEditor(t, initial);
+  const toggle = find('input[data-field=deliveryReviewEnabled]');
+
+  toggle.checked = false;
+  toggle.onchange();
+
+  // 422 targeting deliveryReviewEnabled
+  replies.push(json({ message: '交付审核开关必须为布尔值', field: 'deliveryReviewEnabled' }, 422));
+  save.click();
+  await tick();
+  assert.equal(toggle.getAttribute('aria-invalid'), 'true');
+  assert.equal(document.activeElement, toggle);
+  assert.equal(toggle.checked, false);
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.equal(find('.model-review-badge').textContent, '待保存：将按配置跳过');
+  assert.match(find('.model-review-policy-hint').textContent, /尚未保存，服务端当前仍处于「已开启」状态/);
+  assert.ok(!Object.hasOwn(requests.at(-1)[1], 'reviewPool'));
+
+  // 409 conflict preserves pending draft and offers reload
+  replies.push(json(http.conflict.body, http.conflict.status));
+  save.click();
+  await tick();
+  assert.equal(toggle.checked, false);
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.equal(find('.model-review-badge').textContent, '待保存：将按配置跳过');
+  assert.match(find('.model-feedback').textContent, /重新加载/);
+
+  // 503 failure keeps pending state
+  replies.push(json({ message: '服务暂不可用' }, 503));
+  save.click();
+  await tick();
+  assert.equal(find('.model-feedback').dataset.tone, 'error');
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.equal(find('.model-review-badge').textContent, '待保存：将按配置跳过');
+
+  // Editing a candidate alongside toggle submits both reviewPool and deliveryReviewEnabled
+  const label = find('[data-field=label]');
+  label.value = '自定义审核';
+  label.oninput();
+  replies.push(json({ ...initial, revision: 9, deliveryReviewEnabled: false }));
+  save.click();
+  await tick();
+  const [, combinedBody] = requests.pop();
+  assert.equal(combinedBody.deliveryReviewEnabled, false);
+  assert.equal(combinedBody.reviewPool[0].label, '自定义审核');
+  assert.equal(find('.model-review-policy').dataset.pending, 'false');
+  assert.equal(find('.model-review-badge').textContent, '按配置跳过');
+});
+
+test('关闭交付审核支持无独立审核池（继承模式）回显与异常响应校验', async t => {
+  const disabledInit = { ...http.inherited, revision: 8, deliveryReviewEnabled: false };
+  const { find, requests, replies, save } = await openEditor(t, disabledInit);
+  const toggle = find('input[data-field=deliveryReviewEnabled]');
+  assert.equal(toggle.checked, false);
+  assert.equal(find('.model-review-policy').dataset.pending, 'false');
+  assert.equal(find('.model-review-badge').textContent, '按配置跳过');
+  assert.equal(find('.pool-card'), null);
+
+  toggle.checked = true;
+  toggle.onchange();
+  replies.push(json({ ...disabledInit, revision: 9, deliveryReviewEnabled: false }));
+  save.click();
+  await tick();
+  assert.equal(find('.model-feedback').dataset.tone, 'error');
+  assert.match(find('.model-feedback').textContent, /重新加载/);
+  assert.equal(find('.model-review-policy').dataset.pending, 'true');
+  assert.ok(!Object.hasOwn(requests.at(-1)[1], 'reviewPool'));
+});
+
+test('生成池保存不提交交付审核开关，保留原开关与审核池配置', async t => {
+  const { save, replies, requests } = await openEditor(t, { ...http.explicit, deliveryReviewEnabled: false }, 'generation');
+  replies.push(json({ ...http.explicit, revision: 9, deliveryReviewEnabled: false }));
+  save.click();
+  await tick();
+  const [, body] = requests[0];
+  assert.ok(!Object.hasOwn(body, 'deliveryReviewEnabled'));
+  assert.ok(!Object.hasOwn(body, 'reviewPool'));
+});

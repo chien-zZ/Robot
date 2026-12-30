@@ -46,6 +46,8 @@ function setup(t, pool, respond) {
   t.after(() => {
     assert.equal(write.mock.callCount(), 0);
     assert.equal(turn.budget.snapshot().model_calls, posts.length);
+    assert.equal(turn.budget.taskUsage().generated, posts.length);
+    assert.equal(turn.budget.taskUsage().reviewed, 0);
   });
   const answer = responder({ reply }, { pool });
   return { posts, progress, proposed, run: extra => answer(goal, [], undefined, { ...options, ...extra }) };
@@ -73,7 +75,7 @@ for (const candidate of [sol, other]) test(`single consistent proposal on ${cand
   assert.match(await f.run(), /核对并确认/u);
   const url = candidate.base + '/responses';
   assert.deepEqual(f.posts, [[url, candidate !== sol, true], [url, false, false]]);
-  assert.deepEqual(f.progress, [['generation', 'completed']]);
+  assert.deepEqual(f.progress, [['generation', 'completed'], ['generation', 'completed']]);
   assert.deepEqual(f.proposed, [[step.id, { slotCount: 5 }]]);
 });
 
@@ -98,11 +100,12 @@ for (const denied of [true, false]) test(`intent ${denied ? 'denial' : 'outage'}
     assert.deepEqual(JSON.parse(data.input.at(-1).content), { executionRequest: goal });
     return denied ? packet('responses', 'DENY', [], { stream: false }) : new Response(null, { status: 503 });
   });
-  await assert.rejects(f.run(), /本轮无法确认是否需要实际执行|HTTP 503/u);
+  await assert.rejects(f.run(), denied
+    ? { status: 422, message: /本轮无法确认是否需要实际执行/u }
+    : { status: 503, message: /HTTP 503/u });
   const url = sol.base + '/responses';
-  const attempts = [[url, false, true], [url, false, false]];
-  if (!denied) attempts.push([other.base + '/responses', false, false]);
-  assert.deepEqual(f.posts, attempts);
+  assert.deepEqual(f.posts, [[url, false, true], [url, false, false]]);
+  assert.deepEqual(f.progress, [['generation', 'completed'], ['generation', denied ? 'completed' : 'failed']]);
   assert.deepEqual(f.proposed, []);
 });
 

@@ -364,7 +364,7 @@ function replyHandler({ pool, claim, release, memory, reminders, slot }, config,
     let reply, action, pendingPreference, preferenceIdentity, selected, reminderContext, previous, usesMcp;
     let mcpTurn, handoffAccepted, reviewTurn, recoverKnowledge, evidence, reminder;
     const handoff = model && web?.completeSaved ? event.knowledgeHandoff : undefined;
-    const independentReview = model ? reviewSession(event, window, budget) : undefined;
+    const independentReview = model ? reviewSession(event, window, budget, current.reply) : undefined;
     const reviewer = independentReview ? reviewReply : review;
     if (independentReview) suppressTraceBodies();
     const access = deliveryAccess(web, handoff, independentReview, authorized, event, signal);
@@ -502,7 +502,6 @@ export function responder(config, settings = process.env, timeoutMs) {
       onModelRequestDigest: options.onModelRequestDigest,
     });
     const client = clientFor(options.purpose ?? 'answer');
-    client.route = clientFor;
     if (options.supplement) {
       if (session.pinned && (session.candidate.protocol !== 'responses' || !session.candidate.webSearch)) return [];
       return supplementSearch(client, text, signal, options.calendar);

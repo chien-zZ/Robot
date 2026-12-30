@@ -128,6 +128,7 @@ function provider(t, protocol, services, rejectSummary) {
     if (data.completionGoal) {
       checks.push(data.completionGoal);
       if (rejectSummary === 'malformed coverage') return send('{"policy":"pass","items":');
+      if (services[0].enhanced) return send(JSON.stringify({ policy: 'pass', items: data.inventory.map(item => ({ ...item, status: 'unknown' })) }));
       const items = data.inventory.map((item, index) => {
         const proof = data.receipts.find(row => row.step === item.step);
         assert.equal(proof.settledAction, true);
@@ -143,9 +144,9 @@ function provider(t, protocol, services, rejectSummary) {
     }
     if (data.draft) {
       if (services[0].enhanced && data.completionScope) return send(deliveryPacket(data, 'UNSUPPORTED_TOOL_CLAIM'));
-      // The malformed coverage case must reach the separate checklist request after a valid draft verdict.
+      // Malformed generation coverage cannot be rescued by the delivery verdict.
       if (rejectSummary === 'malformed coverage') return send(deliveryPacket(data));
-      if (rejectSummary && data.draft === '未核实的附加主张') {
+      if (rejectSummary && rejectSummary !== 'pending' && data.taskExecution) {
         return send(rejectSummary === 'UNSUPPORTED_TOOL_CLAIM' ? deliveryPacket(data, rejectSummary) : rejectSummary);
       }
       return send(deliveryPacket(data));
@@ -258,8 +259,7 @@ function registerChangeScenario(protocol, rejectSummary) {
     const done = await send(endpoint(second), decision);
     assert.equal(done.type, 'done', JSON.stringify(done));
     assert.deepEqual(done.answer.match(references), [prior, current]);
-    const requiresCheck = !rejectSummary || ['malformed coverage', 'pending'].includes(rejectSummary);
-    assert.deepEqual(checks, requiresCheck ? [question] : []);
+    assert.deepEqual(checks, [question]);
     assert.match(done.answer, /工具调用.*收到响应.*2 项操作.*实际处理结果未能核实.*操作记录.*避免重复提交/u);
     assert.match(done.answer, /第 1 项.*Iris.*shift_lens.*确认的 2 项参数.*尚无可核实的完成回执/u);
     assert.match(done.answer, /第 2 项.*Atlas.*arm_gate.*确认的 2 项参数.*尚无可核实的完成回执/u);

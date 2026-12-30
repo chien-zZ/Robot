@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { checkProgram, reviewFailure } from './audit-tasks.mjs';
 import { observeReview } from './review-session.mjs';
 import { record, suppressTraceBodies } from './agent-trace.mjs';
+import { maxApprovalCards } from './model-budget.mjs';
 import { problem } from './http-errors.mjs';
 import { answerLimit, buildChatRequest, buildResponsesRequest } from './model-adapter.mjs';
 import { McpError } from './mcp-transport.mjs';
@@ -128,7 +129,6 @@ async function taskExecutionIntent(client, state, question, { signal, workSignal
   } }) }] : [];
   const messages = [...context, { role: 'user', content }];
   const build = (candidate, protocol) => (protocol === 'chat' ? buildChatRequest : buildResponsesRequest)(candidate.model, instructions, messages);
-  const judge = client.route?.('task_intent');
   const report = observeReview('pre_action', independentReview?.round, independentReview?.attempt);
   let allowed = false, inventory, denied, reason = 'invalid_verdict';
   try {
@@ -139,10 +139,7 @@ async function taskExecutionIntent(client, state, question, { signal, workSignal
       return { allowed: false };
     }
     const frozen = structuredClone(input);
-    const { response, parsed } = judge ? await judge.select((candidate, ctx) => {
-      const { path, body } = build(candidate, candidate.protocol);
-      return judge.postCandidate(candidate, path, body, 'task_intent', ctx);
-    }, { signal: workSignal }) : await pinnedIntent(client, state, build, workSignal);
+    const { response, parsed } = await pinnedIntent(client, state, build, workSignal);
     workSignal.throwIfAborted();
     if (input && !isDeepStrictEqual(frozen, intentInput(independentReview, state, plan, question, messages))) {
       reason = 'stale_binding';
@@ -184,7 +181,8 @@ export async function requireTaskExecutionIntent(client, state, question, option
 
 export async function authorizeCompletionRead(client, state, question, options, selected) {
   const { signal, workSignal, generationBudget, independentReview } = options;
-  if (!generationBudget?.canReview(3)) return false;
+  // Intent, repair and verification each consume a generation request.
+  if (!generationBudget || generationBudget.remainingGeneration() < 3) return false;
   const plan = selected && { authorization: [], steps: [{ id: 'read', capability: selected.tool, arguments: selected.args }] };
   return (await taskExecutionIntent(client, state, question, { signal, workSignal, independentReview }, plan)).allowed;
 }
@@ -227,6 +225,9 @@ export async function finishTaskDecision(client, state, parsed, options, execute
   ] : batches;
   const perform = execution && !plan.missing.length;
   if (perform && !execute) return reject('decision');
+  const cards = plan.authorization.filter(step => step.confirmationRequired).length;
+  if (execution && cards > maxApprovalCards) return reject('budget');
+  if (perform && options.generationBudget?.canGenerateWithFollowup(cards > 1 ? 2 : 1) === false) return reject('budget');
   const display = perform ? undefined : renderTaskPlan(plan);
   if (display?.length > answerLimit) return reject('display_limit');
   const offers = new Set();

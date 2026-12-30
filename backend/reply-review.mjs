@@ -1,3 +1,4 @@
+import { deliveryReviewOff } from './review-session.mjs';
 import { reviewCandidate } from './review-delivery.mjs';
 import { reviewLimit } from './audit-tasks.mjs';
 import { diagnose, record } from './agent-trace.mjs';
@@ -188,6 +189,7 @@ export async function auditReply(review, options, signal, access) {
   if (options.turn && (failedLocalRead || options.excerpts !== undefined)) {
     options = { ...options, turn: { ...options.turn, delta: undefined, ...(failedLocalRead && { correct: undefined }) } };
   }
+  if (deliveryReviewOff(options.independentReview)) return runAudit(review, options, signal, access);
   return withProgress(options.turn?.progress, 'review', signal, () => runAudit(review, options, signal, access),
     approved => approved?.text || approved?.needsKnowledge ? 'completed' : 'failed');
 }
@@ -222,7 +224,7 @@ async function runAudit(review, options, signal, access) {
     outcome = approved?.needsKnowledge ? 'needs_knowledge' : approved?.text ? 'approved' : 'blocked';
     return approved;
   } finally {
-    record('reply.review', outcome, { ms: Math.round(performance.now() - started) });
+    if (!deliveryReviewOff(options.independentReview)) record('reply.review', outcome, { ms: Math.round(performance.now() - started) });
   }
 }
 

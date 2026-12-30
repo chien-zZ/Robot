@@ -88,7 +88,7 @@ export function directCompletion(client, state, options, goal, rules, runTool) {
       draft = visibleCompletionText(draft);
       if (!draft) throw Error('模型未提供可审核的答复正文');
       const review = this.review(session);
-      if (inventory && review) return review.recover(draft);
+      if (review && (inventory || options.independentReview && review.requiresCoverage)) return review.recover(draft);
       if (!session && review) options.onCompletionReview?.(review);
       return draft;
     },

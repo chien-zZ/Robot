@@ -1,5 +1,6 @@
 import { record, registerTraceSecrets } from './agent-trace.mjs';
 import { isDeepStrictEqual } from 'node:util';
+import { modelPurposeStage } from './model-execution.mjs';
 import { ModelBudgetExceeded } from './model-budget.mjs';
 import { isNbilitySol, normalizeEffort } from './model-reasoning.mjs';
 
@@ -162,18 +163,12 @@ export function createModelSession() {
   return { candidate: null, pinned: false };
 }
 
-const generationPurposes = new Set([
-  'answer', 'knowledge_answer', 'tool_summary', 'preference', 'web_intent', 'travel_plan',
-  'completion_verify', 'search_supplement', 'rewrite', 'completion_repair',
-]);
-const reviewPurposes = new Set(['task_intent', 'completion_check', 'audit', 'reaudit']);
-
 export function modelRoleForPurpose(purpose, probeRole = 'generation') {
   if (probeRole !== 'generation' && probeRole !== 'review') throw Error('未知的模型角色');
   if (purpose === 'connection_test') return probeRole;
-  if (generationPurposes.has(purpose)) return 'generation';
-  if (reviewPurposes.has(purpose)) return 'review';
-  throw Error('未知的模型请求用途');
+  const stage = modelPurposeStage(purpose);
+  if (!stage) throw Error('未知的模型请求用途');
+  return stage === 'review' ? 'review' : 'generation';
 }
 
 export function normalizeReviewPool(settings) {

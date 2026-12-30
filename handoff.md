@@ -3171,3 +3171,28 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：提交 c552259、f315493、94d2c62 及上一轮测试记录。
 - 影响：只推送功能分支，不直接修改 main 或部署服务。
 - 遗留：合并请求以远端状态为准。
+
+### 最终交付审核开关
+- 时间：2026-12-30 21:41
+- 分支：feature/review-toggle（独立工作树）
+- 基线：origin/main 4bc4fdd63e9c1c1e05fd7f9545bbd4a0a1139ec3
+- 目标：允许管理员关闭成稿审核与复审，保留回复、历史、追踪和程序校验。
+- 关键决策：默认开启。两种状态均由生成模型负责意图、清单、自检、修复及改写。关闭显示“按配置跳过”。
+- 〔已否决〕直接移除审核回调会丢失证据和交付校验。保留共同链路，只跳过审核派发，绑定本轮最终正文。
+- 结果：主机后端 27 项通过，含 Node 2500 项通过、3 项外部服务跳过。前端构建和 279 项测试通过。独立评审 10 项已处理。
+- 改动文件：backend/ 模型设置、路由、额度、任务、审核、证据、评测与测试，frontend/src/、frontend/tests/、docs/local-console.md、_bmad-output/ 审核开关记录、handoff.md。全量路径见 tmp/review-toggle-paths.txt。
+- 证据：tmp/delegate/20261230-212737-048243-host-backend.log、tmp/delegate/20261230-213945-707450-host-frontend.log、tmp/review-toggle-screenshots/、tmp/review-toggle-screenshots-r2/。命令和末尾输出见 _bmad-output/plan-review-toggle.md。
+- 影响：管理台保存后新回合生效。意图和清单占生成额度，原模型池与历史记录保留。可在本工作树用 git apply -R tmp/review-toggle-final.patch 回退。
+- 遗留：仅使用合成数据和本地模型替身。未改实际部署开关、未提交、未推送。
+
+### 审核开关分支交付
+- 时间：2026-12-30 21:56
+- 分支：feature/review-toggle
+- 基线：功能提交 d8c38f8，同步 origin/main eeddb6da400af56353205236589146086814c253
+- 目标：提交审核开关并向主线发起合并请求。
+- 关键决策：保留主线的权限审核逻辑与双方交接记录，本机工作记录不随代码发布。
+- 结果：主线合并后串行验收，后端 27 项通过，含 Node 2507 项通过、3 项跳过。前端构建成功，282 项通过。
+- 改动文件：handoff.md，其他合并内容来自主线。
+- 证据：tmp/delegate/pr-serial-host-backend.log、tmp/delegate/pr-serial-host-frontend.log，均退出 0。
+- 影响：推送功能分支并申请合入 main，保持部署设置不变。
+- 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。

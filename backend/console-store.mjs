@@ -194,6 +194,7 @@ export class ConsoleStore {
     const primary = normalized.find(item => item.enabled) ?? normalized[0];
     return {
       revision, mode, text, systemPrompt, base, model,
+      deliveryReviewEnabled: settings.deliveryReviewEnabled !== false,
       agentPolicy: agentPolicy(settings.agentPolicy), agentPolicyBounds,
       pool: normalized.map(publicCandidate),
       reviewPool: normalizeReviewPool(settings)?.map(publicCandidate) ?? null,
@@ -275,6 +276,12 @@ export class ConsoleStore {
       throw problem(422, '固定回复需为 1–1500 字', { field: 'text' });
     }
     const next = { ...previous, mode: input.mode, text: input.text.trim() };
+    if (Object.hasOwn(input, 'deliveryReviewEnabled')) {
+      if (typeof input.deliveryReviewEnabled !== 'boolean') {
+        throw problem(422, '交付审核开关必须为布尔值', { field: 'deliveryReviewEnabled' });
+      }
+      next.deliveryReviewEnabled = input.deliveryReviewEnabled;
+    }
     if (Object.hasOwn(input, 'agentPolicy')) next.agentPolicy = updateAgentPolicy(input.agentPolicy, previous.agentPolicy);
     delete next.revision;
     if (input.mode !== 'fixed' || Object.hasOwn(input, 'systemPrompt')) {

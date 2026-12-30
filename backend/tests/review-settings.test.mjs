@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { consoleServer } from '../console-api.mjs';
+import { chatServer, consoleServer } from '../console-api.mjs';
 import { ConsoleStore, seal, unseal } from '../console-store.mjs';
 import { poolCooldown, resetPoolCooldown, reviewPoolCooldown } from '../model-pool.mjs';
-import { accountClient, accountFixture, loginCookie } from './account-fixtures.mjs';
+import { accountClient, accountFixture, adminLogin, loginCookie } from './account-fixtures.mjs';
 import { http } from './review-contract-v1.mjs';
 
 test.afterEach(resetPoolCooldown);
@@ -23,7 +23,8 @@ async function fixture(t, writer = http.legacy.pool[0]) {
       return { rowCount: 1 };
     },
   }, key);
-  const { origin, request } = await accountClient(t, consoleServer({ store, auth: accountFixture().auth }));
+  const { auth, users } = accountFixture();
+  const { origin, request } = await accountClient(t, consoleServer({ store, auth }));
   const cookie = await loginCookie(origin);
   async function call(path = '', body, status = 200) {
     const response = await request('/api/model' + path, { cookie, method: body ? 'POST' : 'GET', body });
@@ -35,18 +36,18 @@ async function fixture(t, writer = http.legacy.pool[0]) {
     }
     return JSON.parse(raw);
   }
-  return { call, row: () => row, key };
+  return { call, row: () => row, key, store, auth, account: users.get(adminLogin.email) };
 }
 
 test('v1 legacy, explicit, omitted, cleared and stale revisions round trip over authenticated HTTP', async t => {
   const { call, row, key } = await fixture(t);
-  assert.deepEqual(await call(), http.inherited);
+  assert.deepEqual(await call(), { ...http.inherited, deliveryReviewEnabled: true });
   const candidate = { ...http.probe.candidate, apiKey: 'synthetic-review' };
   const save = { ...http.save, revision: 7, reviewPool: [candidate] };
   const writer = row().settings.pool[0];
   poolCooldown.markFailure(writer, { status: 503 });
-  assert.deepEqual(await call('/save', save), http.explicit);
-  assert.deepEqual(await call(), http.explicit);
+  assert.deepEqual(await call('/save', save), { ...http.explicit, deliveryReviewEnabled: true });
+  assert.deepEqual(await call(), { ...http.explicit, deliveryReviewEnabled: true });
   assert.ok(poolCooldown.until(writer));
   const encrypted = row().settings.reviewPool[0].secret;
   assert.equal(unseal(key, encrypted), candidate.apiKey);
@@ -82,7 +83,43 @@ test('review validation names the field and index, rejects invalid lists atomica
   const listProbe = { revision: 8, role: 'review', reviewPool: [candidate], candidateId: candidate.id };
   assert.equal((await call('/test', listProbe, 422)).field, 'reviewPool');
   assert.equal((await call('/save', { ...http.keep, pool: {} }, 422)).field, 'pool');
-  assert.deepEqual(await call(), http.explicit);
+  assert.deepEqual(await call(), { ...http.explicit, deliveryReviewEnabled: true });
+});
+
+test('only the saved administrator choice changes delivery, preserving history, credentials and revision checks', async t => {
+  const { call, store, row, auth, account } = await fixture(t);
+  const chat = await accountClient(t, chatServer({ store, auth }));
+  const cookie = await loginCookie(chat.origin);
+  const calls = [];
+  store.answer = (_settings, text, history, rules, { purpose }) => {
+    calls.push(purpose ?? 'answer');
+    if (purpose) return 'invalid';
+    if (text === '新一轮') assert.deepEqual(history.map(item => item.content), ['第二问', '原样答复']);
+    return '原样答复';
+  };
+  const ask = (question, deliveryReviewEnabled) => chat.post('/api/chat', { question, deliveryReviewEnabled }, cookie);
+  assert.equal((await ask('第一问', false)).status, 502);
+  const reviewPool = [{ ...http.probe.candidate, apiKey: 'synthetic-review' }];
+  await call('/save', { ...http.save, revision: 7, reviewPool });
+  const before = row().settings;
+  const update = { ...http.keep, deliveryReviewEnabled: false };
+  assert.equal((await call('/save', update)).deliveryReviewEnabled, false);
+  await call('/save', update, 409);
+  for (const value of [null, 'false', 0, [], {}]) {
+    const error = await call('/save', { ...http.keep, revision: 9, deliveryReviewEnabled: value }, 422);
+    assert.equal(error.field, 'deliveryReviewEnabled');
+  }
+  assert.equal((await call('/save', { ...http.keep, revision: 9 })).deliveryReviewEnabled, false);
+  assert.equal((await call()).deliveryReviewEnabled, false);
+  for (const field of ['pool', 'reviewPool']) assert.deepEqual(row().settings[field], before[field]);
+  assert.deepEqual(await (await ask('第二问', true)).json(), { answer: '原样答复' });
+  const enable = { ...http.keep, revision: 10, deliveryReviewEnabled: true };
+  assert.equal((await call('/save', enable)).deliveryReviewEnabled, true);
+  account.role = 'user';
+  await call('/save', { ...update, revision: 11 }, 403);
+  assert.equal(row().settings.deliveryReviewEnabled, true);
+  assert.equal((await ask('新一轮', false)).status, 502);
+  assert.deepEqual(calls, ['answer', 'audit', 'answer', 'answer', 'audit']);
 });
 
 test('same ID and address never transfer credentials on save or probe, even on an upstream outage', async t => {
