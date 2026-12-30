@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { calculateToolName, runCalculation } from './calculator.mjs';
-import { completeNumericQuote } from './knowledge-calculation.mjs';
+import { checkCitedDraft, completeNumericQuote } from './knowledge-calculation.mjs';
 import { ModelBudgetExceeded } from './model-budget.mjs';
 import { UpstreamFailoverError } from './model-adapter.mjs';
 import { InvalidReview } from './review-diagnostics.mjs';
@@ -225,7 +225,27 @@ export function reviewFailure(error, signal) {
   return cause?.status >= 400 ? 'http_error' : 'service_error';
 }
 
-export async function reviewDraft(input, { complete, mode = 'enforce', signal } = {}) {
+function deliveryFailure(input) {
+  const { draft, receipts, evidence } = input;
+  const successful = receipts.filter(row => row.status === 'success');
+  const calculations = successful.filter(row => row.tool === calculateToolName);
+  if (evidence.some(item => item.kind === 'knowledge')) {
+    if (!checkCitedDraft(input, calculations)) return 'invalid_reference';
+  } else if (calculations.length && !supportedReceipt(calculations.at(-1), draft)) return 'invalid_receipt';
+  if (successful.some(row => draft.includes('[' + row.id + ']') && !supportedReceipt(row, draft))) return 'invalid_receipt';
+  if (!evidence.length && successful.length && !successful.some(row => supportedReceipt(row, draft))) return 'invalid_receipt';
+}
+
+export function reviewDraft(input, options) {
+  return evaluate(input, options);
+}
+
+// The token is private to one disabled delivery session. Isolated skips never bind.
+export function skipDelivery(input, token, signal) {
+  return evaluate(input, { mode: 'off', signal }, token);
+}
+
+async function evaluate(input, { complete, mode = 'enforce', signal } = {}, token) {
   const { phase, round } = input ?? {};
   let required = [];
   function result(decision, reason, found) {
@@ -244,11 +264,19 @@ export async function reviewDraft(input, { complete, mode = 'enforce', signal } 
     snapshot = structuredClone(input);
     if (!['enforce', 'shadow', 'off'].includes(mode)) return error('invalid_argument');
     if (signal?.aborted) return error(reviewFailure(undefined, signal));
-    // Enforced review validates each referenced result in referenceFailure. An intermediate
-    // calculation may have been superseded. Isolated modes cannot rely on semantic references.
-    const reason = mode === 'enforce' ? materialFailure(snapshot) : checkProgram(snapshot).reason;
+    // Production recomputes every calculation, then checks the relevant outputs against the draft.
+    // Isolated checks retain their stricter requirement to show every calculation.
+    const reason = mode === 'enforce' || token ? materialFailure(snapshot) : checkProgram(snapshot).reason;
     if (reason) return error(reason);
-    if (mode === 'off') return result('skipped', 'off');
+    if (mode === 'off') {
+      if (token) {
+        const failure = deliveryFailure(snapshot);
+        if (failure) return error(failure);
+      }
+      const skipped = result('skipped', 'off');
+      if (token && phase === 'delivery') approvals.set(skipped, { snapshot, signal, token });
+      return skipped;
+    }
     if (typeof complete !== 'function') return error('invalid_argument');
   } catch { return error('invalid_argument'); }
   const purpose = phase === 'pre_action' ? 'task_intent' : phase === 'completion' ? 'completion_check' : round ? 'reaudit' : 'audit';
@@ -266,7 +294,8 @@ export async function reviewDraft(input, { complete, mode = 'enforce', signal } 
   } catch (cause) { return error(reviewFailure(cause, signal)); }
 }
 
-export function matchesReview(result, input) {
+export function matchesReview(result, input, token) {
   const binding = approvals.get(result);
-  return Boolean(binding && !binding.signal?.aborted && isDeepStrictEqual(input, binding.snapshot));
+  if (!binding || binding.signal?.aborted || binding.token !== token) return false;
+  return isDeepStrictEqual(input, binding.snapshot);
 }

@@ -27,7 +27,9 @@ import {
   sentEffortDisplay,
 } from './execution-format.js';
 import { renderAccountingCards, renderPurposes } from './trace-accounting-view.js';
-import { checks, effects, isReviewAttempt, isReviewEvent, options, phases, reasons, roles } from './review-format.js';
+import {
+  checks, effects, isReviewAttempt, isReviewEvent, phases, reviewModeLabel, reviewReasonLabel, roles,
+} from './review-format.js';
 import { formatMcpEventSummary, renderMcpExecution } from './trace-mcp-view.js';
 
 const STAGE_ORDER = ['generation', 'search', 'review', 'decision', 'probe', 'model'];
@@ -415,7 +417,7 @@ export function renderTraceExecution(request) {
   const { strip: overviewNode, totalAttempts } = renderOverview(request, execution, attempts, stages);
   const stagesNode = renderStages(stages);
   const purposesNode = renderPurposes(execution?.purposes);
-  const acctNode = renderAccountingCards(execution);
+  const acctNode = renderAccountingCards(execution, request?.events);
   const timingNode = renderTiming(timing);
   const mcpNode = renderMcpExecution(mcp);
   const attemptsNode = renderAttemptsTable(attempts, totalAttempts, execution?.attemptsTruncated === true);
@@ -468,8 +470,10 @@ function formatDetailField(event, key, value) {
 function reviewDetails({ stage, detail }) {
   if (!detail) return [];
   const fields = [];
-  if (stage === 'review.check') fields.push(checks.get(detail.check) ?? '未标注审核项');
-  if (detail.reason != null) fields.push(reasons.get(detail.reason) ?? '原因未记录');
+  if (stage === 'review.check') {
+    fields.push(checks.get(detail.check) ?? (detail.role === 'generation' ? '未标注核对项' : '未标注审核项'));
+  }
+  if (detail.reason != null) fields.push(reviewReasonLabel(detail) ?? '原因未记录');
   if (stage === 'review.result') {
     if (effects.has(detail.effects)) fields.push(effects.get(detail.effects));
     if ([0, 1].includes(detail.repairs)) fields.push(`已修正 ${detail.repairs} 次`);
@@ -477,9 +481,10 @@ function reviewDetails({ stage, detail }) {
   const purpose = knownLabel(PURPOSE_LABELS, detail.purpose, '');
   if (purpose) fields.push(purpose);
   else if ([0, 1].includes(detail.round)) fields.push(detail.round ? '修正稿' : '首稿');
-  for (const [labels, key] of [[phases, 'phase'], [options, 'mode'], [roles, 'role']]) {
-    if (labels.has(detail[key])) fields.push(labels.get(detail[key]));
-  }
+  if (phases.has(detail.phase)) fields.push(phases.get(detail.phase));
+  const modeText = reviewModeLabel(detail);
+  if (modeText) fields.push(modeText);
+  if (roles.has(detail.role)) fields.push(roles.get(detail.role));
   if (isTokenCount(detail.requestAttempt) && detail.requestAttempt > 0) fields.push(`请求尝试 #${detail.requestAttempt}`);
   if (isTokenCount(detail.attempt) && detail.attempt > 0) fields.push(`模型派发 #${detail.attempt}`);
   if (detail.attempt === null) fields.push('未派发模型');

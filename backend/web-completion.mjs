@@ -66,12 +66,11 @@ function completionRequest(client, state, { signal, turn }, rules, validateEvide
         [{ role: 'user', content: JSON.stringify(data) }]);
       return post(candidate, path, body);
     };
-    const selectedClient = client.route?.(purpose) ?? client;
-    const result = state.candidate && selectedClient.role !== 'review'
+    const result = state.candidate
       ? await send(state.candidate, state.protocol, (candidate, path, body) => client.postPinned(candidate, path, body,
         purpose, { signal, validateEvidence }))
-      : await selectedClient.select((candidate, context) => send(candidate, candidate.protocol, (selected, path, body) =>
-        selectedClient.postCandidate(selected, path, body, purpose, context, { validateEvidence })), { signal });
+      : await client.select((candidate, context) => send(candidate, client.session?.effectiveProtocol ?? candidate.protocol, (selected, path, body) =>
+        client.postCandidate(selected, path, body, purpose, context, { validateEvidence })), { signal });
     signal.throwIfAborted();
     if (!result?.response?.ok) throw Object.assign(Error('审核请求失败'), { upstreamHttp: result?.response?.status });
     if (result.parsed?.refused) vetoWebReply(turn);
@@ -118,7 +117,7 @@ export async function runWebCompletion(client, state, options, scope) {
     let result, reason = 'invalid_verdict';
     const report = observeReview('completion', Number(Boolean(generationBudget?.taskUsage?.().repaired)), turn?.attempt);
     try {
-      result = await withProgress(turn?.progress, 'review', signal, async () => assessCompletion(goal, inventory, body, ledger.rows,
+      result = await withProgress(audit ? undefined : turn?.progress, 'generation', signal, async () => assessCompletion(goal, inventory, body, ledger.rows,
         audit ?? await request('completion_check', checkEnvelope + '\n' + checkRules, material(body)), ledger.uncertain,
         { offers: assessmentOffers, bind, pairs, semantic: Boolean(options.independentReview) }),
       value => value?.complete ? 'completed' : 'failed');
@@ -142,7 +141,7 @@ export async function runWebCompletion(client, state, options, scope) {
   const retained = claims.filter(({ status }) => status === 'verified');
   const ready = claims.filter(({ status, dependsOn, conflicted }) => !conflicted && status === 'missing' &&
     dependsOn.every(id => claims[id]?.status === 'verified'));
-  if (ready.length && !workSignal.aborted && generationBudget?.canRepair() && generationBudget.canReview(2)) {
+  if (ready.length && !workSignal.aborted && generationBudget?.canRepair() && generationBudget.remainingGeneration() >= 2) {
     const hasResult = item => ledger.rows.some(row => item.tool === row.tool && item.step === row.step && isDeepStrictEqual(item.args, row.args));
     try {
       const obtained = await repair?.(ready.filter(item => item.tool && !hasResult(item)));
@@ -203,10 +202,14 @@ export function completionReview(client, state, options, scope) {
     requiresCoverage: scope.requiresCoverage || pairs.some(pair => !inventory.some(item => item.span === pair.span)),
     material: () => ({ capabilities: completionCapabilities(state.offered), inventory, plan: projectedPlan(scope.plan, state.offered),
       receipts: modelReceipts(scope.ledger, scope.goal) }),
-    async recover(draft, initialAudit, feedback) {
-      assessed = await runWebCompletion(client, state, options, { ...context, draft, initialAudit, feedback });
+    async recover(draft, initialAudit, feedback, notice = '') {
+      const body = await runWebCompletion(client, state, options, { ...context, draft, initialAudit, feedback });
+      // The host prepends its task status after rendering. Bind both checks to that exact final text.
+      assessed = notice + body;
+      const partial = partialReports.get(options.independentReview);
+      if (notice && partial?.draft === body) partial.draft = assessed;
       if (options.independentReview) options.independentReview.checklist = review;
-      return assessed;
+      return body;
     },
   };
   return review;

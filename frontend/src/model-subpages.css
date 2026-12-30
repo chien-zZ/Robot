@@ -57,6 +57,53 @@
   margin-block-end: var(--space-md);
 }
 
+.model-review-policy {
+  display: grid;
+  gap: var(--space-xs);
+  padding: .875rem 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--bg-base);
+}
+
+.model-review-policy[data-pending=true] {
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+
+.model-review-policy[data-pending=true] .model-review-badge {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+
+.model-review-policy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.model .model-review-toggle {
+  min-height: 2.25rem;
+  margin: 0;
+  padding-inline-end: 0;
+  border-inline-end: 0;
+  font-size: .92rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.model .model-review-toggle input[aria-invalid=true] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.model .model-review-policy-hint {
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
 .model .model-embedding-loading[role=status]:not(:empty) {
   display: grid;
   gap: var(--space-sm);

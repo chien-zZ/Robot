@@ -53,8 +53,8 @@ export const PURPOSE_LABELS = {
   search_supplement: '搜索补充',
   audit: '首次审核',
   reaudit: '复审',
-  task_intent: '操作意图审核',
-  completion_check: '完成度审核',
+  task_intent: '操作意图复核',
+  completion_check: '完成度核对',
   completion_verify: '完成度核验',
   completion_repair: '补全答复',
   preference: '偏好识别',
@@ -266,6 +266,7 @@ export const KNOWLEDGE_STATUS_LABELS = {
 
 export const AUDIT_VERDICT_LABELS = {
   ...Object.fromEntries(reviewStatuses),
+  skipped_off: '按配置跳过',
   INCOMPLETE_TASK: '任务未完成',
   ALLOW: '审核通过',
   ROLE_CHANGE: '角色变更',

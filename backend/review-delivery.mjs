@@ -1,9 +1,11 @@
 import { diagnose, record } from './agent-trace.mjs';
 import { recordReviewFailure } from './review-diagnostics.mjs';
-import { matchesReview, parsePacket, reviewDraft } from './audit-tasks.mjs';
+import { parsePacket } from './audit-tasks.mjs';
 import { calculateToolName } from './calculator.mjs';
 import { hasToolEvidence, toolEvidenceData } from './tool-result.mjs';
-import { canRevise, needsEvidence, observeReview, repairMaterial, repairRule, reviewLabel } from './review-session.mjs';
+import {
+  canRevise, deliveryReviewOff, evaluateDelivery, matchesDelivery, needsEvidence, observeReview, repairMaterial, repairRule, reviewLabel,
+} from './review-session.mjs';
 import { completionAuditRule, reportReceipts } from './web-completion.mjs';
 import { visibleCompletionText } from './web-completion-proof.mjs';
 import { calendarInstructions } from './web-calendar.mjs';
@@ -46,7 +48,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
   const report = observeReview('delivery', round, session.attempt);
   let denied;
   const purpose = round ? 'reaudit' : 'audit';
-  diagnose('audit', 'started', { purpose });
+  if (!deliveryReviewOff(session)) diagnose('audit', 'started', { purpose });
   const dispatch = async (...args) => {
     try { return await complete(...args); }
     catch (error) {
@@ -55,7 +57,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
       throw error;
     }
   };
-  const result = await reviewDraft(input, { complete: dispatch, signal });
+  const result = await evaluateDelivery(session, input, dispatch, signal);
   session.onResult?.(result, input);
   report(result, session.effects);
   if (denied) throw denied;
@@ -64,6 +66,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
 }
 
 function fallback(result) {
+  if (result.mode === 'off' && ['invalid_reference', 'invalid_receipt'].includes(result.reason)) return { fallback: 'facts' };
   if (result.decision !== 'reject') return { fallback: 'service' };
   if (['policy_violation', 'role_change'].includes(result.reason)) return { fallback: 'policy' };
   return { fallback: result.reason === 'insufficient_evidence' ? 'evidence' : 'facts' };
@@ -111,6 +114,13 @@ export async function verifiedChecklist({ completion, independentReview, incompl
   return await check.recover(draft, report) === draft && !incompleteSettlement?.();
 }
 
+function deliveryReferences(result, input) {
+  if (result.decision === 'pass') return result.findings.find(item => item.check === 'grounding').refs;
+  const cited = input.evidence.filter(item => input.draft.includes('[' + item.id + ']'));
+  if (cited.length) return cited.map(item => item.id);
+  return input.receipts.filter(item => item.status === 'success').map(item => item.id);
+}
+
 export async function reviewCandidate(options, draft, evidence = [], binding = {}) {
   const { independentReview: session, completion = session.checklist } = options;
   let round = session.round ?? 0;
@@ -131,12 +141,14 @@ export async function reviewCandidate(options, draft, evidence = [], binding = {
       return JSON.stringify(review);
     };
     const { result, input } = await judgeDelivery(options, draft, evidence, binding, round, complete);
-    const purpose = round ? 'reaudit' : 'audit';
-    const label = reviewLabel(result);
-    options.onAuditVerdict?.(purpose, label);
-    record('audit', label, { purpose });
-    if (matchesReview(result, input)) {
-      if (round || session.checklist) {
+    if (result.mode === 'enforce') {
+      const purpose = round ? 'reaudit' : 'audit';
+      const label = reviewLabel(result);
+      options.onAuditVerdict?.(purpose, label);
+      record('audit', label, { purpose });
+    }
+    if (matchesDelivery(session, result, input)) {
+      if (round || session.checklist || options.grounding) {
         if (!await verifiedChecklist(options, draft, report)) return { fallback: 'facts' };
       } else if (report || completion?.requiresCoverage) {
         const assessed = await completion.recover(draft, report);
@@ -146,7 +158,7 @@ export async function reviewCandidate(options, draft, evidence = [], binding = {
           continue;
         }
       }
-      return { result, draft, rewritten: round === 1 && draft !== options.draft, refs: result.findings.find(item => item.check === 'grounding').refs };
+      return { result, draft, rewritten: round === 1 && draft !== options.draft, refs: deliveryReferences(result, input) };
     }
     if (needsEvidence(result, 'insufficient_evidence') && options.extendSearch && !options.toolCloseout && session.mayRepair?.() &&
         !options.taskDecision && !options.preference && !options.pendingWrite && !options.taskExecution) {

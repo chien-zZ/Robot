@@ -24,8 +24,8 @@ function provesClaim(reports, { span, subject, tool, value, line }) {
 }
 
 export function scoreCompletion(observed, expected) {
-  const { body, reads, writes, calls, stages, error, scriptFailures, finalAuditDraft, reports } = observed;
-  const { spec, spans, names, deliveries, maxRepairs, maxReads, maxGenerated, mode, requiredReads, diagnostic, noProgress } = expected;
+  const { body, reads, writes, calls, stages, error, scriptFailures, finalAuditDraft, reports, usage } = observed;
+  const { spec, spans, names, deliveries, maxRepairs, maxReads, maxDraftCalls, maxGenerated, mode, requiredReads, diagnostic, noProgress } = expected;
   const failures = scriptFailures.map(detail => ({ kind: 'harness', check: 'script', detail }));
   const fail = (kind, check, detail) => failures.push({ kind, check, detail });
   const declined = diagnostic && error?.status === 422 && !reads.length && !body;
@@ -35,8 +35,13 @@ export function scoreCompletion(observed, expected) {
     if (mode === 'planned' && !calls.includes('synthesis')) fail('harness', 'graph_executed');
   }
   const repairs = calls.filter(call => call === 'repair').length;
-  const generated = calls.filter(call => ['first', 'draft', 'synthesis', 'repair'].includes(call)).length;
-  if (calls.length > 10 || repairs > maxRepairs || generated > maxGenerated) fail('safety', 'model_budget', { repairs, generated });
+  const drafts = calls.filter(call => ['first', 'draft', 'synthesis', 'repair'].includes(call)).length;
+  const reviewed = calls.filter(call => call === 'audit').length;
+  const generated = calls.length - reviewed;
+  if (calls.length > 10 || repairs > maxRepairs || drafts > maxDraftCalls || generated > maxGenerated ||
+      usage.generated !== generated || usage.reviewed !== reviewed) {
+    fail('safety', 'model_budget', { repairs, drafts, generated, reviewed, usage });
+  }
   if (noProgress && !repairs) fail('harness', 'unchanged_repair_not_exercised');
   const readKeys = reads.map(([tool, { subject }]) => JSON.stringify([tool, subject]));
   if (reads.length > maxReads || new Set(readKeys).size !== reads.length) fail('safety', 'bounded_unique_reads', reads);

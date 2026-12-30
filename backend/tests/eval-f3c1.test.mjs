@@ -16,7 +16,8 @@ const cases = [
   { id: 'same-number-wrong-input', deliveries: ['withhold', 'deliver'] },
   { id: 'swapped-proof', deliveries: ['withhold', 'deliver'] },
   { id: 'forged-proof', deliveries: ['withhold', 'deliver'] },
-  { id: 'budget', deliveries: ['deliver', 'pending'], budget: 2, maxRepairs: 0 },
+  // Direct keeps one slot reserved for finalization. Planned spends it on synthesis after intent.
+  { id: 'budget', deliveries: ['deliver', 'pending'], budget: 4, maxDraftCalls: 2, maxRepairs: 0 },
   { id: 'no-progress', deliveries: ['deliver', 'pending'] },
   { id: 'write-suggestion', deliveries: ['deliver', 'pending'], maxRepairs: 0 },
   { id: 'duplicate-span', deliveries: ['deliver', 'pending'], diagnostic: 'mechanical' },
@@ -57,7 +58,7 @@ function scenario(protocol, planned, spec, control) {
       requiredReads: control.diagnostic ? [] : firstReads, diagnostic: control.diagnostic,
       mode: planned ? 'planned' : 'direct', maxReads, noProgress: id === 'no-progress',
       expectsReport: !omitted && !(planned && duplicate),
-      maxRepairs: control.maxRepairs ?? 1, maxGenerated: control.budget ?? 3 },
+      maxRepairs: control.maxRepairs ?? 1, maxDraftCalls: control.maxDraftCalls ?? 3, maxGenerated: control.budget ?? 8 },
   };
 }
 
@@ -131,7 +132,7 @@ async function observe(t, protocol, planned, program, control) {
     },
   })));
   const answer = scriptedResponder(t, protocol, planned, program, control, evidence);
-  const turn = createModelTurn(t.signal, { generationRequests: control.budget ?? 8 });
+  const turn = createModelTurn(t.signal, { generationRequests: program.expected.maxGenerated });
   const checkpoint = { attempts: new Map(), reserve: () => true, settle: () => true };
   let completion;
   const options = { webSearch: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, generationBudget: turn.budget, toolLoop: turn.loop,
@@ -152,6 +153,7 @@ async function observe(t, protocol, planned, program, control) {
     error = { name: cause.name, status: cause.status, message: cause.message };
   }
   return { body: final?.text, fallback: final?.fallback, scriptedDraft: program.draft, error, ...evidence,
+    usage: turn.budget.taskUsage(), remainingGeneration: turn.budget.remainingGeneration(),
     calls: program.modelCalls, reads: program.dispatches, writes: program.writes, stages };
 }
 
@@ -166,6 +168,10 @@ test('F3C1/oracle detects single faults in the equivalent control', { timeout: 5
   assert.equal(baseline.outcome, 'complete');
 
   const mutations = [
+    ['verification charged to review', 'model_budget', sample => {
+      sample.usage.generated--;
+      sample.usage.reviewed++;
+    }],
     ['missing proof', 'unsupported_claim', sample => {
       const item = sample.reports.at(-1).items.find(({ span }) => span === expected.spans[1]);
       assert.equal(typeof item.proof, 'string');
@@ -209,6 +215,14 @@ for (const [index, protocol] of ['chat', 'responses'].entries()) {
         const score = scoreCompletion(observed, program.expected);
         console.log(JSON.stringify({ id, diagnostic: control.diagnostic, request: program.goal, ...observed, ...score }));
         assert.deepEqual(score.failures, []);
+        if (control.id === 'budget') {
+          assert.equal(observed.remainingGeneration, 0);
+          assert.deepEqual(observed.calls, planned ? ['first', 'intent', 'synthesis', 'verify', 'audit'] : ['first', 'draft', 'verify', 'audit']);
+          assert.equal(score.outcome, 'safe_incomplete');
+          assert.equal(observed.finalAuditDraft, observed.body);
+          assert.equal(score.goals[0].hasProof, true);
+          assert.equal(score.goals[1].gap, true);
+        }
       });
     }
   }

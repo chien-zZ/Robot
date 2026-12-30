@@ -10,7 +10,8 @@ test('role matrix keeps dispatch purpose distinct from execution stage', () => {
   const all = Object.values(purposes).flat();
   assert.equal(new Set(all).size, all.length);
   for (const purpose of all) assert.ok(modelPurposeStage(purpose), purpose);
-  assert.equal(modelPurposeStage('task_intent'), 'decision');
+  assert.equal(modelPurposeStage('task_intent'), 'generation');
+  assert.equal(modelPurposeStage('completion_check'), 'generation');
   assert.equal(modelPurposeStage('search_supplement'), 'search');
   assert.equal(modelPurposeStage('connection_test'), 'probe');
 });

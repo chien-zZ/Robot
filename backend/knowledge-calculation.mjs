@@ -426,6 +426,72 @@ export function checkCalculationCoverage(draft, requirements, calculations, ques
   return bodyRemainder.trim() ? 'uncovered' : 'complete';
 }
 
+// With no reviewer, only the question and the cited sentences can supply operands.
+function inferredCalculation(row, receipt, facts, question) {
+  const proof = facts.flatMap(item => item.proof).filter(item => citedOperand(facts, item.id, item.quote));
+  const inputs = [{ quote: question }, ...proof];
+  const tokens = inputs.map(item => item.id ? numbers(item.quote) : (normalizeQuantity(question).match(questionQuantity) ?? []).map(numberValue));
+  const values = calculationOperands(receipt.args.expression);
+  row.operands = values.map(value => {
+    const source = tokens.findIndex(items => items.includes(value));
+    if (source >= 0) return { ...inputs[source], index: tokens[source].indexOf(value) };
+    const count = countStart.exec(question.trim());
+    return count && { quote: count[3] + count[4] };
+  });
+  row.proof = proof.filter(item => row.operands.some(binding => binding?.id === item.id && binding.quote === item.quote));
+}
+
+// Without a semantic verdict, preserve the subject, scope and direction of the limit.
+// Permit a per-unit allowance to be restated as a cap on the same action.
+function quantityContext(text) {
+  const label = paddedSentence(text).split(quantity)[0].trim().replace(/单(?=[次笔件人])/gu, '每').replace(/[为是]$/u, '');
+  return label.replace(/每(.)(?:(?:最多|至多|最高)(?:可以?)?|可以?)(\p{Script=Han}{1,2})$/u, '每$1$2上限')
+    .replace(/最多|至多|最高|不超过/gu, '上限').replace(/最低|至少|不少于/gu, '下限')
+    .replace(/(借阅|领取|购买|租用)(?=上限$)/u, verb => verb[0]);
+}
+
+function supportedParaphrase(answer, proof, original) {
+  if (proof.length !== 1) return false;
+  const [{ id, quote: excerpt }] = proof;
+  const context = quantityContext(answer);
+  return excerpt.split(/(?<=。)|[\r\n]/u).some(quote => {
+    const row = { answer, proof: [{ id, quote }] };
+    return quantityContext(quote) === context && isolatedSentence(row, original) && paraphrasedQuantity(row, original);
+  });
+}
+
+export function checkCitedDraft({ draft, evidence, question }, calculations) {
+  const entries = new Map(evidence.map(item => [item.id, item]));
+  const facts = [], equations = [];
+  const spans = draft.split(/(?<=\[(?:S|C)\d+\])(?![ \t]*\[S\d+\])/u);
+  for (const span of spans) {
+    const answer = span.trim().replace(leadingPunctuation, '').trim();
+    if (!answer) continue;
+    const receipt = answer.match(/\[(C\d+)\]$/u)?.[1];
+    if (receipt) {
+      const row = { status: 'SUPPORTED', answer, receipt };
+      const item = calculations.find(entry => entry.id === receipt);
+      if (!checkCalculation(row, item, draft)) return false;
+      equations.push(row);
+      continue;
+    }
+    if (!citationSuffix.test(answer)) return false;
+    const body = answer.replace(citationSuffix, '').trim();
+    if (!body || /\[S\d+\]/u.test(body)) return false;
+    const proof = Array.from(answer.matchAll(/\[(S\d+)\]/gu), ([, id]) => {
+      const excerpt = entries.get(id).text;
+      const quote = excerpt.split(/(?<=。)|[\r\n]/u).find(line => line.trim() && paddedSentence(line.trim()) === paddedSentence(body));
+      return { id, quote: quote || excerpt };
+    });
+    const row = { answer, proof };
+    const original = id => entries.get(id).original.sourceText;
+    if (!checkFactQuantities(row, original) && (calculations.length || !supportedParaphrase(answer, proof, original))) return false;
+    facts.push(row);
+  }
+  for (const row of equations) inferredCalculation(row, calculations.find(item => item.id === row.receipt), facts, question);
+  return facts.length > 0 && checkCalculationCoverage(draft, [...facts, ...equations], calculations, question) === 'complete';
+}
+
 export function renderCalculation(draft) {
   return draft.replace(/^([^\r\n]+) \[C[1-9]\d*\]$/gmu, (_, equation) => '`' + equation + '`');
 }

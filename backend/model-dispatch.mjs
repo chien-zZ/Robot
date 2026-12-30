@@ -7,7 +7,7 @@ import {
 } from './model-adapter.mjs';
 import { DEFAULT_NON_STREAM_TIMEOUT_MS, executeWithPool, isFailoverHttpStatus, modelRoleForPurpose, modelRoute } from './model-pool.mjs';
 import { reasoningWire, requestsChatUsage } from './model-reasoning.mjs';
-import { modelExecution } from './model-execution.mjs';
+import { modelExecution, modelPurposeStage } from './model-execution.mjs';
 import { progressFailure, withProgress } from './web-progress.mjs';
 import { validToolSummary } from './tool-closeout.mjs';
 import { toolFailureReason } from './tool-result.mjs';
@@ -49,13 +49,14 @@ export function candidatePoster({
     if (role !== undefined && role !== modelRoleForPurpose(purpose, role)) throw Error('模型请求用途与候选角色不符');
     const allowed = acceptsCandidate ? acceptsCandidate(candidate) : !pool || pool.includes(candidate) && candidate.enabled !== false;
     if (!allowed || (pool || acceptsCandidate) && data.model !== candidate.model) throw Error('模型不属于当前候选池');
-    if (role === 'review' && (stream || data.stream || data.tools?.length || data.previous_response_id || data.conversation)) {
+    const decision = role === 'review' || purpose === 'task_intent' || purpose === 'completion_check';
+    if (decision && (stream || data.stream || data.tools?.length || data.previous_response_id || data.conversation)) {
       throw Error('审核请求不能使用流式输出、工具或历史会话');
     }
     const send = () => sendCandidate(candidate, path, data, purpose, { ...attemptCtx, protocolFallback }, stream, validateEvidence);
-    const kind = purpose === 'search_supplement' ? 'search'
-      : ['answer', 'tool_summary', 'knowledge_answer', 'rewrite', 'completion_repair'].includes(purpose) ? 'generation' : null;
-    if (!kind || !turn?.progress) return send();
+    // The checklist wraps the whole assessment, including proof validation, in its own generation step.
+    const kind = modelPurposeStage(purpose);
+    if (!turn?.progress || purpose === 'completion_check' || !['generation', 'search'].includes(kind)) return send();
     return withProgress(turn.progress, kind, attemptCtx.signal, send, result => {
       const { parsed } = result;
       if (purpose === 'tool_summary') return validToolSummary(parsed) ? 'completed' : 'failed';

@@ -479,3 +479,56 @@ test('历史已完成快照中若残留 running 步骤，恢复时同样记为 i
     assert.equal(step2.querySelector('.turn-progress-time'), null);
   } finally { window.close(); }
 });
+
+test('关闭最终交付审核时生成阶段核对与回答正常完成并折叠，不虚构审核步骤', async () => {
+  const dom = createWorkspaceDom();
+  const { window } = dom, { document } = window;
+  let activeStream;
+  let lastRequestId;
+  const tid = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+
+  window.fetch = async (url, init) => {
+    if (url === '/api/me') return json({ id: 'u1', email: 'u@example.test', role: 'user' });
+    if (url === '/api/me/profile') return json({ displayName: '林晓', avatarUrl: null });
+    if (url === '/api/auth/config') return json({});
+    if (url === '/api/chat/threads?lifecycle=durable') return json({ threads: [] });
+    if (url === '/api/chat' && init?.method === 'POST') {
+      lastRequestId = JSON.parse(init.body).requestId;
+      activeStream = makeStream();
+      return activeStream.response;
+    }
+    return json({}, 404);
+  };
+
+  try {
+    window.eval('"use strict";\n' + bundle.text);
+    await tick();
+    setField(window, document.querySelector('#question'), '计算 17 乘 19 并汇总');
+    document.querySelector('#composer').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await tick();
+
+    activeStream.push(
+      { type: 'start', id: lastRequestId, threadId: tid },
+      { type: 'progress', attempt: 1, step: { id: '1.1', kind: 'generation', status: 'completed', durationMs: 260 } },
+      {
+        type: 'progress', attempt: 1,
+        step: { id: '1.2', kind: 'local_tool', status: 'completed', durationMs: 12, displayHint: 'math', displayLabel: '计算数值' },
+      },
+      { type: 'progress', attempt: 1, step: { id: '1.3', kind: 'generation', status: 'completed', durationMs: 140 } },
+      { type: 'done', answer: '结果是 323。' },
+    );
+    activeStream.close();
+    await tick();
+
+    const details = document.querySelector('#messages details.turn-progress');
+    assert.ok(details);
+    assert.equal(details.hidden, false);
+    assert.equal(details.open, false);
+    assert.equal(details.dataset.progressState, 'completed');
+    assert.equal(details.querySelector('.turn-progress-title').textContent, '已完成处理');
+    assert.equal(details.querySelector('.turn-progress-meta').textContent, '共 3 步');
+    assert.equal(details.querySelector('[data-kind="review"]'), null);
+    assert.deepEqual([...details.querySelectorAll('.turn-progress-step')].map(s => s.dataset.kind), ['generation', 'local_tool', 'generation']);
+    assert.match(document.querySelector('.chat-answer').textContent, /结果是 323/);
+  } finally { window.close(); }
+});

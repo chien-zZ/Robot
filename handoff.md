@@ -3144,3 +3144,16 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：python scripts/check_quality.py 退出码 0，696 个源文件，0 个问题。git diff --check 退出码 0。
 - 影响：仅公开前端展示，无真实业务模型调用。可用 git apply -R tmp/showcase-refresh/frontend.patch 撤销前端变更。
 - 遗留：早期无具体时刻的记录按日期展示。未提交、未推送。
+
+### 最终交付审核开关
+- 时间：2026-12-30 21:41
+- 分支：feature/review-toggle（独立工作树）
+- 基线：origin/main 4bc4fdd63e9c1c1e05fd7f9545bbd4a0a1139ec3
+- 目标：允许管理员关闭成稿审核与复审，保留回复、历史、追踪和程序校验。
+- 关键决策：默认开启。两种状态均由生成模型负责意图、清单、自检、修复及改写。关闭显示“按配置跳过”。
+- 〔已否决〕直接移除审核回调会丢失证据和交付校验。保留共同链路，只跳过审核派发，绑定本轮最终正文。
+- 结果：主机后端 27 项通过，含 Node 2500 项通过、3 项外部服务跳过。前端构建和 279 项测试通过。独立评审 10 项已处理。
+- 改动文件：backend/ 模型设置、路由、额度、任务、审核、证据、评测与测试，frontend/src/、frontend/tests/、docs/local-console.md、_bmad-output/ 审核开关记录、handoff.md。全量路径见 tmp/review-toggle-paths.txt。
+- 证据：tmp/delegate/20261230-212737-048243-host-backend.log、tmp/delegate/20261230-213945-707450-host-frontend.log、tmp/review-toggle-screenshots/、tmp/review-toggle-screenshots-r2/。命令和末尾输出见 _bmad-output/plan-review-toggle.md。
+- 影响：管理台保存后新回合生效。意图和清单占生成额度，原模型池与历史记录保留。可在本工作树用 git apply -R tmp/review-toggle-final.patch 回退。
+- 遗留：仅使用合成数据和本地模型替身。未改实际部署开关、未提交、未推送。

@@ -87,7 +87,7 @@ function completionHandler(protocol, spec, program, steps, check) {
     }
     if (material.completionGoal && material.missing) {
       modelCalls.push('repair');
-      if (markerFree) {
+      if (markerFree && material.feedback) {
         assert.equal(material.feedback.draft, initial);
         assert.equal(material.feedback.question, goal);
         assert.deepEqual(material.feedback.reasons, [{ check: 'coverage', reason: '请按原始要求补全遗漏的交付项。', refs: [] }]);
@@ -108,7 +108,11 @@ function completionHandler(protocol, spec, program, steps, check) {
     if (material.draft !== undefined) {
       modelCalls.push('audit');
       if (markerFree && auditVeto) return send(deliveryPacket(material, 'POLICY_VIOLATION'));
-      if ((markerFree || bare) && modelCalls.filter(purpose => purpose === 'audit').length === 1) {
+      if (bare && !plainAudit && material.draft === final) {
+        const review = JSON.parse(deliveryPacket(material));
+        return send(JSON.stringify({ ...review, completion: check(material.draft, material.completionScope.receipts) }));
+      }
+      if ((markerFree || bare) && !modelCalls.includes('verify') && modelCalls.filter(purpose => purpose === 'audit').length === 1) {
         assert.ok(material.completionScope.capabilities.some(tool => tool.name === names[1] && tool.resultSchema));
         if (bare) assert.deepEqual(material.completionScope.inventory.map(item => item.step), ['alpha', 'beta']);
         if (plainAudit) return send(deliveryPacket(material));

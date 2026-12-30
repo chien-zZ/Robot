@@ -103,6 +103,7 @@ async function taskCheckpoint(pool, { task, owner, requestScope, limits, resumed
   let proposedStep, reference;
   return {
     inputs: task.inputs,
+    approvalCount: expected.length,
     mcpApprovals,
     probes: consent && mcpApprovals && probeCheckpoint({ task, owner, consent, limits, lease }),
     get pendingReference() { return reference; },
@@ -224,7 +225,7 @@ export function webTaskTurn(pool, job, viewer, credentialVersion, actions) {
     },
     assertIntentBudget(task) {
       buildBudget(task.budget);
-      const usage = { ...budget.model, reviewed: budget.model.reviewed + 1 };
+      const usage = { ...budget.model, generated: budget.model.generated + 1 };
       if (!taskModelBudgetAvailable(usage) || task.activeMs + budget.setupMs >= limits.timeoutMs) throw problem(422, '任务的处理额度已用完。');
     },
     async claim(decision, task) {

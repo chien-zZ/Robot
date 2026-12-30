@@ -1,7 +1,12 @@
 import { api, button, element as el, scrollRegion } from './ui.js';
 import { enhanceSelect, icon } from './select.js';
 import { formatTraceEventDetails, renderTraceExecution } from './trace-execution-view.js';
-import { isReviewEvent, statuses as reviewStatuses } from './review-format.js';
+import {
+  isConfigSkipped,
+  isGenerationCheckEvent,
+  isReviewEvent,
+  statuses as reviewStatuses,
+} from './review-format.js';
 import {
   ATTEMPT_STATUS_TONES,
   AUDIT_VERDICT_LABELS,
@@ -53,7 +58,10 @@ function traceStatusTone(key, { delivery = false } = {}) {
 }
 
 function eventStatusLabel(event) {
-  if (event.stage.startsWith('review.')) return reviewStatuses.get(event.status) ?? '未知判定';
+  if (event.stage.startsWith('review.')) {
+    if (isConfigSkipped(event)) return '按配置跳过';
+    return reviewStatuses.get(event.status) ?? '未知判定';
+  }
   if (event.stage === 'audit') return knownLabel(AUDIT_VERDICT_LABELS, event.status, '未知判定');
   if (isReviewEvent(event)) return knownLabel(statuses, event.status, '未知状态');
   if (event.stage === 'mcp.attempt') {
@@ -266,7 +274,9 @@ async function timeline({ view, fresh, isDemoAdmin = false, dockRefresh }, query
   for (const event of request.events) {
     const row = el('li');
     const statusText = eventStatusLabel(event);
-    const stage = reviewStages.get(event.stage) ?? (event.stage.startsWith('review.') ? '审核' : event.stage);
+    const stage = isGenerationCheckEvent(event)
+      ? (event.stage === 'review.check' ? '核对项' : '核对结论')
+      : (reviewStages.get(event.stage) ?? (event.stage.startsWith('review.') ? '审核' : event.stage));
     const title = el('strong');
     if (isReviewEvent(event)) {
       row.className = 'trace-event-review';
@@ -281,8 +291,9 @@ async function timeline({ view, fresh, isDemoAdmin = false, dockRefresh }, query
     events.append(row);
     if (isReviewEvent(event)) {
       const meta = el('small', null, 'trace-review-details');
-      for (const text of details) meta.append(el('span', text));
-      if (details.length) row.append(meta);
+      const items = isConfigSkipped(event) ? details.filter(text => text !== statusText) : details;
+      for (const text of items) meta.append(el('span', text));
+      if (items.length) row.append(meta);
       continue;
     }
     if (details.length) row.append(el('small', details.join(' · ')));
