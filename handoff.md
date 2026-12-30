@@ -3107,3 +3107,40 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 遗留：旧 0006_wechat_state 版本库升级前需单独衔接。切换时核对 ECHO_CONSOLE_DIR、原服务和数据卷。真实 Linux 尚未部署验证。
 - 检查：提交前两项静态检查按 HEAD 比较，报告经单独批准的两处旧迁移改写。未调整检查器或质量基线。
 - 回退：仅还原清理可先核对第二笔提交的反向差异。包含本地规划和归档的完整工作区差异见 tmp/web-only-1925/implementation.patch，先用 git apply -R --check 核对。勿同时应用两种回退。
+
+## 首页公开展示更新准备
+- 时间：2026-12-30 13:45 +08:00
+- 分支：feature/showcase-refresh
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68
+- 目标：更新功能介绍、对话测试案例、截图和修复历史。
+- 关键决策：独立工作区保留原有改动，沿用三视图，内部编号仅供关联。
+- 结果：已形成计划草案，等待实施确认。
+- 改动文件：_bmad-output/forge-showcase-refresh/、_bmad-output/plan-showcase-refresh.md、handoff.md
+- 证据：git log、现有展示数据与测试、近期交接记录。
+- 影响：仅规划，未改变公开页面。
+- 遗留：前端委派、截图审核、构建与测试。
+
+## 公开首页更新与对话案例验收
+- 时间：2026-12-30 14:17 +08:00
+- 分支：feature/showcase-refresh
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68
+- 目标：公开展示近期功能、详细对话和有时间依据的修复历史。
+- 关键决策：Antigravity 额度耗尽后，用户明确授权本次由编排端接手前端。复用原有组件与放大预览，区分演示和实测。
+- 结果：24 项功能、22 组案例、41 条历史。新增 6 张演示图，修正评审发现的时间归属、授权前提与复测限制。
+- 改动文件：frontend/src/showcase-{assets.json,cases-extra.js,cases.css,data.js,history.css,history.jsx,recent.js,ui.jsx,updates.js}、frontend/src/showcase.css
+- 改动文件：frontend/tests/{public-header,showcase,showcase-media}.test.mjs、_bmad-output/plan-showcase-refresh.md、handoff.md
+- 证据：PowerShell 7，cd frontend && npm run build && npm test，退出码 0。日志 tmp/build.log、tmp/test-final.log，末十行如下。
+✔ 旧审核保留已知判定，缺项不推断派发、修正次数或操作结果 (19.2583ms)
+✔ 仅显示已知审核元数据，未知键值、正文入口、引用、候选编号及密钥不进入 DOM (35.0982ms)
+ℹ tests 263
+ℹ suites 0
+ℹ pass 263
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 66710.782
+- 证据：node tmp/showcase-refresh/check.mjs 退出码 0。截图 tmp/showcase-refresh/evidence/view-*.png。宽度 320、375、768、1366，检查入口、文字、弹图和返回。
+- 证据：python scripts/check_quality.py 退出码 0，696 个源文件，0 个问题。git diff --check 退出码 0。
+- 影响：仅公开前端展示，无真实业务模型调用。可用 git apply -R tmp/showcase-refresh/frontend.patch 撤销前端变更。
+- 遗留：早期无具体时刻的记录按日期展示。未提交、未推送。
