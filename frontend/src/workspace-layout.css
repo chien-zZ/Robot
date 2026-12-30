@@ -457,7 +457,29 @@ html:has(.model-form-head) {
   }
 }
 
+@media (max-width: 30rem) {
+  .accounts-page-controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    width: 100%;
+    text-align: center;
+  }
+
+  .accounts-page-controls .select-box {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+
+  .accounts-page-indicator {
+    white-space: normal;
+  }
+}
+
 @media (max-width: 24rem) {
+  .history-drawer-filters .history-date-field {
+    flex-basis: 100%;
+  }
+
   .console {
     padding-inline: .625rem;
   }

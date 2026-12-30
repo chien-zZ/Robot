@@ -40,10 +40,13 @@ function createFullAdminFetch(overrides = {}) {
     }
     if (url === '/api/mcp/srv-1/tools') return json({ tools: [] });
     if (url === '/api/mcp/srv-1/metrics') return json({ records: [] });
-    if (url === '/api/admin/users') {
-      return json({ users: [{ id: 'u1', email: 'admin@example.test', role: 'admin', status: 'active' }] });
+    if (url.startsWith('/api/admin/users?')) {
+      return json({
+        users: [{ id: 'a1', email: 'admin@example.test', role: 'admin', status: 'active' }],
+        total: 1, page: 1, pageSize: 20,
+      });
     }
-    if (url.startsWith('/api/admin/users/u1/events')) return json({ events: [], nextCursor: null });
+    if (url.startsWith('/api/admin/users/a1/events')) return json({ events: [], nextCursor: null });
     if (url.startsWith('/api/admin/passes')) return json({ passes: [], nextOffset: null });
     if (url === '/api/smtp') return json({ enabled: false });
     if (url.startsWith('/api/traces/tr-1')) {
@@ -446,7 +449,15 @@ test('各路由刷新控件均有明确作用目标并随上下文停靠，错�
   assert.ok(document.querySelector('.users-head #refresh'));
   assert.equal(document.querySelector('#refresh').hidden, false);
   assertCompactRefresh(document.querySelector('#refresh'), 'users-list-title');
-  assertCompactRefresh(document.querySelector('[data-action="refresh-events"]'), 'user-events-title');
+  window.scrollTo = () => {};
+  const accountTools = document.querySelector('.accounts-head-actions');
+  assert.equal(accountTools.querySelector('#refresh').nextElementSibling.dataset.action, 'create-account');
+  assert.match(document.querySelector('.accounts-table').textContent, /当前账号/);
+  assertCompactRefresh(document.querySelector('[data-action="refresh-events"]'), 'history-drawer-title');
+  document.querySelector('#refresh').click();
+  await tick();
+  assert.equal(document.querySelector('.accounts-head-actions'), accountTools);
+  assert.equal(document.querySelectorAll('#refresh').length, 1);
   assert.ok(document.querySelector('#context-actions .users-mode-tabs'));
   await navTo(window, '#users?tab=passes');
   assert.ok(document.querySelector('.users-head-actions #refresh'));

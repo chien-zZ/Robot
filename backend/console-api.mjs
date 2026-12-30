@@ -197,7 +197,7 @@ async function accountEvents(accounts, id, query) {
   if (!/^[1-9][0-9]?$/u.test(count)) throw problem(422, '每页事件数须在 1–50 之间。');
   const limit = Number(count);
   if (limit > 50) throw problem(422, '每页事件数须在 1–50 之间。');
-  const rows = await accounts.events(id, eventCursor(query.get('before')), limit);
+  const rows = await accounts.events(id, eventCursor(query.get('before')), limit, query);
   const events = rows.slice(0, limit);
   const nextCursor = rows.length > limit ? Buffer.from(events.at(-1).id).toString('base64url') : null;
   return { events, nextCursor };
@@ -207,7 +207,12 @@ function adminAccountRoutes(accounts, auth) {
   if (!accounts) return [];
   const path = '/api/admin/users';
   return [
-    route(path, 'GET', async () => ({ users: await accounts.list() })),
+    route(path, undefined, async ({ req, query, account, data }) => {
+      if (req.method === 'POST') return { user: await auth.createAccount(account, data) };
+      if (req.method !== 'GET') throw problem(405, '操作方式无效。');
+      const result = await accounts.list(query);
+      return query.size ? result : { users: result };
+    }),
     route(path + '/:id/events', 'GET', ({ params: [id], query }) => accountEvents(accounts, accountId(id), query)),
     route(path + '/:id', 'PATCH', async ({ params: [id], account, data }) => {
       const valid = ['admin', 'user'].includes(data.role) || ['active', 'disabled'].includes(data.status);

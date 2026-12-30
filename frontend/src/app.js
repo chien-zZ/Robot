@@ -71,6 +71,7 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
 
 function resetGate() {
   generation++;
+  restoreRefreshButton();
   setNavOpen(false);
 }
 
@@ -350,6 +351,7 @@ function pageContext({ view, pageActions, pageNav, fresh, token, demo }) {
   return {
     view, pageActions, pageNav, fresh, reload: load, fail: failForToken,
     dockRefresh, setRefreshHidden, setRefreshHandler, setRefreshBusy, undockRefresh,
+    account: currentAccount,
     isDemoAdmin: demo,
     chatUrl: authGate.getConfig().chatUrl || '',
     adminUrl: authGate.getConfig().adminUrl || '',
