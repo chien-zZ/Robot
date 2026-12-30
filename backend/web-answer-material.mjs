@@ -24,6 +24,7 @@ export function failedTurn(state, needsClock, local) {
   if (local.intent) return noConfirmation(local.intent);
   if (needsClock && !state.timeRead) return clockFailure(state);
   if (local.requiresPage && !local.links.size) return '本轮未能读取该网页。';
+  if (state.readDenials?.size && !state.successfulReads.size) return [...state.readDenials].join('\n');
   if (state.timedOut) return '本轮查询时间已用完。';
   return readFallbacks[toolFailureReason({ code: state.readFailure })];
 }

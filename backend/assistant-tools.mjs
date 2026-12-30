@@ -225,9 +225,10 @@ export function turnTools(question, options) {
   const offer = name => builtins.offer(name) ?? external.get(name);
   const execute = (name, args, state) => external.get(name)?.execute(args, state) ?? builtins.execute(name, args, state);
   const available = definitions.filter(tool => tool.name !== timeTool.name);
+  const protectedOffers = [...builtins.protectedOffers, ...remote.filter(offer => offer.resolveAction && options.tasks?.actions)];
   return {
     definitions, execute, offer, available, instructions, intent, links, requiresPage, reminderUnavailable, mcp,
-    protectedOffers: [...builtins.protectedOffers, ...remote.filter(offer => offer.resolveAction && options.tasks?.actions)],
+    protectedOffers, externalAccess: mcp?.describeAccess?.(options.onTaskPlan ? protectedOffers : []),
     taskResultSchemas: () => ({ ...builtins.taskResultSchemas(),
       ...Object.fromEntries(remote.filter(offer => offer.resultSchema && !offer.resolveAction)
         .map(offer => [offer.definition.name, offer.resultSchema])) }),
