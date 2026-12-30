@@ -73,7 +73,7 @@ test('the admin listener lists only public account fields, with the current role
   const { users } = await response.json();
   assert.deepEqual(users.map(({ lastLoginAt, ...fields }) => fields), [admin, user].map(row => ({ ...row, status: 'active' })));
   for (const { lastLoginAt } of users) assert.equal(new Date(lastLoginAt).toISOString(), lastLoginAt);
-  assert.equal((await console.post(path, { role: 'admin' }, cookie)).status, 404);
+  assert.equal((await console.post(path, { role: 'admin' }, cookie)).status, 422);
   assert.equal((await chat.request(path, { cookie })).status, 404);
   await db.query("UPDATE console_accounts SET role = 'user' WHERE id = $1", [admin.id]);
   assert.equal((await console.request(path, { cookie })).status, 403);

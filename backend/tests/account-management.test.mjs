@@ -34,6 +34,122 @@ async function fixture(t, customize = () => {}) {
   return { pool, admin, member, console, chat, cookie, path, patch, reset, events, advanceLoginWindow, store };
 }
 
+test('P0 direct creation is private, unique, audited and requires a fresh password', async t => {
+  const { pool, console, chat, cookie } = await fixture(t);
+  const body = { email: ' New@Example.test ', temporaryPassword };
+  const create = data => console.post(usersPath, data, cookie);
+  assert.equal((await console.post(usersPath, body)).status, 401);
+  assert.equal((await console.post(usersPath, body, await loginCookie(chat.origin, memberLogin))).status, 403);
+  assert.equal((await chat.post(usersPath, body, cookie)).status, 404);
+  assert.equal((await console.request(usersPath, { method: 'POST', body, cookie, site: 'https://foreign.test' })).status, 403);
+  for (const invalid of [{ email: 'bad' }, { temporaryPassword: 'weak' }, { role: 'demo_admin' }, { status: 'disabled' }]) {
+    assert.equal((await create({ ...body, ...invalid })).status, 422);
+  }
+  const email = 'new@example.test';
+  const results = await Promise.all([create(body), create({ ...body, email })]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.equal((await results.find(r => !r.ok).json()).code, 'ACCOUNT_EMAIL_EXISTS');
+  const response = results.find(r => r.ok);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const payload = await response.json();
+  assert.deepEqual(Object.keys(payload), ['user']);
+  const { user } = payload;
+  assert.deepEqual(user, { id: user.id, email, role: 'user', status: 'active', lastLoginAt: null });
+  const session = await loginCookie(chat.origin, { email, password: temporaryPassword });
+  assert.equal((await chat.request('/api/me/profile', { cookie: session })).status, 403);
+  const newPassword = 'Updated-2!';
+  assert.equal((await chat.post('/api/me/password', { currentPassword: temporaryPassword, newPassword }, session)).status, 200);
+  assert.equal((await chat.request('/api/me', { cookie: session })).status, 401);
+  const next = await loginCookie(chat.origin, { email, password: newPassword });
+  assert.equal((await chat.request('/api/me/profile', { cookie: next })).status, 200);
+  const second = await create({ ...body, email: 'second@example.test', role: 'admin' });
+  assert.equal((await second.json()).user.role, 'admin');
+  const restricted = await loginCookie(console.origin, { email: 'second@example.test', password: temporaryPassword });
+  assert.equal((await console.post(usersPath, body, restricted)).status, 403);
+  const { rows } = await pool.query(`
+    SELECT actor_email, from_role, to_role FROM console_account_events WHERE kind='account_created' ORDER BY to_role
+  `);
+  assert.deepEqual(rows, ['admin', 'user'].map(to_role => ({ actor_email: adminLogin.email, from_role: null, to_role })));
+  await pool.query("ALTER TABLE console_account_events ADD CHECK (kind <> 'account_created') NOT VALID");
+  assert.equal((await create({ ...body, email: 'rollback@example.test' })).status, 500);
+  assert.equal((await pool.query('SELECT id FROM console_accounts')).rowCount, 4);
+});
+
+test('P0 creation rechecks the actor after password hashing', async t => {
+  const { pool, console, cookie } = await fixture(t, accounts => {
+    const create = accounts.create;
+    accounts.create = async (actor, ...args) => {
+      await pool.query('UPDATE console_accounts SET credential_version=credential_version+1 WHERE id=$1', [actor]);
+      return create(actor, ...args);
+    };
+  });
+  assert.equal((await console.post(usersPath, { email: 'stale@example.test', temporaryPassword }, cookie)).status, 403);
+  assert.equal((await pool.query('SELECT id FROM console_accounts')).rowCount, 2);
+  assert.equal((await pool.query("SELECT id FROM console_account_events WHERE kind='account_created'")).rowCount, 0);
+});
+
+test('P0 filtered history keeps legacy roles unknown and paginates inside Beijing dates', async t => {
+  const { pool, events, member } = await fixture(t);
+  await pool.query(`
+    INSERT INTO console_account_events(account_id,kind,actor_email,occurred_at) VALUES
+      ($1,'role_changed',$2,'2026-01-01T16:00Z'), ($1,'login_failed',NULL,'2026-01-02T00:00Z'),
+      ($1,'password_reset',$2,'2026-01-02T15:59:59.999999Z'), ($1,'account_disabled',$2,'2026-01-02T16:00Z')
+  `, [member.id, adminLogin.email]);
+  const range = '?from=2026-01-02&to=2026-01-02&group=changes&limit=1';
+  const first = await (await events(range)).json();
+  assert.deepEqual(first.events.map(e => e.kind), ['password_reset']);
+  const last = await (await events(range + '&before=' + first.nextCursor)).json();
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual(last.events.map(e => [e.kind, e.fromRole, e.toRole]), [['role_changed', null, null]]);
+  const login = await (await events('?group=login&kind=login_failed')).json();
+  assert.deepEqual(login.events.map(e => e.kind), ['login_failed']);
+  assert.equal((await events('?group=login&kind=password_reset')).status, 422);
+  assert.equal((await events('?from=2026-02-29')).status, 422);
+});
+
+test('P0 formal account filters use the last success, stable ordering and literal search', async t => {
+  const { pool, console, cookie, member } = await fixture(t);
+  const list = query => console.request(usersPath + '?' + query, { cookie });
+  await pool.query("INSERT INTO console_accounts(is_temporary) VALUES (true)");
+  await pool.query(`
+    INSERT INTO console_account_events(account_id,kind,occurred_at)
+    VALUES ($1,'login_success',now()-interval '60 days'), ($1,'login_failed',now())
+  `, [member.id]);
+  for (const [login, count] of Object.entries({ today: 1, '7d': 1, '30d': 1, '90d': 2, older30d: 1, older90d: 0, never: 0 })) {
+    const data = await (await list('login=' + login)).json();
+    assert.equal(data.total, count, login);
+  }
+  await pool.query(`
+    WITH seeded AS (
+      INSERT INTO console_accounts(email,password_hash)
+      SELECT 'staff_' || lpad(i::text, 5, '0') || '@example.test','fixture' FROM generate_series(1,9998) AS i
+      RETURNING id,email
+    )
+    INSERT INTO console_account_events(account_id,kind,occurred_at)
+    SELECT id,'login_success','2026-01-01T16:00Z' FROM seeded WHERE email <> 'staff_00001@example.test'
+  `);
+  const target = 'q=StaFF_&role=user&status=active&login=custom&from=2026-01-02&to=2026-01-02';
+  const started = performance.now();
+  const page = await (await list(target + '&page=2&pageSize=50')).json();
+  t.diagnostic(`10000 formal accounts, combined filters and page count: ${(performance.now() - started).toFixed(1)} ms`);
+  assert.deepEqual([page.total, page.page, page.pageSize, page.users.length], [9997, 2, 50, 50]);
+  assert.equal(page.users[0].email, 'staff_00052@example.test');
+  assert.deepEqual(await (await list(target + '&page=600')).json(), { users: [], total: 9997, page: 600, pageSize: 20 });
+  assert.equal((await (await list('login=never')).json()).total, 1);
+  assert.equal((await (await list('q=%25')).json()).total, 0);
+  const last = await (await list('pageSize=100&page=100')).json();
+  assert.equal(last.total, 10000);
+  assert.equal(last.users.at(-1).lastLoginAt, null);
+  const sorted = await (await list('sort=email&order=asc')).json();
+  assert.equal(sorted.users[0].email, adminLogin.email);
+  await pool.query("UPDATE console_accounts SET status='disabled' WHERE email='staff_00052@example.test'");
+  const disabled = await (await list('status=disabled&role=user&q=AfF_000')).json();
+  assert.deepEqual(disabled.users.map(user => user.email), ['staff_00052@example.test']);
+  for (const bad of ['sort=other', 'page=0', 'pageSize=21', 'role=user&role=admin', 'login=never&from=2026-01-01', 'login=custom']) {
+    assert.equal((await list(bad)).status, 422);
+  }
+});
+
 test('an admin disable ends an open legacy NDJSON stream before its model finishes', { timeout: 15000 }, async t => {
   const { chat, patch, store } = await fixture(t);
   const ready = Promise.withResolvers();
@@ -120,7 +236,8 @@ test('account management paginates account-scoped events and audits only real ro
   assert.deepEqual(entries.map(row => row.kind), expected);
   assert.equal(new Set(entries.map(row => row.id)).size, expected.length);
   for (const row of entries) {
-    assert.deepEqual(Object.keys(row).sort(), ['actorEmail', 'id', 'kind', 'occurredAt']);
+    assert.deepEqual(Object.keys(row).sort(), ['actorEmail', 'fromRole', 'id', 'kind', 'occurredAt', 'toRole']);
+    assert.deepEqual([row.fromRole, row.toRole], row.kind === 'role_changed' ? ['user', 'admin'] : [null, null]);
     assert.equal(new Date(row.occurredAt).toISOString(), row.occurredAt);
     assert.equal(row.actorEmail, row.kind.startsWith('login_') ? null : adminLogin.email);
   }
