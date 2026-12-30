@@ -37,11 +37,14 @@
     </div>
   </aside>
   <main class="console">
-    <header class="page-heading">
-      <h1 id="title">知识库</h1>
-      <div class="actions">
+    <header class="page-heading" id="page-bar">
+      <div class="page-heading-start">
+        <h1 id="title">知识库</h1>
+        <div id="page-subnav"></div>
+      </div>
+      <div class="actions page-heading-tools" id="page-bar-tools">
+        <button class="quiet page-refresh-btn" id="refresh" type="button"></button>
         <span id="context-actions"></span>
-        <button class="secondary" id="refresh" type="button">刷新</button>
       </div>
     </header>
     <p id="notice" role="status" aria-live="polite"></p>

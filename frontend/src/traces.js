@@ -236,15 +236,18 @@ function eventBody(traceId, event, fresh) {
   return section;
 }
 
-async function timeline({ view, fresh, isDemoAdmin = false }, query, id) {
+async function timeline({ view, fresh, isDemoAdmin = false, dockRefresh }, query, id) {
   const back = new URLSearchParams(query);
   back.delete('trace');
   const backLink = link('返回请求列表', back);
   backLink.className = 'back-link';
   backLink.prepend(icon('M10 3.5L5.5 8 10 12.5', 'back-chevron', 15));
+  const detailBar = el('div', null, 'trace-detail-bar');
+  detailBar.append(backLink);
+  dockRefresh?.(detailBar, { describedBy: 'title' });
   const loading = el('p', '正在加载请求时间线…');
   loading.setAttribute('role', 'status');
-  view.append(backLink, loading);
+  view.append(detailBar, loading);
   const request = await api('traces/' + encodeURIComponent(id));
   if (!fresh()) return;
   loading.remove();
@@ -305,16 +308,25 @@ export async function traces(ui, query) {
   const { view, fresh, fail, isDemoAdmin = false } = ui;
   if (query.has('trace')) {
     try { await timeline(ui, query, query.get('trace')); }
-    catch (error) { if (fresh()) { view.querySelector('[role=status]')?.remove(); fail(error); } }
+    catch (error) {
+      if (fresh()) {
+        ui.undockRefresh?.({ hidden: true });
+        view.querySelector('[role=status]')?.remove();
+        fail(error);
+      }
+    }
     return;
   }
   if (isDemoAdmin) {
     view.append(el('p', '当前仅展示本人临时访问产生的请求追踪；候选标识与原始正文已脱敏隐藏。', 'demo-trace-note'));
   }
   view.append(filterForm(query));
+  const statusBar = el('div', null, 'trace-status-bar');
   const state = el('p', '正在查询请求…');
   state.setAttribute('role', 'status');
-  view.append(state);
+  statusBar.append(state);
+  ui.dockRefresh?.(statusBar, { describedBy: 'title' });
+  view.append(statusBar);
   try {
     const { rows, next } = await api('traces?' + query);
     if (!fresh()) return;
@@ -336,5 +348,11 @@ export async function traces(ui, query) {
       paging.append(link('下一页', params));
     }
     view.append(paging);
-  } catch (error) { if (fresh()) { state.remove(); fail(error); } }
+  } catch (error) {
+    if (fresh()) {
+      ui.undockRefresh?.({ hidden: true });
+      statusBar.remove();
+      fail(error);
+    }
+  }
 }

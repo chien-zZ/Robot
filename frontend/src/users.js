@@ -1,4 +1,4 @@
-import { button, element as el, scrollRegion } from './ui.js';
+import { button, element as el, refreshButton, scrollRegion } from './ui.js';
 import {
   fetchAdminUserEvents, fetchAdminUsers, patchAdminUser, resetAdminUserPassword,
 } from './admin-users-api.js';
@@ -58,6 +58,7 @@ export async function handleAdminLoadError(ui, error, { heading, forbiddenHeadin
     const notice = document.querySelector('#notice');
     if (notice) notice.textContent = '';
   }
+  ui.undockRefresh?.({ hidden: true });
   const panel = el('section', null, 'panel empty-state admin-state-panel');
   const detail = el('p', error.message, 'admin-state-error');
   detail.setAttribute('role', 'alert');
@@ -244,10 +245,15 @@ function buildDetailParts(user, { feedback, eventsState, handlers }) {
 
   const eventsSection = el('section', null, 'user-events-section');
   const eventsHead = el('div', null, 'user-events-head');
-  const refreshBtn = button('刷新记录', handlers.onRefreshEvents, 'quiet user-events-refresh');
+  const eventsHeading = el('h3', '登录与变更记录');
+  eventsHeading.id = 'user-events-title';
+  const refreshBtn = refreshButton(handlers.onRefreshEvents, {
+    className: 'quiet user-events-refresh',
+    describedBy: eventsHeading.id,
+  });
   refreshBtn.dataset.action = 'refresh-events';
   refreshBtn.disabled = eventsState.status === 'loading' || eventsState.loadingMore;
-  eventsHead.append(el('h3', '登录与变更记录'), refreshBtn);
+  eventsHead.append(eventsHeading, refreshBtn);
   const eventsBody = scrollRegion('登录与变更记录', 'user-events-body');
   renderEventsBody(eventsBody, eventsState, {
     onRetry: handlers.onRefreshEvents,
@@ -262,8 +268,11 @@ function renderEmptyUsers(ui) {
   const panel = el('section', null, 'panel users-panel');
   const head = el('header', null, 'users-head');
   const copy = el('div', null, 'users-head-copy');
-  copy.append(el('h2', '全部账号 · 0'), el('small', '管理员 0 · 普通用户 0'));
+  const emptyHeading = el('h2', '全部账号 · 0');
+  emptyHeading.id = 'users-list-title';
+  copy.append(emptyHeading, el('small', '管理员 0 · 普通用户 0'));
   head.append(copy);
+  ui.dockRefresh?.(head, { describedBy: emptyHeading.id });
   const empty = el('div', null, 'empty-state');
   empty.append(
     el('h3', '暂无账号记录'),
@@ -396,6 +405,7 @@ function createUsersWorkspace(ui) {
   const listSummary = el('small');
   listCopy.append(listHeading, listSummary);
   listHead.append(listCopy);
+  ui.dockRefresh?.(listHead, { describedBy: listHeading.id });
   listPanel.setAttribute('aria-labelledby', listHeading.id);
   const tableWrap = scrollRegion('全部账号列表', 'users-table-wrap');
   listPanel.append(listHead, tableWrap);
@@ -439,6 +449,7 @@ function mountUsersModeTabs(pageActions, activeTab) {
 export async function users(ui, query = new URLSearchParams()) {
   const activeTab = query?.get('tab') === 'passes' ? 'passes' : 'accounts';
   mountUsersModeTabs(ui.pageActions, activeTab);
+  ui.setRefreshHidden?.(true);
   if (activeTab === 'passes') return passesWorkspace(ui);
   ui.view.replaceChildren(renderAdminLoading('账号列表', '正在加载用户列表…'));
   let list;
