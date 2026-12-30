@@ -26,7 +26,7 @@ async function inspectDatabase(web) {
     (SELECT count(progress) FROM web_requests) AS web_progress,
     (SELECT count(consecutive_failures) FROM mcp_servers) AS tool_policy,
     (SELECT count(*) FROM web_task_attempts) AS web_tasks FROM alembic_version`);
-  assert.equal(schema.head, '0026_mcp_account_profile');
+  assert.equal(schema.head, '0027_account_audit');
   assert.deepEqual(Object.values(schema).slice(1), ['0', '0', '0']);
   const history = `${root}/history?lifecycle=durable`;
   assert.deepEqual(await snapshot(web, history), { history: [], requests: [] });

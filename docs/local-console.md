@@ -471,8 +471,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | 接口 | 权限 | 响应 |
 | --- | --- | --- |
 | `POST /api/login`、`GET /api/me` | 登录公开，账号信息需登录 | 返回 `{ id, email, role, mustChangePassword }`，其中 `mustChangePassword` 表示必须先更改临时密码。 |
-| `GET /api/admin/users` | 管理员 | `{ users: [{ id, email, role, status, lastLoginAt }] }`，按邮箱排序。`status` 为 `active` 或 `disabled`。`lastLoginAt` 为最近一次成功登录的 ISO 8601 时间，无记录时为 `null`。 |
-| `GET /api/admin/users/:id/events` | 管理员 | `{ events: [{ id, kind, occurredAt, actorEmail }], nextCursor }`，从新到旧。可用 `limit` 指定每页 1–50 条，默认 20 条。把 `nextCursor` 原样传给下一页的 `before`，末页返回 `null`。 |
+| `GET /api/admin/users` | 正式管理员 | 无参数时按邮箱返回全部正式账号 `{ users }`。带查询参数时返回 `{ users, total, page, pageSize }`，其中 `total` 为符合条件的总数。 |
+| `POST /api/admin/users` | 正式管理员 | 同源 JSON `{ email, temporaryPassword, role? }`。成功返回 200 和 `{ user }`，默认角色为 `user`。 |
+| `GET /api/admin/users/:id/events` | 正式管理员 | `{ events: [{ id, kind, occurredAt, actorEmail, fromRole, toRole }], nextCursor }`，从新到旧。用 `limit` 指定每页 1–50 条，默认 20 条。保留筛选条件，把 `nextCursor` 原样传给下一页的 `before`，末页返回 `null`。 |
 | `PATCH /api/admin/users/:id` | 管理员 | 同源 JSON，只提交 `{ role }`（`admin` 或 `user`）或 `{ status }`（`active` 或 `disabled`），返回 `{ user }`。降级或停用最后一位启用的管理员返回 `409`。 |
 | `POST /api/admin/users/:id/reset-password` | 管理员 | 同源 JSON `{ temporaryPassword }`，密码遵守[新密码规则](#预置首位管理员)。返回 `{ ok: true }`，账号下次登录后必须更改临时密码。 |
 | `GET /api/chat/threads` | 已登录账号 | `{ threads: [{ id, title, updatedAt }] }`，按最近活动排序。通过兼容入口保存的网页历史归同一账号的 `legacy` 会话。 |
@@ -486,6 +487,16 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。 |
 
 账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效；重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出；业务接口返回 `403`。
+
+**创建正式账号**。先按已授权的数据库更新流程完成迁移 `0027_account_audit`。核对邮箱与角色，按[新密码规则](#预置首位管理员)设置临时密码。创建后账号立即启用，不发验证邮件，响应和历史记录均不含密码。请通过私密渠道将临时密码单独交给本人。邮箱去除首尾空白并转为小写，已占用返回 `409 ACCOUNT_EMAIL_EXISTS`。未登录返回 `401`，非正式管理员、尚未改密或跨源写入返回 `403`，字段或查询条件无效返回 `422`。
+
+**筛选正式账号**。每项为 `{ id, email, role, status, lastLoginAt }`。最近一次成功登录时间 `lastLoginAt` 使用 ISO 8601，无记录时为 `null`。分页请求示例为 `GET /api/admin/users?page=1&pageSize=20&q=team&role=user&status=active&login=30d`。省略不需要的条件，以下条件同时生效。
+
+- `q` 按邮箱片段匹配，忽略大小写，`%` 和 `_` 按字面匹配。`role` 取 `user` 或 `admin`，`status` 取 `active` 或 `disabled`。
+- `login` 取 `today`、`7d`、`30d`、`90d`、`older30d`、`older90d`、`never` 或 `custom`。最近若干天包含今天，按北京时间自然日计算。较早登录指在对应范围之前成功登录过，不含从未成功登录的账号。自定义范围同时提交 `from`、`to`，如 `login=custom&from=2026-01-01&to=2026-01-31`，包含首尾两天。
+- `page` 从 1 开始，`pageSize` 取 20（默认）、50 或 100。越界页返回空列表并保留总数。`sort` 取 `lastLoginAt`（默认）、`email`、`role` 或 `status`，`order` 取 `desc`（默认）或 `asc`。空值排在最后，同值按邮箱、编号升序排列。
+
+**查询历史**。打开历史时传 `group=changes` 查看变更，`group=login` 查看登录，`group=all` 或省略分组查看全部。可按组内事件 `kind` 和北京时间日期 `from`、`to` 筛选，日期为 `YYYY-MM-DD`，可只传一端。管理员直接创建账号时记录 `account_created` 和初始角色 `toRole`。角色变更记录 `fromRole` 与 `toRole`。未记录的角色为 `null`，旧记录仅显示角色已变更，不按当前角色推断。
 
 网页使用同一套知识库问答流程。首次用原问题检索 `robot-chat` 中当前可读的资料，最多取十条原文片段。若只有一项必要事实缺少依据，可在原问题范围内补查一次，仍使用知识库。重复检索词会跳过，未找到新片段时停止。每轮最多审核二十条片段。
 排序检索按工作区、资料可见性和明确指定的文档范围筛选候选。原问题指向「我们公司」或「本单位」时，初查、补查和原文复核均沿用组织范围。员工指南、操作手册等资料可在句首或列表项以「本单位的……」或「我们单位的……」明确适用范围。公开参考资料中的一般性提及仍按公开资料处理。资料的共享与私有权限由知识库单独核对。
@@ -783,7 +794,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 ## MCP 外部工具与变更确认
 
-普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0026_mcp_account_profile`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
 
 1. 在「MCP 工具」填写公开 HTTPS Streamable HTTP 地址、备注和认证方式，然后测试连接。测试只建立连接并读取目录。核对服务文档与参数定义，选择要批准的工具，最后确认保存。新服务初始停用，检查方式默认为手动。
 2. 管理员逐项核对接口文档和实际权限。未声明只读的工具需要明确分类。仅批准只读或非破坏性的普通变更。禁止批准高风险操作。目录刷新后，新增项初始关闭，定义变化或重新出现的工具等待重新批准，消失的工具标为不可用。刷新失败保留原目录。

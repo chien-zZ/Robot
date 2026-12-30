@@ -23,6 +23,7 @@ const pages = {
 };
 const demoPages = new Set(['demo', 'traces']);
 let generation = 0, sessionEpoch = 0, currentAccount = null;
+let refreshHandler = null;
 const navToggleRef = { current: null };
 
 const chromeState = {
@@ -71,6 +72,9 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
 
 function resetGate() {
   generation++;
+  refreshHandler = load;
+  const refreshBtn = $('#refresh');
+  if (refreshBtn) refreshBtn.disabled = false;
   setNavOpen(false);
 }
 
@@ -287,6 +291,14 @@ function pageContext({ view, pageActions, fresh, token, demo }) {
   const failForToken = error => fail(error, token);
   return {
     view, pageActions, fresh, reload: load, fail: failForToken,
+    account: currentAccount,
+    setRefresh(fn) {
+      if (fresh()) refreshHandler = typeof fn === 'function' ? fn : load;
+    },
+    setRefreshBusy(busy) {
+      const btn = $('#refresh');
+      if (fresh() && btn) btn.disabled = Boolean(busy);
+    },
     isDemoAdmin: demo,
     chatUrl: authGate.getConfig().chatUrl || '',
     adminUrl: authGate.getConfig().adminUrl || '',
@@ -303,6 +315,9 @@ async function load() {
     return;
   }
   const token = ++generation;
+  refreshHandler = load;
+  const refreshBtn = $('#refresh');
+  if (refreshBtn) refreshBtn.disabled = false;
   const fresh = () => token === generation;
   const notice = $('#notice');
   notice.textContent = '';
@@ -348,7 +363,8 @@ async function load() {
   }
 }
 
-$('#refresh').onclick = load;
+refreshHandler = load;
+$('#refresh').onclick = () => refreshHandler();
 $('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 $('#nav-backdrop')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 for (const link of document.querySelectorAll('#masthead-drawer nav a')) {

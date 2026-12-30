@@ -6,7 +6,7 @@ from disposable_postgres import isolated_database, migrate, uri
 
 def test_mcp_catalog_and_call_invariants(pg_options):
     with psycopg.connect(uri(pg_options), autocommit=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0026_mcp_account_profile",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0027_account_audit",)
         server, enabled, revision, execution, cadence = db.execute("""
             INSERT INTO mcp_servers(name, endpoint) VALUES ('weather', 'https://weather.example.org/mcp')
             RETURNING id, enabled, revision, execution_revision, health_interval_seconds
