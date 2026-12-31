@@ -129,6 +129,7 @@ function depthOf(step, steps, depths) {
 function inputFailure(step, missing, referenced, userMessages) {
   const schema = stepSchema.properties.inputs.items;
   const seen = new Set();
+  const retained = [];
   for (const [inputIndex, input] of step.inputs.entries()) {
     if (!hasFields(input, schema) || typeof input.source !== 'string' || !isText(input.ref)) return { rule: 'input_malformed', inputIndex };
     if (['result', 'missing'].includes(input.source) && !isTaskId(input.ref)) return { rule: 'input_malformed', inputIndex };
@@ -136,7 +137,7 @@ function inputFailure(step, missing, referenced, userMessages) {
     if (seen.has(key)) return { rule: 'input_duplicate', inputIndex };
     seen.add(key);
     if (input.source === 'user') {
-      if (!userMessages.some(message => message.includes(input.ref))) return { rule: 'user_unmatched', inputIndex };
+      if (!userMessages.some(message => message.includes(input.ref))) continue;
     } else if (input.source === 'result') {
       if (!step.dependsOn.includes(input.ref)) return { rule: 'result_not_dependency', inputIndex };
     } else if (input.source === 'missing') {
@@ -145,7 +146,9 @@ function inputFailure(step, missing, referenced, userMessages) {
     } else {
       return { rule: 'source_unknown', inputIndex };
     }
+    retained.push(input);
   }
+  step.inputs = retained;
 }
 
 function hasPrerequisite(step, capability, steps, seen = new Set()) {

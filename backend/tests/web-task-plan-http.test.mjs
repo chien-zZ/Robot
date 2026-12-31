@@ -128,6 +128,7 @@ for (const protocol of ['chat', 'responses']) {
     const submit = await openTaskWeb(t, protocol);
     const invalid = makePlan(privateDraft, first);
     invalid.steps[1].id = 'private-plan-step';
+    invalid.steps[1].inputs.unshift({ source: 'user', ref: 'private-plan-explanation' });
     invalid.steps[1].inputs.push({ source: 'missing', ref: 'private-plan-ref' });
     const unused = audioPlan(privateDraft, [missingTarget, { id: 'private-plan-missing', label: privateDraft }]);
     const binding = { goal: privateDraft, mode: 'execute', missing: [], steps: [{
@@ -136,7 +137,7 @@ for (const protocol of ['chat', 'responses']) {
     }] };
     for (const spec of [
       { graph: invalid, question: inventory, offered: first,
-        rejection: { reason: 'references', rule: 'missing_unknown', stepIndex: 1, inputIndex: 1 } },
+        rejection: { reason: 'references', rule: 'missing_unknown', stepIndex: 1, inputIndex: 2 } },
       { graph: unused, question: podcast, offered: audioLevels,
         rejection: { reason: 'references', rule: 'missing_unused', missingIndex: 1 } },
       { graph: binding, question: inventory, offered: first,

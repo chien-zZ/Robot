@@ -3424,3 +3424,27 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-180907-763534-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
 - 影响：独立工作树，未提交或部署，未发送真实对话。
 - 遗留：旧记录缺少细分规则，无法补录。与说明性引用分支衔接时使用 tmp/references-after-diagnostics.patch。
+
+## 2026-12-31 17:56 放宽任务计划说明性引用
+- 时间：2026-12-31 17:56
+- 分支：feat/plan-references
+- 基线：0ba634278f7c789f983322272217fbf4437ba229
+- 目标：放宽任务计划说明性引用
+- 关键决策：保留结构与执行参数校验，省略无法对应用户消息的说明。
+- 结果：改写不再单独导致拒绝，未核实说明不会留作续办依据。
+- 改动文件：backend/task-plan.mjs、backend/tests/task-execution.test.mjs、backend/tests/task-plan.test.mjs、docs/local-console.md、_bmad-output/forge-plan-references/、_bmad-output/plan-plan-references.md、handoff.md
+- 证据：tmp/delegate/20261231-174753-456518-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
+- 影响：独立工作树，未提交或部署，未发送真实对话。
+- 遗留：历史摘要中程序添加的省略号仍可能参与原文匹配，见 _bmad-output/deferred-work.md。
+
+## 2026-12-31 18:17 合并任务计划与追踪改造
+- 时间：2026-12-31 18:17
+- 分支：feat/plan-references
+- 基线：b76a83c4d9c9789ad541650b533fbaa156e373d6
+- 目标：保留追踪诊断与说明性引用改造。
+- 关键决策：按原始位置检查全部输入后再保存可核实说明，执行绑定仍按原规则校验。
+- 结果：保留两条分支及主线交接记录，补充索引稳定性用例。
+- 改动文件：backend/task-plan.mjs、backend/tests/ 下的任务计划相关测试、docs/local-console.md、handoff.md。
+- 证据：诊断工作树 tmp/combined-final.log，组合补丁定向测试 207 项通过。
+- 影响：说明性改写不阻断计划，后续错误位置仍对应原始数组。
+- 遗留：合并后在主线运行完整回归。

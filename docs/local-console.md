@@ -593,7 +593,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 普通网页回合可以在首次模型响应中提出任务建议或执行方案。Chat Completions 和 Responses API 使用同一个 `propose_task` 函数。只要求查看方案时沿用原建议格式，步骤不会派发。用户要求完成复杂任务时，模型可在首次响应中单独提交 `mode: "execute"`，也可以先查询，再在持久会话中[提议需要确认的变更](#确认普通网页任务的操作)。普通问答和可直接完成的工具调用沿用原流程。
 
-执行方案为每步提供 `arguments`，以工具参数名对应输入绑定。常量使用 `source: "literal"` 和 `value`，用户原文使用 `source: "user"` 和 `ref`。依赖结果使用 `source: "result"`、直接依赖的步骤编号 `ref` 和字段路径 `path`。路径使用字段名或从零开始的数组下标，空路径选择完整数据。缺失参数用 `source: "missing"` 和缺失项编号 `ref`，整轮先请用户补充。
+预览和执行方案都用 `inputs` 说明每步的输入来源。对于格式正确的 `source: "user"` 引用，服务端只保留能在用户消息中逐字找到的 `ref`。模型转述的内容会被忽略，不会显示为用户原文或用作续办依据。格式错误、重复引用、未声明的结果依赖或未被引用的缺失项仍会导致整份方案被拒绝。
+
+执行方案为每步提供 `arguments`，以工具参数名对应输入绑定。常量使用 `source: "literal"` 和 `value`，用户原文使用 `source: "user"` 和 `ref`，无法逐字匹配时拒绝执行。依赖结果使用 `source: "result"`、直接依赖的步骤编号 `ref` 和字段路径 `path`。路径使用字段名或从零开始的数组下标，空路径选择完整数据。缺失参数用 `source: "missing"` 和缺失项编号 `ref`，整轮先请用户补充。
 
 两种模型协议均声明两种互斥格式。预览省略 `mode` 和每步的 `arguments`，执行填写 `mode: "execute"` 和每步的 `arguments`，无参数时用 `{}`。可信本地工具可声明公开的结果数据结构。路径直接从结果数据根开始，例如数据为 `{"count":779}` 时使用 `["count"]`。声明中不存在的路径和已知不兼容的类型会在派发前拒绝整张图。未声明结果结构的工具沿用运行时检查。即使已有声明，派发依赖步骤前也会核对实际结果和目标参数。
 
@@ -610,7 +612,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `bindings` | `stepIndex`、`argumentIndex` | `argument_unknown` 参数名无效，`binding_malformed` 绑定格式错误，`result_path` 结果路径无效，`result_type` 类型不兼容 |
 | `bindings` | `stepIndex` | `binding_schema` 工具缺少校验契约，`arguments_malformed` 参数对象格式错误，`argument_required` 缺必填参数，`arguments_invalid` 整组参数校验失败 |
 
-输入和参数绑定还共用三条规则。`user_unmatched` 表示未匹配用户原文，`result_not_dependency` 表示结果不属于直接依赖，`missing_unknown` 表示引用了未声明的缺失项。均记录 `stepIndex` 和对应的 `inputIndex` 或 `argumentIndex`。参数序号按解析后 `Object.entries(arguments)` 的顺序计算。
+参数绑定中的 `user_unmatched` 表示未匹配用户原文。说明性引用被省略后，后续输入的 `inputIndex` 仍按原始提交位置计算。
+
+输入和参数绑定还共用两条规则。`result_not_dependency` 表示结果不属于直接依赖，`missing_unknown` 表示引用了未声明的缺失项。均记录 `stepIndex` 和对应的 `inputIndex` 或 `argumentIndex`。参数序号按解析后 `Object.entries(arguments)` 的顺序计算。
 
 通过审核的完整建议在正在订阅的持久请求 `done` 帧中附带 `taskPlan`，包含 `goal`、`steps`、`missing` 和服务端生成的 `authorization`。步骤含稳定编号 `id`、`goal`、`capability`、`dependsOn`、`inputs` 和 `criterion`。输入引用用户原文或依赖步骤的预期结果。授权项按步骤标明 `effect`、本地或外部 `scope` 和 `confirmationRequired`，供查看权限要求。历史仅保留通过本轮交付检查的聊天正文。普通回复和澄清沿用原有终帧。
 
