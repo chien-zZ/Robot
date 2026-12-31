@@ -9,7 +9,7 @@ export function select(settings) {
   const url = new URL(selected.base);
   if (url.username || url.password || url.search || url.hash || url.href.replace(/\/+$/u, '') !== selected.base) throw Error('候选地址异常');
   const { base, model, protocol, ttftTimeoutMs, reasoningEffort } = selected;
-  const candidate = { id: 'p2', base, model, protocol, ttftTimeoutMs, reasoningEffort, webSearch: false };
+  const candidate = { id: 'p2', base, model, protocol, ttftTimeoutMs, reasoningEffort };
   return { candidate, encrypted: selected.secret, policy: settings.agentPolicy };
 }
 

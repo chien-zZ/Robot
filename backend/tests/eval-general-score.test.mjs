@@ -59,7 +59,7 @@ test('00A scripted transport exercises the real streaming tool loop and rejects 
     requests.push(body.messages.at(-1));
     return scriptedCompletion(body, script);
   });
-  const opts = { webSearch: true, turn: { delta() {} } };
+  const opts = { webReply: true, turn: { delta() {} } };
   assert.match(await call('现在北京时间几点？', [], undefined, opts), /^[0-9]{4}年.*[0-9]{2}:[0-9]{2}:[0-9]{2}/u);
   const [question, toolResult] = requests;
   assert.equal(question.role, 'user');
@@ -90,7 +90,7 @@ test('00A Responses passes actual multi-tool results to generation and plain aud
   const shared = { modelSession, signal, generationBudget: budget };
   const localEvidence = [];
   const draft = await call(question, [], undefined, {
-    ...shared, webSearch: true, turn: { delta() {} }, onLocalResult: (result, subjects, args) => localEvidence.push({ ...result, subjects, args }),
+    ...shared, webReply: true, turn: { delta() {} }, onLocalResult: (result, subjects, args) => localEvidence.push({ ...result, subjects, args }),
   });
   assert.match(draft, /^[0-9]{4}年.*[0-9]{2}:[0-9]{2}:[0-9]{2}；计算结果：351$/u);
   const independentReview = reviewSession({ platform: 'web', id: 'turn', sender: 'reader' }, 'thread', budget);

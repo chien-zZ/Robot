@@ -128,72 +128,35 @@ test('Responses retains confirmed effort and measured output through a partial f
   assert.equal(partial.costUsd, null);
 });
 
-test('one live search step represents a provider call through its completed Responses envelope', async t => {
-  const call = { type: 'web_search_call', id: 'hidden-search', status: 'completed', action: {
-    sources: [{ type: 'url', url: 'https://public.invalid/fact' }],
-  } };
+test('unoffered Responses operations fail without publishing provider progress or accepting a draft', async t => {
+  const call = { type: 'web_search_call', id: 'hidden-search', status: 'completed' };
   const message = { type: 'message', content: [{ type: 'output_text', text: '查到了。' }] };
-  t.mock.method(globalThis, 'fetch', async () => sse([
-    { type: 'response.output_item.added', output_index: 0, item: { ...call, status: 'in_progress' } },
-    { type: 'response.web_search_call.searching', output_index: 0, item_id: call.id },
+  const events = [
+    { type: 'response.output_item.added', output_index: 0, item: call },
     { type: 'response.web_search_call.completed', output_index: 0, item_id: call.id },
+    { type: 'response.output_item.added', output_index: 1, item: message },
+    { type: 'response.output_text.delta', output_index: 1, delta: '查到了。' },
     { type: 'response.completed', response: { status: 'completed', output: [call, message] } },
-  ]));
+  ];
   const candidate = { base: 'https://search.invalid', model: 'test', protocol: 'responses', webSearch: true };
+  const run = responder({ reply: { mode: 'model' } }, { pool: [candidate] });
+  t.mock.method(globalThis, 'fetch', async () => sse(events));
   const frames = [];
   const progress = trackWebProgress(1, async () => true, update => frames.push(update));
-  const run = responder({ reply: { mode: 'model' } }, { pool: [candidate] });
-  assert.match(await run('请联网查询', [], undefined, { webSearch: true, turn: { progress } }), /查到了/u);
-  const searches = frames.filter(({ step }) => step.kind === 'search');
-  assert.deepEqual(searches.map(({ step }) => [step.id, step.status]), [['1.2', 'running'], ['1.2', 'completed']]);
-  assert.ok(searches.every(({ step }) => step.displayHint === 'web_search' && step.displayLabel === '搜索网页'));
-  assert.doesNotMatch(JSON.stringify(frames), /hidden-search|public\.invalid/u);
+  assert.equal(await run('请查证', [], undefined, { webReply: true, turn: { progress, delta: assert.fail } }), '本轮工具调用未完成，请重试。');
+  assert.deepEqual(frames.map(({ step }) => [step.kind, step.status]), [['generation', 'running'], ['generation', 'failed']]);
+  assert.equal(externalDisplayHint('web_search_exa'), undefined);
+  assert.equal(externalDisplayHint('web_search'), undefined);
 });
 
-test('failed native search buffers later drafts and preserves independent tool answers without links', async t => {
-  const search = { type: 'web_search_call', id: 'search', status: 'failed' };
-  const calculate = { type: 'function_call', call_id: 'math', name: 'calculate', arguments: '{"expression":"6*7"}' };
-  const candidate = { base: 'https://search.invalid', model: 'test', protocol: 'responses', webSearch: true };
-  const run = responder({ reply: { mode: 'model' } }, { pool: [candidate] });
-  let searchOnly = false, unrelatedDraft = false;
-  t.mock.method(globalThis, 'fetch', async (_, { body }) => {
-    const feedback = JSON.parse(body).input.find(item => item.type === 'function_call_output');
-    const finish = (...output) => ({ type: 'response.completed', response: { status: 'completed', output } });
-    if (!feedback && !searchOnly) return sse([{ type: 'response.output_item.done', output_index: 0, item: search }, finish(search, calculate)]);
-    const text = feedback && !unrelatedDraft ? '计算结果是 42。天气暂时无法核实。' : '天气晴朗。';
-    const message = { type: 'message', content: [{ type: 'output_text', text }] };
-    return sse([
-      ...(searchOnly ? [{ type: 'response.output_item.done', output_index: 1, item: search }] : []),
-      { type: 'response.output_item.added', output_index: 0, item: message },
-      { type: 'response.output_text.delta', output_index: 0, delta: text },
-      searchOnly ? finish(message, search) : finish(message),
-    ]);
-  });
-  const deltas = [];
-  const ask = onSearch => run('计算 6*7 并查询天气。', [], undefined,
-    { webSearch: true, turn: { delta: text => deltas.push(text) }, onSearch });
-  assert.equal(await ask(items => assert.deepEqual(items, [])), '计算结果是 42。天气暂时无法核实。');
-  assert.equal(await ask(), '计算结果是 42。天气暂时无法核实。');
-  unrelatedDraft = true;
-  assert.equal(await ask(), '本次搜索未返回可核对的来源链接，暂时无法核实答案。');
-  searchOnly = true;
-  assert.equal(await ask(), '本次搜索未返回可核对的来源链接，暂时无法核实答案。');
-  assert.deepEqual(deltas, []);
-});
-
-test('supplemental search progress requires evidence that a provider search actually completed', async t => {
-  const candidate = { base: 'https://supplement.invalid', model: 'test', protocol: 'responses', webSearch: true };
-  const run = responder({ reply: { mode: 'model' } }, { pool: [candidate] });
-  let output;
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ status: 'completed', output }));
-  const search = { type: 'web_search_call', results: [{ url: 'https://public.invalid/fact', snippet: 'fact' }] };
-  for (const [body, expected] of [[[], 'failed'], [[{ ...search, status: 'failed' }], 'failed'], [[search], 'completed']]) {
-    output = body;
-    const frames = [];
-    const progress = trackWebProgress(1, async () => true, update => frames.push(update));
-    await run('查证', [], undefined, { supplement: true, turn: { progress } });
-    assert.deepEqual(frames.map(({ step }) => [step.kind, step.status]), [['search', 'running'], ['search', expected]]);
-  }
+test('historical search progress and accounting still render after removal of the route', () => {
+  const previous = { id: '1.1', kind: 'search', status: 'completed', durationMs: 42 };
+  const [step] = publicProgress(1, [previous], 'completed').steps;
+  assert.deepEqual(step, { ...previous, displayHint: 'web_search', displayLabel: '搜索网页' });
+  const detail = { attempt: 1, purpose: 'search_supplement', protocol: 'responses', ms: 42 };
+  const history = traceExecution([{ stage: 'model.response', status: 'received', detail }], true);
+  assert.equal(history.purposes.search_supplement.stage, 'search');
+  assert.deepEqual(history.stages.search.ms, { total: 42, measured: 1 });
 });
 
 test('derived cache misses stay unknown after either operand conflicts', () => {

@@ -67,7 +67,7 @@ test('00A v3 requests offered calculation and can assemble both goals from real 
     },
   });
   assert.deepEqual(await ground(), { fallback: 'evidence' });
-  const calculated = await run(mixed.question, [], undefined, { webSearch: true, turn: { delta() {} }, onLocalResult });
+  const calculated = await run(mixed.question, [], undefined, { webReply: true, turn: { delta() {} }, onLocalResult });
   assert.match(calculated, /计算结果：323/u);
   assert.ok(!calculated.includes(quote));
   assert.equal(calculations.length, 1);

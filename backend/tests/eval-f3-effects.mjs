@@ -84,7 +84,7 @@ for (const protocol of ['chat', 'responses']) {
       let reservations = 0;
       const send = guardedFetch({ config: selected, current: () => row, campaign: { remaining: () => 2 - reservations,
         reserve: () => ++reservations }, post: async () => {
-        row.posts.at(-1).status = 'received';
+        Object.assign(row.posts.at(-1), { status: 'received', unsupportedOperation: false });
         return new Response(null);
       } });
       const body = JSON.stringify({ model: selected.model,
