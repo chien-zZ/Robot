@@ -1,19 +1,21 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 import psycopg
 from collections.abc import Callable
 from contextlib import nullcontext
-from typing import Literal, TypedDict
-
-from langgraph.graph import END, START, StateGraph
-from langgraph.runtime import Runtime
-from langsmith import tracing_context
+from functools import cache
+from typing import TYPE_CHECKING, Literal, TypedDict
 
 from .db import Connection, check_revision, connect
 from .folders import attach_folder_paths
 from .search import CITATION_FIELDS, document_scope, evidence, question_scope
 from .vector_v1 import features
+
+if TYPE_CHECKING:
+    from langgraph.runtime import Runtime
 
 REQUEST_PREFIX = re.compile(
     r"^(?:请(?:你|帮我)?\s*)?(?:以知识库为依据[，,：:\s]*|根据知识库[，,：:\s]*|"
@@ -186,7 +188,7 @@ def tool_error(_state: State, _runtime: Runtime[WorkflowContext]) -> State:
 
 
 def record_node(node):
-    def execute(state: State, runtime: Runtime[WorkflowContext]) -> State:
+    def execute(state: State, runtime) -> State:
         update = node(state, runtime)
         sequence = state.get("sequence", 0) + 1
         result = update.get("status")
@@ -197,7 +199,11 @@ def record_node(node):
     return execute
 
 
+@cache
 def build_graph():
+    # Upload and retrieval workers use the evidence helpers without running a graph.
+    from langgraph.graph import END, START, StateGraph
+
     graph = StateGraph(State, context_schema=WorkflowContext)
     for node in (prepare, retrieve, assess, draft, verify, finalize, insufficient, tool_error):
         graph.add_node(node.__name__, record_node(node))
@@ -228,11 +234,10 @@ def build_graph():
     return graph.compile()
 
 
-GRAPH = build_graph()
-
-
 def run_workflow(request: str, database: str, acl: tuple[str, str], record) -> State:
+    from langsmith import tracing_context
+
     with tracing_context(enabled=False, parent=False):
-        return GRAPH.invoke(
+        return build_graph().invoke(
             {"request": request}, context={"database": database, "acl": acl, "record": record}
         )

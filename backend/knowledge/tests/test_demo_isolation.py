@@ -54,6 +54,8 @@ with patch.object(api, "require_current"), patch.object(api, "run_engine"), \
 
 ready, rejected = frames
 assert ready == ({"ready": True}, None)
+assert "langgraph.graph" not in sys.modules
+assert "langsmith" not in sys.modules
 assert rejected[0]["status"] == 403
 assert rejected[1]["error"]["code"] == "TRAVEL_DENIED"
 """],
