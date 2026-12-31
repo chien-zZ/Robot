@@ -65,15 +65,14 @@ def check_rules(lines: list[str]) -> tuple[int, int]:
 def check_development_models(lines: list[str]) -> None:
     rules = parse_rules(lines)
     expected = "gpt-6.3-astra"
-    frontend = "gemini-4-neon-high"
     gate = " ".join(rules.get("0.0", []))
-    gate_terms = ("GPT-6.3 Astra", "§7.6", "codex-fingerprint", "FINGERPRINT_GATE=PASS")
-    if delegate.MODEL != expected or delegate.FRONTEND_MODEL != frontend or not all(term in gate for term in gate_terms):
+    gate_terms = ("GPT-6.3 Astra", "all Codex roles", "codex-fingerprint", "FINGERPRINT_GATE=PASS")
+    if delegate.MODEL != expected or not all(term in gate for term in gate_terms):
         errors.append("missing or incorrect development model gate")
     roles = (
         ("7.4", "Orchestrator", expected, None),
         ("7.5", "Backend Codex", expected, "codex"),
-        ("7.6", "Frontend Antigravity", frontend, "agy"),
+        ("7.6", "Frontend Codex", expected, "codex"),
     )
     for rid, name, model, cli in roles:
         role = name.split()[0].lower()
