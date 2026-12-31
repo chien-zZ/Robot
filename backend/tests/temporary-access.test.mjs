@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { openTraceStore } from '../agent-trace.mjs';
 import { conversationId, conversationMemory } from '../conversation.mjs';
 import { passageFingerprint } from '../knowledge-history.mjs';
 import { webConversation } from '../web-threads.mjs';
@@ -230,6 +231,43 @@ test('demo admin has only scoped views and both passes resume separate chat and 
   assert.ok(usage.tokens.total_tokens.total >= 15);
   assert.doesNotMatch(JSON.stringify(usage), /感谢|高铁|待审核正文/u);
   assert.ok(trace.events.every(event => event.bodyStatus === 'not_captured'));
+});
+
+test('only full admins receive allowlisted task rejection diagnostics', async t => {
+  const f = await fixture(t);
+  const demo = await visit(f, (await issue(f, { role: 'demo_admin' })).code, true);
+  const store = openTraceStore(f.pool);
+  const trace = await store.begin('web', 'web-chat', null, false, demo.who.id);
+  const input = { reason: 'references', rule: 'input_duplicate', stepIndex: 0, inputIndex: 1 };
+  const binding = { reason: 'bindings', rule: 'result_path', stepIndex: 2, argumentIndex: 0 };
+  const unused = { reason: 'references', rule: 'missing_unused', missingIndex: 0 };
+  const cases = [
+    [{ ...input, argumentIndex: 3 }, input],
+    [{ ...binding, inputIndex: 3 }, binding],
+    [{ ...unused, stepIndex: 2 }, unused],
+    [{ ...binding, rule: 'argument_required' }, { reason: 'bindings', rule: 'argument_required', stepIndex: 2 }],
+    [{ ...input, stepIndex: -1, inputIndex: 1.5 }, { reason: 'references', rule: 'input_duplicate' }],
+    [{ ...binding, stepIndex: '1', argumentIndex: Number.MAX_SAFE_INTEGER + 1 }, { reason: 'bindings', rule: 'result_path' }],
+    [{ ...binding, argumentIndex: 9999 }, { reason: 'bindings', rule: 'result_path', stepIndex: 2 }],
+    [{ ...binding, argumentIndex: 450 }, { ...binding, argumentIndex: 450 }],
+    [{ ...unused, missingIndex: 9999 }, { reason: 'references', rule: 'missing_unused' }],
+    [{ ...input, reason: 'private_reason' }, {}],
+    [{ ...input, rule: 'private_rule' }, { reason: 'references' }],
+    [{ ...input, rule: 'result_path' }, { reason: 'references' }],
+    [{ reason: 'bindings' }, { reason: 'bindings' }],
+    [input, {}, 'validated'],
+  ];
+  for (const [fields, , status = 'rejected'] of cases) {
+    await store.write(trace, 'task.plan', status, { attempt: 1, ...fields, ref: 'private-ref', arguments: { value: 'private-arg' } })();
+  }
+  await store.end(trace.id);
+  const read = async cookie => {
+    const result = await json(await adminRequest(f, '/api/traces/' + trace.id, { cookie }));
+    assert.doesNotMatch(JSON.stringify(result), /private[-_]/u);
+    return result.events.map(event => event.detail);
+  };
+  assert.deepEqual(await read(), cases.map(([, expected]) => ({ attempt: 1, ...expected })));
+  assert.deepEqual(await read(demo.cookie), cases.map(() => ({ attempt: 1 })));
 });
 
 test('revocation stops generation and both live subscriptions', { timeout: 18000 }, async t => {

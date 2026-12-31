@@ -601,6 +601,21 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 服务端校验整张图的工具可用性、权限、参数、依赖、阶段和预算。派发前，服务端用不提供工具的独立模型请求复核用户当轮原话。只有明确要求实际执行时才派发。执行仅限读取和无副作用计算，需确认的操作不会自动派发。依赖步骤成功后才绑定实际结果，并按目标工具的参数类型复核。失败会阻止依赖它的步骤，独立步骤继续在预算内运行。同批不同工具最多并行四项，派发时复核权限、证据和剩余额度。外部工具提交绑定参数前，在发送授权事务内复核来源证据。执行过程中沿用已有进度，最终答复按本轮配置执行交付审核。诊断记录工具、步骤编号、模型尝试编号和状态。
 
+正式管理员在「请求追踪」或 `GET /api/traces/:traceId` 中查看 `task.plan` 的 `rejected` 事件时，可从 `detail.reason` 区分引用和参数绑定失败。`detail.rule` 记录首个失败规则，位置按提交顺序从零开始计数。旧事件可能只有原因。接口只返回下列允许的诊断字段，隐藏未知规则和无效位置。
+
+演示管理员即使查看本人的追踪也看不到这些诊断字段。聊天回复和请求快照不包含诊断。拒绝事件不保存原始编号、参数名、参数值、引用原文或正文。
+
+| `reason` | 位置 | `rule` 的含义 |
+| --- | --- | --- |
+| `references` | `stepIndex`、`inputIndex` | `input_malformed` 格式错误，`source_unknown` 来源未知，`input_duplicate` 重复引用 |
+| `references` | `missingIndex` | `missing_unused` 已声明的缺失项未被引用 |
+| `bindings` | `stepIndex`、`argumentIndex` | `argument_unknown` 参数名无效，`binding_malformed` 绑定格式错误，`result_path` 结果路径无效，`result_type` 类型不兼容 |
+| `bindings` | `stepIndex` | `binding_schema` 工具缺少校验契约，`arguments_malformed` 参数对象格式错误，`argument_required` 缺必填参数，`arguments_invalid` 整组参数校验失败 |
+
+参数绑定中的 `user_unmatched` 表示未匹配用户原文。说明性引用被省略后，后续输入的 `inputIndex` 仍按原始提交位置计算。
+
+输入和参数绑定还共用两条规则。`result_not_dependency` 表示结果不属于直接依赖，`missing_unknown` 表示引用了未声明的缺失项。均记录 `stepIndex` 和对应的 `inputIndex` 或 `argumentIndex`。参数序号按解析后 `Object.entries(arguments)` 的顺序计算。
+
 通过审核的完整建议在正在订阅的持久请求 `done` 帧中附带 `taskPlan`，包含 `goal`、`steps`、`missing` 和服务端生成的 `authorization`。步骤含稳定编号 `id`、`goal`、`capability`、`dependsOn`、`inputs` 和 `criterion`。输入引用用户原文或依赖步骤的预期结果。授权项按步骤标明 `effect`、本地或外部 `scope` 和 `confirmationRequired`，供查看权限要求。历史仅保留通过本轮交付检查的聊天正文。普通回复和澄清沿用原有终帧。
 
 已登录用户在持久网页对话中省略 `mode`、管理台使用「大模型回复」时，普通问答在差旅演示开启和关闭时均直接发起答复。知识库支持检索和原文复核时，模型可在首次答复中单独调用无参数的 `consult_knowledge`。服务端使用已保存的原问题检索当前有权读取的资料。两种模型协议均把限量摘录和本轮引用编号交还给提出调用的智能体，沿用原候选模型、协议、剩余额度和截止时间。后续只可使用只读四则计算工具 `calculate`，取时、读取网页、提醒及其他工具均不进入这段续答。

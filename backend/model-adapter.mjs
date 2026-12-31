@@ -1,4 +1,4 @@
-import { createThinkFilter, extractContentText, stripThinking } from './model-content.mjs';
+import { createThinkFilter, embeddedOperation, extractContentText, stripThinking, unsupportedPart } from './model-content.mjs';
 import { hasTaskProposal, isTaskDecision, observedTaskProposal } from './task-plan.mjs';
 
 export { createThinkFilter, extractContentText, stripThinking } from './model-content.mjs';
@@ -146,14 +146,6 @@ function nonBlank(value) {
   return typeof value === 'string' && Boolean(value.trim());
 }
 
-function operationPart(part) {
-  return /(?:_call(?:_output)?|tool_use|tool_result|web_search)$/u.test(part?.type);
-}
-
-function embeddedOperation(content) {
-  return Array.isArray(content) && content.some(operationPart);
-}
-
 function normalizeChatToolCalls(message) {
   const { tool_calls: modern, function_call: legacy } = message;
   let invalidToolCalls = Boolean(message[malformedStreamTools]) || embeddedOperation(message.content);
@@ -208,7 +200,7 @@ export function parseChatResponse(data) {
   const multipleChoices = data.choices.length !== 1;
   const missingFinish = !choice?.finish_reason;
   const missingCalls = !toolCalls.length && ['tool_calls', 'function_call'].includes(choice?.finish_reason);
-  const competingCalls = multipleChoices && data.choices.some(other => other !== choice && chatOperation(other?.message));
+  const competingCalls = data.choices.some(other => chatOperation(other?.delta) || (other !== choice && chatOperation(other?.message)));
   return {
     protocol: 'chat',
     text,
@@ -239,7 +231,7 @@ export const responsesRefused = data =>
   Boolean(data[streamDecision]?.refused || data.incomplete_details?.reason === 'content_filter' || containsRefusal(data.output));
 
 function hasResponseOperation(output) {
-  return Array.isArray(output) && output.some(item => item?.type === 'function_call' || operationPart(item) || embeddedOperation(item?.content));
+  return Array.isArray(output) && (invalidDecisionOutput(output) || output.some(item => item.type === 'function_call'));
 }
 
 export function parseResponsesResponse(data) {
@@ -358,8 +350,22 @@ function observeResponsesTool(item, state) {
   state.toolMap.set(index, observed);
 }
 
-function handleResponsesEvent(item, state, emitDelta, turn, markConnected) {
-  if (item.type !== 'response.completed' && hasResponseOperation(item.response?.output)) {
+const responseEvents = new Set([
+  'error', 'provider_error', 'response.failed', 'response.incomplete', 'response.created', 'response.queued', 'response.in_progress', 'response.completed',
+  'response.output_item.added', 'response.output_item.done', 'response.content_part.added', 'response.content_part.done',
+  'response.output_text.delta', 'response.output_text.done', 'response.output_text.annotation.added', 'response.refusal.delta', 'response.refusal.done',
+  'response.reasoning_summary_part.added', 'response.reasoning_summary_part.done', 'response.reasoning_summary_text.delta',
+  'response.reasoning_summary_text.done', 'response.reasoning_text.delta', 'response.reasoning_text.done',
+  'response.function_call_arguments.delta', 'response.function_call_arguments.done',
+]);
+
+function handleResponsesEvent(item, state, emitDelta, turn, markConnected, names) {
+  const outputItem = ['response.output_item.added', 'response.output_item.done'].includes(item.type);
+  const contentPart = ['response.content_part.added', 'response.content_part.done'].includes(item.type);
+  const unknownEvent = item.type !== undefined && !responseEvents.has(item.type);
+  if (unknownEvent || names.some(name => name !== item.type) || (outputItem && invalidDecisionOutput([item.item])) ||
+      ((contentPart || item.part !== undefined) && unsupportedPart(item.part)) ||
+      (item.type !== 'response.completed' && hasResponseOperation(item.response?.output))) {
     markConnected();
     state.invalidToolCalls = true;
   }
@@ -367,12 +373,14 @@ function handleResponsesEvent(item, state, emitDelta, turn, markConnected) {
   if (err) {
     throw new UpstreamFailoverError(err, { code: 'upstream_error_payload', hasOutput: state.connected });
   }
-  if (item.type === 'response.refusal.delta' || item.response?.incomplete_details?.reason === 'content_filter') {
+  const refusal = item.type === 'response.refusal.delta' || item.type === 'response.refusal.done' ||
+    (contentPart && item.part?.type === 'refusal') || (outputItem && containsRefusal([item.item]));
+  if (refusal || item.response?.incomplete_details?.reason === 'content_filter') {
     markConnected();
     state.refused = true;
     turn?.block?.();
   }
-  if (item.type === 'error' || item.type === 'response.failed') {
+  if (item.type === 'error' || item.type === 'provider_error' || item.type === 'response.failed') {
     const message = item.response?.error?.message || item.error?.message || '模型回答未完成';
     throw new UpstreamFailoverError(message, {
       code: 'upstream_stream_error', hasOutput: state.connected,
@@ -382,13 +390,7 @@ function handleResponsesEvent(item, state, emitDelta, turn, markConnected) {
     markConnected();
     throw Error('模型回答未完成');
   }
-  const outputItem = ['response.output_item.added', 'response.output_item.done'].includes(item.type);
   const functionArgs = ['response.function_call_arguments.delta', 'response.function_call_arguments.done'].includes(item.type);
-  const otherCall = !functionArgs && /^response\.[^.]*_call(?:_arguments|_input)?\./u.test(item.type);
-  if ((outputItem && invalidDecisionOutput([item.item])) || operationPart(item.part) || otherCall) {
-    state.invalidToolCalls = true;
-    markConnected();
-  }
   if (item.type === 'response.output_item.added' && item.item?.type === 'message' && item.item.phase !== 'commentary') {
     state.messages.add(item.output_index);
   }
@@ -428,7 +430,7 @@ function handleChatEvent(item, state, emitDelta, turn, markConnected) {
   }
   const choice = item.choices?.find(value => (value?.index ?? 0) === 0);
   state.taskProposal ||= hasTaskProposal(item);
-  state.invalidToolCalls ||= item.choices?.some(other => other !== choice && chatOperation(other?.delta));
+  state.invalidToolCalls ||= item.choices?.some(other => chatOperation(other?.message) || (other !== choice && chatOperation(other?.delta)));
   state.invalidToolCalls ||= item.choices?.length > 1;
   state.invalidDecision ||= item.choices?.some(value => (value?.index ?? 0) !== 0);
   if (!choice) return;
@@ -440,10 +442,7 @@ function handleChatEvent(item, state, emitDelta, turn, markConnected) {
     state.refused = true;
     turn?.block?.();
   }
-  if (embeddedOperation(choice.delta?.content) || choice.delta?.function_call != null) {
-    state.invalidToolCalls = true;
-    markConnected();
-  }
+  state.invalidToolCalls ||= embeddedOperation(choice.delta?.content) || choice.delta?.function_call != null;
   const deltas = choice.delta?.tool_calls;
   if (deltas != null && (!Array.isArray(deltas) || deltas.length)) {
     state.firstOutput?.();
@@ -476,7 +475,14 @@ function readWithIdleTimeout(reader, idleMs) {
 }
 
 function processSseFrame(frame, path, state, thinkFilter, turn, markConnected) {
-  const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+  const lines = frame.split(/\r?\n/);
+  const names = path === '/responses' ? lines.filter(line => line.startsWith('event:'))
+    .map(line => line.slice(6).trim()).filter(name => name && name !== 'message') : [];
+  if (names.some(name => !responseEvents.has(name))) {
+    state.invalidToolCalls = true;
+    markConnected();
+  }
+  const data = lines.filter(line => line.startsWith('data:'))
     .map(line => line.slice(5).trimStart()).join('\n');
   if (!data) return null;
   if (data === '[DONE]') {
@@ -487,23 +493,21 @@ function processSseFrame(frame, path, state, thinkFilter, turn, markConnected) {
     return null;
   }
   let item;
-  try { item = JSON.parse(data); }
-  catch (cause) {
+  try {
+    item = JSON.parse(data);
+    if (!objectRecord(item)) throw new TypeError('Invalid SSE payload');
+  } catch (cause) {
     throw new UpstreamFailoverError('上游流式数据格式异常', {
       code: 'malformed_envelope', hasOutput: state.connected, cause,
     });
   }
-  if (!item || typeof item !== 'object') {
-    throw new UpstreamFailoverError('上游流式数据格式异常', {
-      code: 'malformed_envelope', hasOutput: state.connected,
-    });
-  }
+  if (item.type === undefined && names.length) item.type = names[0];
   const terminalUsage = item.type === 'response.completed' ||
     (path === '/chat/completions' && Array.isArray(item.choices) &&
       (!item.choices.length || item.choices.some(choice => choice?.finish_reason)));
   state.observe?.(item.response ?? item, terminalUsage);
   if (path === '/responses') {
-    const completed = handleResponsesEvent(item, state, chunk => thinkFilter.push(chunk), turn, markConnected);
+    const completed = handleResponsesEvent(item, state, chunk => thinkFilter.push(chunk), turn, markConnected, names);
     if (completed) {
       thinkFilter.flush();
       if (completed[observedTaskProposal] && state.hasVisibleText) completed[streamDecision].invalidToolCalls = true;
@@ -526,7 +530,7 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
   }
   const ttftDeadline = options.ttftTimeoutMs > 0 ? Date.now() + options.ttftTimeoutMs : 0;
   const state = {
-    connected: false, hasOutput: false, text: '', finishReason: null,
+    connected: false, text: '', finishReason: null,
     refused: false, messages: new Set(), toolMap: new Map(), invalidToolCalls: false,
     firstOutput: options.firstOutput, observe: options.observe,
     reasoning: options.keepReasoning ? '' : undefined,
@@ -545,8 +549,8 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
     state.text += part;
     markConnected();
     if (!turn?.preparing && !state.invalidToolCalls) {
-      state.hasOutput = true;
-      turn?.delta?.(part);
+      if (options.deferred) options.deferred.push(part);
+      else turn?.delta?.(part);
     }
   };
   const thinkFilter = createThinkFilter(emitVisible, options.noteThought);
@@ -585,6 +589,7 @@ export function attachUpstreamStream(response, path, turn, options = {}) {
       }
       throw Error('模型回答未完成');
     } finally {
+      if (state.invalidToolCalls) options.onInvalidTools?.();
       if (!finished) reader.cancel().catch(() => {});
       try { reader.releaseLock(); } catch {}
     }

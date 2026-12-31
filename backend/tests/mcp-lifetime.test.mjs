@@ -21,13 +21,15 @@ async function fixture(t) {
     if (renew) {
       provider.refreshes.push(form.get('refresh_token'));
       await provider.pause?.();
+      if (provider.failure === 'timeout') return;
       if (provider.failure === 'network') return res.destroy();
       if (provider.failure === 'temporarily_unavailable') return res.writeHead(400).end(JSON.stringify({ error: provider.failure }));
       if (provider.failure) return res.writeHead(provider.failure).end('private-provider-error');
       if (provider.reject) return res.writeHead(400).end('private-provider-error');
     }
     await provider.issue?.(renew);
-    res.end(JSON.stringify({ token_type: 'Bearer', expires_in: provider.seconds ?? 120, access_token: renew ? 'private-new' : 'private-original',
+    res.end(JSON.stringify({ token_type: 'Bearer', expires_in: provider.seconds ?? 120,
+      access_token: renew ? provider.access ?? 'private-new' : 'private-original',
       refresh_token: provider.noRefresh ? undefined : renew ? provider.rotated ?? 'private-rotated' : 'private-refresh' }));
   }).listen(0, '127.0.0.1');
   await once(listener, 'listening');
@@ -199,6 +201,70 @@ async function openRead(t, f, signal = t.signal) {
   t.after(turn.close);
   return turn.offers[0];
 }
+
+test('nonrenewable access ends at the earlier deadline and a manual bearer keeps its literal value and expiry', async t => {
+  const f = await fixture(t);
+  f.provider.noRefresh = true;
+  const crm = await authorize(f, 'crm', 24);
+  const short = await crm.saved();
+  assert.ok(short.access_expires_at < short.expires_at);
+  assert.equal((await f.list())[0].expiresAt, short.access_expires_at.toISOString());
+  f.provider.seconds = 48 * 3600;
+  await exchange(f, crm.change, 'connected');
+  const long = await crm.saved();
+  assert.ok(long.access_expires_at > long.expires_at);
+  assert.equal((await f.list())[0].expiresAt, long.expires_at.toISOString());
+  const secret = JSON.stringify({ access_token: 'private-literal', refresh_token: 'private-unused', token_type: 'Bearer', expires_in: 60 });
+  const expiresAt = new Date(Date.now() + 72 * 3600000).toISOString();
+  assert.equal((await crm.change('connect', { secret, expiresAt })).status, 200);
+  assert.equal((await f.list())[0].expiresAt, expiresAt);
+  assert.ok((await (await openRead(t, f)).execute({})).ok);
+  assert.deepEqual(f.provider.sent, ['Bearer ' + secret]);
+  assert.deepEqual(f.provider.refreshes, []);
+});
+
+test('later renewals reuse the rotated refresh token when omitted without extending the original grant', async t => {
+  const f = await fixture(t);
+  const crm = await authorize(f, 'crm', 24);
+  const original = await crm.saved();
+  for (let index = 1; index <= 3; index++) {
+    f.provider.noRefresh = index > 1;
+    f.provider.access = 'private-access-' + index;
+    await crm.expire();
+    assert.ok((await (await openRead(t, f)).execute({ id: index })).ok);
+    const current = await crm.saved();
+    assert.equal(current.grant_id, original.grant_id);
+    assert.deepEqual(current.expires_at, original.expires_at);
+    assert.ok(current.refresh_secret);
+  }
+  assert.deepEqual(f.provider.refreshes, ['private-refresh', 'private-rotated', 'private-rotated']);
+  assert.deepEqual(f.provider.sent, ['Bearer private-access-1', 'Bearer private-access-2', 'Bearer private-access-3']);
+});
+
+test('personal refresh timeout keeps an idempotent read unsubmitted and preserves shared health', { timeout: 20000 }, async t => {
+  const f = await fixture(t);
+  f.provider.catalog = () => [{ ...tool, annotations: { ...tool.annotations, idempotentHint: true } }];
+  const crm = await authorize(f, 'crm', 24);
+  const { id } = crm.config;
+  await f.pool.query('UPDATE mcp_servers SET execution_ms=1000 WHERE id=$1', [id]);
+  const read = await openRead(t, f);
+  await crm.expire();
+  const grant = await crm.saved();
+  const health = async () => (await f.pool.query('SELECT * FROM mcp_health WHERE server_id=$1', [id])).rows;
+  const before = await health();
+  f.provider.failure = 'timeout';
+  assert.equal((await read.execute({ id: 1 })).error.code, 'MCP_UNAVAILABLE');
+  assert.deepEqual(f.provider.refreshes, ['private-refresh']);
+  assert.deepEqual(f.provider.sent, []);
+  const calls = await f.pool.query("SELECT dispatched,outcome FROM mcp_calls WHERE server_id=$1 AND kind='tool'", [id]);
+  assert.deepEqual(calls.rows, [{ dispatched: false, outcome: 'unavailable' }]);
+  assert.deepEqual(await health(), before);
+  assert.deepEqual(await crm.saved(), grant);
+  f.provider.failure = undefined;
+  assert.ok((await (await openRead(t, f)).execute({ id: 1 })).ok);
+  assert.deepEqual(f.provider.refreshes, ['private-refresh', 'private-refresh']);
+  assert.deepEqual(f.provider.sent, ['Bearer private-new']);
+});
 
 test('an expired nonrenewable exchange fails without replacing a working connection', async t => {
   const f = await fixture(t);

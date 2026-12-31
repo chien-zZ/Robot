@@ -21,6 +21,9 @@ function restrictCapabilities(body, local, state, live) {
   for (const [name, offer] of state?.changeOffers ?? []) {
     if (!allowed(offer)) state.changeOffers.delete(name);
   }
+  for (const [ref, name] of state?.changeRefs ?? []) {
+    if (!state.changeOffers.has(name)) state.changeRefs.delete(ref);
+  }
   body.tools = body.tools.filter(tool => {
     const definition = tool.function ?? tool;
     if (definition.name === changeProposalName) {

@@ -43,6 +43,16 @@ function audioPlan(goal, missing = []) {
   };
 }
 
+async function assertPrivateRejection(pool, trace, events, received, request, rejection) {
+  const { rows } = await pool.query(`SELECT e.detail::jsonb AS detail, e.body_status, b.id AS body
+    FROM event e LEFT JOIN body b ON b.id=e.id
+    WHERE e.trace_id=$1 AND e.stage='task.plan' AND e.status='rejected'`, [trace.id]);
+  assert.deepEqual(rows, [{ detail: { attempt: 1, ...rejection }, body_status: 'not_captured', body: null }]);
+  assert.deepEqual(events.map(event => event.detail), [{ attempt: 1, ...rejection }]);
+  assert.doesNotMatch(JSON.stringify([received, request, trace]), /private-plan|不得显示的模型正文/u);
+  assert.ok(!JSON.stringify([received, request]).includes(rejection.rule));
+}
+
 async function openTaskWeb(t, protocol) {
   let scenario, calls;
   const dispatches = [];
@@ -100,6 +110,7 @@ async function openTaskWeb(t, protocol) {
     assert.equal(request.answer, terminal.type === 'done' ? terminal.answer : null);
     assert.equal(request.taskPlan, undefined);
     if (!spec.ordinary) assert.equal(trace.events.find(event => event.stage === 'model.response').bodyStatus, 'not_captured');
+    if (spec.rejection) await assertPrivateRejection(f.pool, trace, events, received, request, spec.rejection);
     return { terminal, calls: calls.length, status: events.at(-1)?.status };
   };
 }
@@ -113,6 +124,30 @@ function assertReviewed(result, expected) {
 }
 
 for (const protocol of ['chat', 'responses']) {
+  test(`${protocol} persists private task rejection rules and positions without proposal data`, { timeout: 30000 }, async t => {
+    const submit = await openTaskWeb(t, protocol);
+    const invalid = makePlan(privateDraft, first);
+    invalid.steps[1].id = 'private-plan-step';
+    invalid.steps[1].inputs.unshift({ source: 'user', ref: 'private-plan-explanation' });
+    invalid.steps[1].inputs.push({ source: 'missing', ref: 'private-plan-ref' });
+    const unused = audioPlan(privateDraft, [missingTarget, { id: 'private-plan-missing', label: privateDraft }]);
+    const binding = { goal: privateDraft, mode: 'execute', missing: [], steps: [{
+      ...invalid.steps[1], inputs: [], dependsOn: [],
+      arguments: { decimalPlaces: { source: 'literal', value: 2 }, expression: { source: 'user', ref: 'private-plan-value' } },
+    }] };
+    for (const spec of [
+      { graph: invalid, question: inventory, offered: first,
+        rejection: { reason: 'references', rule: 'missing_unknown', stepIndex: 1, inputIndex: 2 } },
+      { graph: unused, question: podcast, offered: audioLevels,
+        rejection: { reason: 'references', rule: 'missing_unused', missingIndex: 1 } },
+      { graph: binding, question: inventory, offered: first,
+        rejection: { reason: 'bindings', rule: 'user_unmatched', stepIndex: 0, argumentIndex: 1 } },
+    ]) {
+      const result = await submit(spec);
+      assert.deepEqual([result.terminal.type, result.calls, result.status], ['error', 1, 'rejected']);
+    }
+  });
+
   test(`${protocol} authenticated Web publishes reviewed task graphs without executing them`, { timeout: 30000 }, async t => {
     const submit = await openTaskWeb(t, protocol);
     for (const [question, offered] of [[inventory, first], [comparison, first], [inventory, alternate]]) {

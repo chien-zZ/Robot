@@ -3401,6 +3401,30 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 影响：撤权后阻止本轮依赖结果继续派发、交付或保存。保留用户原有链接、提醒和普通列表，前端及数据库结构不变。
 - 遗留：未接真实模型或外部搜索。撤权不追溯移除已完成的历史消息，历史重放策略另行评估。
 
+## 补回归档中的模型响应校验与历史回归场景
+- 时间：2026-12-31 17:45 +08:00
+- 分支：main，按本次授权仅在本地整合，由用户手动提交和推送
+- 基线：0ba6342，已含 !10 至 !14
+- 目标：补回未知操作拦截、冷却提案清理和历史验收场景，保留主线权限、计次、审核及引用机制。
+- 关键决策：按协议检查事件与内容，保留拒绝信号。带工具的流在决策校验后交付文本，首字计时仍按收到输出计算。按实时可用工具清理旧编号。
+- 结果：修复前复现六个异常响应场景。独立审查五项已修复。最终宿主 pytest 29 项通过，Node 主批次 2702 项通过、3 项跳过、0 失败。
+- 改动文件：backend/ 下 model-adapter、model-content、model-dispatch、reply-review、mcp-directory、web-task-changes，backend/tests/ 下七个测试及辅助文件，handoff.md。
+- 证据：tmp/delegate/20261231-174138-871878-host-backend.log、tmp/archives-recovery/node-evidence.log、tmp/archive-recovery-0917/review-patches.log。
+- 影响：异常响应不能带动同批工具执行，F3 记录异常且不保存正文。补测跨午夜来源、授权刷新超时和令牌轮换。未改前端、约束文档、数据库或部署。
+- 遗留：未请求真实外部服务。新出现的厂商事件类型需确认兼容性后再放行。
+
+## 2026-12-31 18:12 定位任务计划引用和绑定失败
+- 时间：2026-12-31 18:12
+- 分支：feat/plan-diagnostics
+- 基线：0ba634278f7c789f983322272217fbf4437ba229
+- 目标：定位任务计划引用和绑定失败
+- 关键决策：正式管理员可查看白名单规则与位置，临时账号保留原有范围。
+- 结果：保留原拒绝原因，补充首个失败规则和从零开始的位置，不记录参数内容。
+- 改动文件：backend/task-bindings.mjs、backend/task-plan.mjs、backend/tests/task-plan.test.mjs、backend/tests/task-result-schema.test.mjs、backend/tests/temporary-access.test.mjs、backend/tests/web-task-plan-http.test.mjs、backend/trace-query.mjs、backend/web-task-decision.mjs、docs/local-console.md、_bmad-output/forge-plan-diagnostics/、_bmad-output/plan-plan-diagnostics.md、handoff.md
+- 证据：tmp/delegate/20261231-180907-763534-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
+- 影响：独立工作树，未提交或部署，未发送真实对话。
+- 遗留：旧记录缺少细分规则，无法补录。与说明性引用分支衔接时使用 tmp/references-after-diagnostics.patch。
+
 ## 2026-12-31 17:56 放宽任务计划说明性引用
 - 时间：2026-12-31 17:56
 - 分支：feat/plan-references
@@ -3412,3 +3436,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-174753-456518-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
 - 影响：独立工作树，未提交或部署，未发送真实对话。
 - 遗留：历史摘要中程序添加的省略号仍可能参与原文匹配，见 _bmad-output/deferred-work.md。
+
+## 2026-12-31 18:17 合并任务计划与追踪改造
+- 时间：2026-12-31 18:17
+- 分支：feat/plan-references
+- 基线：b76a83c4d9c9789ad541650b533fbaa156e373d6
+- 目标：保留追踪诊断与说明性引用改造。
+- 关键决策：按原始位置检查全部输入后再保存可核实说明，执行绑定仍按原规则校验。
+- 结果：保留两条分支及主线交接记录，补充索引稳定性用例。
+- 改动文件：backend/task-plan.mjs、backend/tests/ 下的任务计划相关测试、docs/local-console.md、handoff.md。
+- 证据：诊断工作树 tmp/combined-final.log，组合补丁定向测试 207 项通过。
+- 影响：说明性改写不阻断计划，后续错误位置仍对应原始数组。
+- 遗留：合并后在主线运行完整回归。

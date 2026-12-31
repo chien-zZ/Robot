@@ -1,5 +1,5 @@
 import { toolBatchLimit } from './agent-policy.mjs';
-import { validateTaskBindings } from './task-bindings.mjs';
+import { isTaskId, taskBindingFailure, taskIdPattern } from './task-bindings.mjs';
 import { maxResultIndex, reservedBindingKeys } from './task-result-schema.mjs';
 import { ordinaryToolPhase, toolAllowedInBatch, toolRequiresFirstBatch, toolRequiresOwnBatch } from './tool-phase.mjs';
 
@@ -9,12 +9,11 @@ export const changeProposalName = 'propose_changes';
 export const isTaskDecision = name => [taskPlanName, taskContinuationName, changeProposalName].includes(name);
 export const observedTaskProposal = Symbol('observedTaskProposal');
 
-const idPattern = /^[a-z][a-z0-9_-]{0,31}$/u;
 const textLimit = 120;
 export const proposalBytes = 16384;
 const listLimit = toolBatchLimit;
 const string = { type: 'string' };
-const id = { ...string, pattern: idPattern.source };
+const id = { ...string, pattern: taskIdPattern.source };
 const text = { ...string, minLength: 1, maxLength: textLimit };
 const array = items => ({ type: 'array', items, maxItems: listLimit });
 const object = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
@@ -91,7 +90,6 @@ export function taskPlanningInstructions(protectedOffers, resultSchemas) {
 
 const isText = value => typeof value === 'string' && value === value.trim() && value.length > 0 &&
   value.length <= textLimit && !/[\p{C}\p{Zl}\p{Zp}<>]/u.test(value);
-const isId = value => typeof value === 'string' && idPattern.test(value);
 const isList = value => Array.isArray(value) && value.length <= listLimit;
 const invalid = reason => ({ reason });
 
@@ -110,9 +108,9 @@ function uniqueItems(items, key, valid) {
 }
 
 function validStep(step, schema) {
-  return hasFields(step, schema) && isId(step.id) && isText(step.goal) &&
+  return hasFields(step, schema) && isTaskId(step.id) && isText(step.goal) &&
     typeof step.capability === 'string' && isText(step.criterion) && isList(step.inputs) && isList(step.dependsOn) &&
-    step.dependsOn.every(isId) && new Set(step.dependsOn).size === step.dependsOn.length;
+    step.dependsOn.every(isTaskId) && new Set(step.dependsOn).size === step.dependsOn.length;
 }
 
 function depthOf(step, steps, depths) {
@@ -128,31 +126,29 @@ function depthOf(step, steps, depths) {
   return depth;
 }
 
-function normalizeInputs(step, userMessages) {
+function inputFailure(step, missing, referenced, userMessages) {
   const schema = stepSchema.properties.inputs.items;
   const seen = new Set();
   const retained = [];
-  for (const input of step.inputs) {
-    if (!hasFields(input, schema) || !isText(input.ref)) return false;
+  for (const [inputIndex, input] of step.inputs.entries()) {
+    if (!hasFields(input, schema) || typeof input.source !== 'string' || !isText(input.ref)) return { rule: 'input_malformed', inputIndex };
+    if (['result', 'missing'].includes(input.source) && !isTaskId(input.ref)) return { rule: 'input_malformed', inputIndex };
     const key = JSON.stringify([input.source, input.ref]);
-    if (seen.has(key)) return false;
+    if (seen.has(key)) return { rule: 'input_duplicate', inputIndex };
     seen.add(key);
-    if (input.source === 'user' && !userMessages.some(message => message.includes(input.ref))) continue;
+    if (input.source === 'user') {
+      if (!userMessages.some(message => message.includes(input.ref))) continue;
+    } else if (input.source === 'result') {
+      if (!step.dependsOn.includes(input.ref)) return { rule: 'result_not_dependency', inputIndex };
+    } else if (input.source === 'missing') {
+      if (!missing.has(input.ref)) return { rule: 'missing_unknown', inputIndex };
+      referenced.add(input.ref);
+    } else {
+      return { rule: 'source_unknown', inputIndex };
+    }
     retained.push(input);
   }
   step.inputs = retained;
-  return true;
-}
-
-function validInputs(step, missing, referenced, userMessages) {
-  if (!normalizeInputs(step, userMessages)) return false;
-  return step.inputs.every(input => {
-    if (input.source === 'user') return true;
-    if (input.source === 'result') return step.dependsOn.includes(input.ref);
-    if (input.source !== 'missing' || !missing.has(input.ref)) return false;
-    referenced.add(input.ref);
-    return true;
-  });
 }
 
 function hasPrerequisite(step, capability, steps, seen = new Set()) {
@@ -224,13 +220,13 @@ export function validateTaskPlan(raw, { offers, policy, generationBudget, userMe
   if (proposal.steps.length > policy.toolDispatches) return invalid('budget');
   const steps = uniqueItems(proposal.steps, 'id', step => validStep(step, stepShape));
   const schema = proposalSchema.properties.missing.items;
-  const missing = uniqueItems(proposal.missing, 'id', item => hasFields(item, schema) && isId(item.id) && isText(item.label));
+  const missing = uniqueItems(proposal.missing, 'id', item => hasFields(item, schema) && isTaskId(item.id) && isText(item.label));
   if (!steps || !missing || new Set(proposal.missing.map(item => item.label)).size !== missing.size) return invalid('shape');
   const depths = new Map(), counts = new Map(), layers = new Map(), referenced = new Set();
   const resultSchema = id => offers.get(steps.get(id)?.capability)?.resultSchema;
   let terminal;
   const authorization = [];
-  for (const step of steps.values()) {
+  for (const [stepIndex, step] of proposal.steps.entries()) {
     const offer = offers.get(step.capability);
     if (!offer || offer.available?.() === false) return invalid('capability');
     if (execute && !['read', 'none'].includes(offer.effect) && !(actions && offer.resolveAction)) return invalid('effect');
@@ -243,8 +239,10 @@ export function validateTaskPlan(raw, { offers, policy, generationBudget, userMe
     }
     const depth = depthOf(step, steps, depths);
     if (depth === Infinity) return invalid('dependencies');
-    if (!validInputs(step, missing, referenced, userMessages)) return invalid('references');
-    if (execute && !validateTaskBindings(step, offer, missing, referenced, userMessages, resultSchema)) return invalid('bindings');
+    const input = inputFailure(step, missing, referenced, userMessages);
+    if (input) return { reason: 'references', diagnostic: { stepIndex, ...input } };
+    const binding = execute && taskBindingFailure(step, offer, missing, referenced, userMessages, resultSchema);
+    if (binding) return { reason: 'bindings', diagnostic: { stepIndex, ...binding } };
     if (offer.phase?.prerequisites?.some(capability => !hasPrerequisite(step, capability, steps))) return invalid('prerequisite');
     if (offer.phase?.terminalOnSuccess) {
       if (terminal) return invalid('phase');
@@ -253,7 +251,10 @@ export function validateTaskPlan(raw, { offers, policy, generationBudget, userMe
     authorization.push({ stepId: step.id, effect: offer.effect, scope: offer.external ? 'external' : 'local',
       confirmationRequired: offer.effect === 'staged_write' });
   }
-  if (referenced.size !== missing.size) return invalid('references');
+  if (referenced.size !== missing.size) {
+    const missingIndex = proposal.missing.findIndex(item => !referenced.has(item.id));
+    return { reason: 'references', diagnostic: { rule: 'missing_unused', missingIndex } };
+  }
   if (terminal && proposal.steps.some(step => step.dependsOn.includes(terminal.id))) return invalid('phase');
   const plan = { ...proposal, authorization };
   if (execute) {

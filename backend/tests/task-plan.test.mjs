@@ -38,33 +38,63 @@ test('a paraphrase drops out of the plan without changing quotes, result referen
   assert.deepEqual(check(graph), expected);
 });
 
+test('skipped explanations do not shift subsequent input positions', () => {
+  const graph = proposal();
+  graph.steps[1].inputs.unshift({ source: 'user', ref: '未逐字引用的说明' });
+  graph.steps[1].inputs.push({ source: 'missing', ref: 'extra' });
+  assert.deepEqual(check(graph), { reason: 'references', diagnostic: { rule: 'missing_unknown', stepIndex: 1, inputIndex: 2 } });
+});
+
 const invalidCases = [
   ['cycle', graph => graph.steps[0].dependsOn.push('stage'), 'dependencies'],
   ['duplicate step', graph => { graph.steps[1].id = 'read'; }, 'shape'],
   ['duplicate edge', graph => graph.steps[1].dependsOn.push('read'), 'shape'],
   ['dangling dependency', graph => graph.steps[1].dependsOn.push('unknown'), 'dependencies'],
-  ['undeclared result dependency', graph => { graph.steps[1].dependsOn = []; }, 'references'],
-  ['malformed user input', graph => { graph.steps[0].inputs[0].ref = ' 南柜'; }, 'references'],
-  ['extra input field', graph => graph.steps[0].inputs.push({ source: 'user', ref: '南柜', value: 1 }), 'references'],
-  ['unknown input source', graph => graph.steps[0].inputs.push({ source: 'assistant', ref: '南柜' }), 'references'],
-  ['duplicate exact quote', graph => graph.steps[0].inputs.push({ source: 'user', ref: '北柜' }), 'references'],
+  ['undeclared result dependency', graph => { graph.steps[1].dependsOn = []; }, 'references',
+    { rule: 'result_not_dependency', stepIndex: 1, inputIndex: 0 }],
+  ['malformed user input', graph => { graph.steps[0].inputs[0].ref = ' 南柜'; }, 'references',
+    { rule: 'input_malformed', stepIndex: 0, inputIndex: 0 }],
+  ['extra input field', graph => graph.steps[0].inputs.push({ source: 'user', ref: '南柜', value: 1 }), 'references',
+    { rule: 'input_malformed', stepIndex: 0, inputIndex: 1 }],
+  ['unknown input source', graph => graph.steps[0].inputs.push({ source: 'assistant', ref: '南柜' }), 'references',
+    { rule: 'source_unknown', stepIndex: 0, inputIndex: 1 }],
+  ['duplicate exact quote', graph => graph.steps[0].inputs.push({ source: 'user', ref: '北柜' }), 'references',
+    { rule: 'input_duplicate', stepIndex: 0, inputIndex: 1 }],
   ['duplicate paraphrase', graph => {
     const input = { source: 'user', ref: '核实北边的柜子' };
     graph.steps[0].inputs.push(input, input);
-  }, 'references'],
+  }, 'references',
+    { rule: 'input_duplicate', stepIndex: 0, inputIndex: 2 }],
   ['invented authority', graph => { graph.steps[1].authorization = 'admin'; }, 'shape'],
   ['unoffered capability', graph => { graph.steps[1].capability = 'unknown'; }, 'capability'],
   ['per-offer budget', graph => { graph.steps[1].capability = capable; }, 'budget'],
-  ['unreferenced missing facts', graph => graph.missing.push({ id: 'extra', label: '无关信息' }), 'references'],
-  ['dangling missing fact', graph => graph.steps[0].inputs.push({ source: 'missing', ref: 'extra' }), 'references'],
+  ['unreferenced missing facts', graph => graph.missing.push({ id: 'extra', label: '无关信息' }), 'references',
+    { rule: 'missing_unused', missingIndex: 0 }],
+  ['dangling missing fact', graph => graph.steps[0].inputs.push({ source: 'missing', ref: 'extra' }), 'references',
+    { rule: 'missing_unknown', stepIndex: 0, inputIndex: 1 }],
 ];
-for (const [name, mutate, reason] of invalidCases) {
+for (const [name, mutate, reason, diagnostic] of invalidCases) {
   test(`task graph rejects ${name} as a whole`, () => {
     const graph = proposal();
     mutate(graph);
-    assert.deepEqual(check(graph), { reason });
+    assert.deepEqual(check(graph), diagnostic ? { reason, diagnostic } : { reason });
   });
 }
+
+test('reference failures identify only the first invalid input in submission order', () => {
+  for (const [input, rule] of [
+    [null, 'input_malformed'],
+    [{ source: { private: 'value' }, ref: 'read' }, 'input_malformed'],
+    [{ source: 'user', ref: ' ' }, 'input_malformed'],
+    [{ source: 'private-source', ref: 'private-text' }, 'source_unknown'],
+    [{ ref: 'read', source: 'result' }, 'input_duplicate'],
+  ]) {
+    const graph = proposal();
+    graph.steps.reverse();
+    graph.steps[0].inputs.push(input, { source: 'missing', ref: 'also-invalid' });
+    assert.deepEqual(check(graph), { reason: 'references', diagnostic: { rule, stepIndex: 0, inputIndex: 1 } });
+  }
+});
 
 test('task graph is bounded by the existing dispatch, batch and payload limits', () => {
   assert.deepEqual(check(proposal(), { toolDispatches: 1 }), { reason: 'budget' });
