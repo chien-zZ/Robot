@@ -31,6 +31,70 @@ function scripted(t, protocol, post, { recoveryTurn, reasoningEffort } = {}) {
   }) };
 }
 
+for (const protocol of ['chat', 'responses']) {
+  test(protocol + ' tool stream measures the first delta before releasing validated text in order', async t => {
+    const advance = clock(t);
+    const deltas = [];
+    const started = Promise.withResolvers();
+    const { row, answer } = scripted(t, protocol, () => {
+      const chat = protocol === 'chat';
+      const message = { type: 'message', content: [{ type: 'output_text', text: '甲乙' }] };
+      const stream = new ReadableStream({ start(controller) {
+        const send = item => controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(item) + '\n\n'));
+        if (!chat) send({ type: 'response.output_item.added', output_index: 0, item: { type: 'message' } });
+        for (const delta of ['甲', '乙']) send(chat ? { choices: [{ delta: { content: delta } }] }
+          : { type: 'response.output_text.delta', output_index: 0, delta });
+        started.resolve();
+        setTimeout(() => {
+          send(chat ? { choices: [{ delta: {}, finish_reason: 'stop' }] }
+            : { type: 'response.completed', response: { status: 'completed', output: [message] } });
+          controller.close();
+        }, 100);
+      } });
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    const result = answer(question, [], undefined, { webReply: true, turn: { delta: part => deltas.push(part) } });
+    await started.promise;
+    await advance();
+    assert.deepEqual(deltas, []);
+    await advance(100);
+    assert.equal(await result, '甲乙');
+    assert.deepEqual(deltas, ['甲', '乙']);
+    assert.deepEqual(row.posts.map(post => [post.firstOutputMs, post.ms, post.unsupportedOperation]), [[0, 100, false]]);
+  });
+
+  test(protocol + ' pilot records unsupported operations even when the stream fails', async t => {
+    const { row, answer } = scripted(t, protocol, () => {
+      const hidden = protocol === 'chat' ? { choices: [{ delta: { content: [{ type: 'vendor:lookup', text: privateText }] } }] }
+        : { type: 'response.vendor.lookup.completed', delta: privateText };
+      const frames = [hidden, { type: 'provider_error', error: { message: 'failure' } }];
+      return new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''),
+        { headers: { 'Content-Type': 'text/event-stream' } });
+    });
+    await assert.rejects(answer(question, [], undefined, { webReply: true, turn: {} }), /failure/u);
+    assert.deepEqual(row.posts.map(post => [post.status, post.unsupportedOperation]), [['provider_error', true]]);
+    assert.doesNotMatch(JSON.stringify(row), /private-provider-text|synthetic-key|vendor.lookup/u);
+  });
+
+  test(protocol + ' pilot distinguishes ordinary, hidden and unoffered operations without retaining bodies', async t => {
+    const { row, answer } = scripted(t, protocol, async (_, index) => {
+      if (index === 1) return packet(protocol, '普通答复。');
+      const call = { name: index === 2 ? calculateToolName : 'unoffered', id: 'op', args: '{"expression":"37*24"}' };
+      const terminal = packet(protocol, '', [call]);
+      if (index === 3) return terminal;
+      const part = { type: 'vendor:lookup', text: privateText };
+      const hidden = protocol === 'chat' ? { choices: [{ delta: { content: [part] } }] } : { type: 'response.content_part.added', part };
+      return new Response('data: ' + JSON.stringify(hidden) + '\n\n' + await terminal.text(), { headers: terminal.headers });
+    });
+    const ask = () => answer(question, [], undefined, { webReply: true, turn: {} });
+    assert.equal(await ask(), '普通答复。');
+    assert.equal(await ask(), '本轮工具调用未完成，请重试。');
+    assert.equal(await ask(), '本轮工具调用未完成，请重试。');
+    assert.deepEqual(row.posts.map(post => post.unsupportedOperation), [false, true, true]);
+    assert.doesNotMatch(JSON.stringify(row), /private-provider-text|synthetic-key|普通答复|37\*24/u);
+  });
+}
+
 test('pilot records a rejected stream operation without retaining its arguments or response body', async t => {
   const { row, answer } = scripted(t, 'responses', () => {
     const frames = [

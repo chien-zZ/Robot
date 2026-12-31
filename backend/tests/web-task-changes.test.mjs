@@ -5,6 +5,9 @@ import { Validator } from '@cfworker/json-schema';
 import { ModelBudgetExceeded } from '../model-budget.mjs';
 import { createCooldownStore } from '../model-pool.mjs';
 import { validMcpArguments } from '../mcp-catalog.mjs';
+import { presentCapabilities } from '../mcp-directory.mjs';
+import { toChatTools } from '../model-adapter.mjs';
+import { changeTool, proposeChanges } from '../web-task-changes.mjs';
 import { createModelTurn, replyRuntime } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
 import { changeProposalName, taskPlanName } from '../task-plan.mjs';
@@ -193,6 +196,43 @@ async function replyAfterApproval(t, protocol, verdict, failSave) {
 
 const receiptVerdicts = ['UNSUPPORTED_TOOL_CLAIM', 'INVALID', 'UNSUPPORTED_TOOL_CLAIM\nALLOW'];
 for (const protocol of ['chat', 'responses']) {
+  test(protocol + ' filters protected proposals against live offers without reassigning stale numbers', async () => {
+    const [one] = actionTurn(assert.fail).offers;
+    const two = { ...one, definition: definition('another', parameters) };
+    const live = new Set([one, two]);
+    const local = { protectedOffers: [one, two], mcp: { modelOffers: async () => live }, offer: () => undefined };
+    const evidence = { offer: { definition: definition(read, empty) }, args: {}, result: toolSuccess(read, { unit: input.unit }), round: 0 };
+    const state = { round: 1, protectedPlanOffers: [[write, one], ['another', two]], proposalReads: new Map([['r1', evidence]]) };
+    const { loop, budget } = createModelTurn();
+    const present = async () => {
+      const proposal = changeTool(state, loop, budget);
+      const tools = protocol === 'chat' ? toChatTools([proposal]) : [proposal];
+      const body = await presentCapabilities({ tools }, local, state);
+      const tool = body.tools?.[0];
+      return (tool?.function ?? tool)?.parameters.properties.operations.items.oneOf.map(choice => choice.properties.capability.enum);
+    };
+    const propose = capability => proposeChanges(state,
+      JSON.stringify({ operations: [{ capability, sources: ['r1'], arguments: input }] }), question, loop);
+    assert.deepEqual(await present(), [['#1', write], ['#2', 'another']]);
+    live.delete(one);
+    assert.deepEqual(await present(), [['#2', 'another']]);
+    assert.equal(propose('#1').reason, 'capability');
+    assert.equal(propose(write).reason, 'capability');
+    assert.equal(JSON.parse(propose('#2').raw).steps.at(-1).capability, 'another');
+    assert.deepEqual([...state.changeRefs], [['#2', 'another']]);
+    live.clear();
+    assert.equal(await present(), undefined);
+    assert.equal(propose('#2').reason, 'capability');
+    assert.equal(state.changeOffers.size, 0);
+    assert.equal(state.changeRefs.size, 0);
+    live.add(two);
+    assert.deepEqual(await present(), [['#2', 'another']]);
+    state.revoked = true;
+    assert.equal(changeTool(state, loop, budget), undefined);
+    assert.equal(propose('#2').reason, 'capability');
+    assert.equal(state.changeRefs.size, 0);
+  });
+
   test(protocol + ' post-read verification retains an independent report and its original prerequisites', async t => {
     const report = '另外说明设备情况';
     const goal = question + report;

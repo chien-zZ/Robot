@@ -36,6 +36,48 @@ test('source records require a successful matching read, one public URL and its 
 });
 
 for (const protocol of ['chat', 'responses']) {
+  for (const [label, draft, refs, accepted] of [
+    ['wrong answer date', '杭州明天（6月24日）有雨。', ['S1'], false],
+    ['stale excerpts', '杭州明天有雨。', ['S2', 'S3'], false],
+    ['current excerpt', '杭州明天（12月19日）有雨。', ['S1'], true],
+  ]) {
+    test(protocol + ' public tool review across Beijing midnight with ' + label, async t => {
+      let timestamp = Date.parse('2026-12-18T15:59:59Z');
+      t.mock.method(Date, 'now', () => timestamp);
+      const url = 'https://weather.example.org/forecast';
+      const records = [
+        { url, snippet: '2026年12月19日杭州有雨。' },
+        { url: url + '/archive', snippet: 'June 24, 2025: rain in Hangzhou.' },
+        { url: url + '/old', snippet: '2025年6月杭州降雨资料。' },
+      ];
+      const { call, mcp } = publicRecords({ structuredContent: { records } });
+      const traffic = fixture(t, protocol, undefined, (body, index) => {
+        const messages = traffic.messages(body);
+        assert.match(body.instructions ?? messages[0].content, /今天为 2026-12-18，明天为 2026-12-19/u);
+        if (!index) {
+          timestamp += 2000;
+          return packet(protocol, '', [call]);
+        }
+        if (index === 1) return packet(protocol, draft);
+        const material = JSON.parse(messages.at(-1).content);
+        assert.equal(material.currentDate, '2026-12-18');
+        assert.deepEqual(material.calendar.relativeDates, [{ term: '明天', date: '2026-12-19' }]);
+        assert.deepEqual(material.evidence.map(item => item.text), records.map(item => item.snippet));
+        assert.deepEqual(job.saved, []);
+        assert.ok(job.events.every(([kind]) => kind === 'step'));
+        return packet(protocol, verdictText('ALLOW', refs), [], { stream: false });
+      });
+      const job = durableReview(t, traffic.answer, { viewer: null, mcp });
+      const input = '杭州明天天气怎么样？';
+      const delivered = draft + '\n\n搜索来源\n[1] ' + url;
+      if (accepted) await job.ask(input);
+      else await assert.rejects(job.ask(input), { status: 422, message: /所问日期/u });
+      assert.deepEqual(job.events.filter(([kind]) => kind !== 'step'), accepted ? [['send', delivered]] : []);
+      assert.deepEqual(job.saved, accepted ? [[input, delivered, 'request']] : []);
+      assert.equal(traffic.count(), 3);
+    });
+  }
+
   test(protocol + ' treats two unrelated tool identifiers identically and binds only the reviewed textual source', async t => {
     const data = { content: [{ type: 'text', text: 'Title: 旧公告\nURL: https://archive.example.org\nText: 周一开放。\nTitle: 新公告\nURL: '
       + source + '\nText: ' + fact }] };

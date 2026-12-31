@@ -3401,6 +3401,18 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 影响：撤权后阻止本轮依赖结果继续派发、交付或保存。保留用户原有链接、提醒和普通列表，前端及数据库结构不变。
 - 遗留：未接真实模型或外部搜索。撤权不追溯移除已完成的历史消息，历史重放策略另行评估。
 
+## 补回归档中的模型响应校验与历史回归场景
+- 时间：2026-12-31 17:45 +08:00
+- 分支：main，按本次授权仅在本地整合，由用户手动提交和推送
+- 基线：0ba6342，已含 !10 至 !14
+- 目标：补回未知操作拦截、冷却提案清理和历史验收场景，保留主线权限、计次、审核及引用机制。
+- 关键决策：按协议检查事件与内容，保留拒绝信号。带工具的流在决策校验后交付文本，首字计时仍按收到输出计算。按实时可用工具清理旧编号。
+- 结果：修复前复现六个异常响应场景。独立审查五项已修复。最终宿主 pytest 29 项通过，Node 主批次 2702 项通过、3 项跳过、0 失败。
+- 改动文件：backend/ 下 model-adapter、model-content、model-dispatch、reply-review、mcp-directory、web-task-changes，backend/tests/ 下七个测试及辅助文件，handoff.md。
+- 证据：tmp/delegate/20261231-174138-871878-host-backend.log、tmp/archives-recovery/node-evidence.log、tmp/archive-recovery-0917/review-patches.log。
+- 影响：异常响应不能带动同批工具执行，F3 记录异常且不保存正文。补测跨午夜来源、授权刷新超时和令牌轮换。未改前端、约束文档、数据库或部署。
+- 遗留：未请求真实外部服务。新出现的厂商事件类型需确认兼容性后再放行。
+
 ## 2026-12-31 18:12 定位任务计划引用和绑定失败
 - 时间：2026-12-31 18:12
 - 分支：feat/plan-diagnostics

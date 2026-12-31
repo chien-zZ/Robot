@@ -179,7 +179,29 @@ const doneItem = (item, output_index) => ({ type: 'response.output_item.done', o
 const searchEvent = (item_id, output_index) => ({ type: 'response.web_search_call.completed', output_index, item_id });
 const finishedResponse = (...output) => ({ type: 'response.completed', response: { status: 'completed', output } });
 const excessiveSearches = Array.from({ length: 129 }, (_, index) => ({ ...searchCall, id: `search-${index}` }));
+const foreignPart = { type: 'extension:lookup', text: '未验证的依据。' };
+const draft = { type: 'message', content: [{ type: 'output_text', text: 'draft' }] };
+const draftFrames = [addedItem(draft, 0), { type: 'response.output_text.delta', output_index: 0, delta: 'draft' }];
 const malformedProposals = [
+  ['chat', 'text before a hidden operation', [chatEvent({ content: 'draft' }), chatEvent({ content: [foreignPart] }),
+    chatEvent({ tool_calls: [modernCall] }, 0, 'tool_calls')]],
+  ['responses', 'text before a hidden operation', [...draftFrames, { type: 'response.vendor.lookup.completed' }, finishedResponse(responsesCall)]],
+  ['responses', 'unknown SSE event with untyped data', [['response.vendor.lookup.completed', {}], finishedResponse(responsesCall)]],
+  ['responses', 'conflicting SSE and JSON names', [['response.created', { type: 'response.in_progress' }], finishedResponse(responsesCall)]],
+  ['chat', 'unknown embedded operation next to a valid function',
+    { choices: [{ message: { content: [foreignPart], tool_calls: [modernCall] }, finish_reason: 'tool_calls' }] }],
+  ['chat', 'streamed unrecognized operation before valid deltas',
+    [chatEvent({ content: [foreignPart] }), chatEvent({ tool_calls: [modernCall] }, 0, 'tool_calls')]],
+  ['chat', 'unknown delta beside a final message',
+    { choices: [{ delta: { content: [foreignPart] }, message: { tool_calls: [modernCall] }, finish_reason: 'tool_calls' }] }],
+  ['chat', 'unknown message snapshot before valid deltas',
+    [{ choices: [{ message: { content: [foreignPart] } }] }, chatEvent({ tool_calls: [modernCall] }, 0, 'tool_calls')]],
+  ['responses', 'unknown content next to an otherwise valid function',
+    { status: 'completed', output: [{ type: 'message', content: [foreignPart] }, responsesCall] }],
+  ...['added', 'done'].map(stage => ['responses', 'unknown content_part.' + stage + ' dropped at completion',
+    [{ type: 'response.content_part.' + stage, part: foreignPart }, finishedResponse(responsesCall)]]),
+  ['responses', 'unoffered namespaced stream event before a clean terminal batch',
+    [{ type: 'response.vendor.lookup.completed' }, finishedResponse(responsesCall)]],
   ...['mcp_call_arguments', 'custom_tool_call_input'].map(kind => ['responses', kind + ' delta omitted at completion',
     [{ type: 'response.' + kind + '.delta', output_index: 1, delta: '{}' }, finishedResponse(responsesCall)]]),
   ['chat', 'non-function call beside a valid function', { choices: [{ finish_reason: 'tool_calls',
@@ -236,7 +258,10 @@ const malformedProposals = [
 ];
 
 function toolStream(protocol, events) {
-  const stream = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+  const stream = events.map(event => {
+    const [name, data] = Array.isArray(event) ? event : [undefined, event];
+    return (name === undefined ? '' : 'event: ' + name + '\n') + `data: ${JSON.stringify(data)}\n\n`;
+  }).join('');
   return new Response(stream + (protocol === 'chat' ? 'data: [DONE]\n\n' : ''), {
     headers: { 'Content-Type': 'text/event-stream' },
   });
@@ -246,7 +271,9 @@ for (const [protocol, scenario, payload] of malformedProposals) {
   test(`${protocol} rejects ${scenario} in an ordinary tool turn`, async t => {
     const run = t.mock.fn(args => toolSuccess('probe', args));
     const registration = { ...probe(), effect: 'staged_write', available: () => true, run };
-    const reply = responder({ reply: { mode: 'model' } }, { base: 'https://model.test/v1', model: 'fixture', protocol });
+    const pool = ['primary', 'backup'].map(id => ({ id, base: `https://${id}.model.test/v1`, model: 'fixture', protocol }));
+    const reply = responder({ reply: { mode: 'model' } }, { pool });
+    const observed = [];
     const streaming = Array.isArray(payload);
     const post = t.mock.method(globalThis, 'fetch', async (_, { body }) => {
       const names = JSON.parse(body).tools?.map(tool => (tool.function ?? tool).name) ?? [];
@@ -255,11 +282,75 @@ for (const [protocol, scenario, payload] of malformedProposals) {
       return streaming ? toolStream(protocol, payload) : Response.json(payload);
     });
     assert.equal(await reply('计算样例', [], undefined, { webReply: true, ...(streaming && { turn: { delta: assert.fail } }),
-      localToolRegistrations: [registration] }), '本轮工具调用未完成，请重试。');
+      localToolRegistrations: [registration], onModelOperations: value => observed.push(value) }), '本轮工具调用未完成，请重试。');
+    assert.equal(run.mock.callCount(), 0);
+    assert.equal(post.mock.callCount(), 1);
+    assert.deepEqual(observed, [true]);
+  });
+}
+
+test('ordinary content snapshots and reasoning survive Responses validation', async () => {
+  const part = { type: 'output_text', text: '公开答复。' };
+  const message = { type: 'message', content: [part] };
+  const reasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: '内部' }] };
+  const events = [
+    { type: 'response.created', response: { output: [] } },
+    { type: 'response.in_progress' }, { type: 'response.reasoning_text.delta', delta: '内部' },
+    addedItem(message, 0), { type: 'response.content_part.added', part: { ...part, text: '' } },
+    { type: 'response.output_text.delta', output_index: 0, delta: part.text },
+    { type: 'response.content_part.done', part }, finishedResponse(message, reasoning),
+  ];
+  const parsed = parseResponsesResponse(await attachUpstreamStream(toolStream('responses', events), '/responses').json());
+  assert.equal(parsed.invalidToolCalls, false);
+  assert.equal(parsed.text, part.text);
+});
+
+test('Responses preserves a refusal even when a later terminal omits it', async () => {
+  const events = [{ type: 'response.content_part.added', part: { type: 'refusal', refusal: '' } },
+    { type: 'response.refusal.done', refusal: '拒绝' }, finishedResponse(responsesCall)];
+  const parsed = parseResponsesResponse(await attachUpstreamStream(toolStream('responses', events), '/responses').json());
+  assert.equal(parsed.invalidToolCalls, false);
+  assert.equal(parsed.refused, true);
+});
+
+for (const snapshot of [addedItem, doneItem]) {
+  test('Responses refuses a disappearing message refusal in ' + snapshot.name, async t => {
+    const refusal = { type: 'message', content: [{ type: 'refusal', refusal: '拒绝' }] };
+    const run = t.mock.fn(assert.fail);
+    const post = t.mock.method(globalThis, 'fetch', async () =>
+      toolStream('responses', [snapshot(refusal, 0), finishedResponse(responsesCall)]));
+    await assert.rejects(answer('计算样例', [], undefined, { webReply: true, turn: {},
+      localToolRegistrations: [{ ...probe(), available: () => true, run }] }), /安全策略/u);
     assert.equal(run.mock.callCount(), 0);
     assert.equal(post.mock.callCount(), 1);
   });
 }
+
+test('pre-output provider error recovers and delivers valid named, message and default frames', async t => {
+  const pool = ['one', 'two'].map(id => ({ id, base: `https://${id}.model.test/v1`, model: id, protocol: 'responses' }));
+  const reply = responder({ reply: { mode: 'model' } }, { pool });
+  const deltas = [];
+  const post = t.mock.method(globalThis, 'fetch', async url => toolStream('responses', url.startsWith(pool[0].base)
+    ? [{ type: 'provider_error', error: { message: 'failure' } }]
+    : [['response.created', {}], ['message', draftFrames[0]], ['', draftFrames[1]], ['response.completed', finishedResponse(draft)]]));
+  assert.equal(await reply('测试', [], undefined, { webReply: true, turn: { delta: part => deltas.push(part) } }), 'draft');
+  assert.deepEqual(deltas, ['draft']);
+  assert.equal(post.mock.callCount(), 2);
+});
+
+test('an unknown Responses operation pins the stream before a subsequent provider failure', async t => {
+  const pool = ['primary', 'backup'].map(id => ({ id, base: `https://${id}.model.test/v1`, model: 'fixture', protocol: 'responses' }));
+  const reply = responder({ reply: { mode: 'model' } }, { pool });
+  const post = t.mock.method(globalThis, 'fetch', async () => toolStream('responses', [
+    { type: 'response.vendor.lookup.started' }, { type: 'response.failed', response: { status: 'failed' } },
+  ]));
+  const observed = [];
+  await assert.rejects(reply('计算样例', [], undefined, {
+    webReply: true, turn: { delta: assert.fail }, onModelOperations: value => observed.push(value),
+  }), /未完成/u);
+  assert.deepEqual(observed, [true]);
+  assert.equal(post.mock.callCount(), 1);
+});
 
 test('Responses keeps matching function argument deltas callable', async () => {
   const events = [addedItem({ ...identifiedCall, arguments: '' }, 0),
