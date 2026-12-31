@@ -51,11 +51,17 @@ bash start.sh --deploy --initialize
 
 部署主机需满足以下条件。
 
-- 部署用户可直接用 `systemd-run --scope` 创建系统级临时作用域。仅有 `sudo systemctl` 权限可能不够。脚本不会用 sudo 运行 npm。
+- 普通部署用户需有权通过 sudo 执行 `/usr/bin/systemd-run`，仅有 `sudo systemctl` 权限可能不够。
+  主机还需提供 `/usr/bin/setpriv`（util-linux）、`/usr/bin/python3`，并允许同一用户通过 `/proc` 读取部署进程的管道。
 - 主机使用 cgroup v2，挂载点为 `/sys/fs/cgroup`，支持 CPU、内存及块设备带宽控制。需提供 `realpath`、`findmnt`、`lsblk` 和 `/dev/block/` 设备链接。
 - `lsblk` 需支持 JSON 输出，且存储的每条依赖分支都能追溯至磁盘。即使已识别部分磁盘，仍有无法解析的分支时预检也会失败。请逐个核对上述目录的挂载位置。
 
+普通用户按前面的 sudo 提示完成认证后，预检、安装和构建均用 `sudo -n /usr/bin/systemd-run --scope --no-ask-password` 复用已有授权。
+这三次创建作用域均不弹出密码或 Polkit 提示。每次先由系统的 `setpriv` 恢复部署用户和用户组，再通过匿名管道恢复环境并执行项目脚本。
+环境变量值不会写入命令参数或临时文件。原本以 root 部署的环境直接创建作用域，无需 sudo。普通用户请勿改用 `sudo bash start.sh`，以免改变文件所有权。
+
 预检会在临时作用域内读取内核实际值。失败时不会新建 `deploy.pending` 或停止原服务。请按报错核实授权、设备号和控制器支持后重试。
+若 sudo 提示需要密码，请在同一终端执行 `sudo -v` 刷新授权后重试。若仍被拒绝，请联系管理员核实命令权限和授权有效期。
 成功后才标记部署中、停止旧服务并替换依赖。以下两个命令各自在独立的临时作用域内运行，保留原用户、工作目录、Node 路径和 npm 配置。
 
 1. `npm --prefix frontend ci --include=dev`
@@ -81,7 +87,7 @@ group=$(systemctl show "$scope" -p ControlGroup --value) &&
 在 `io.max` 中逐个核对日志中的设备号，每行应有 `rbps=20000000` 和 `wbps=10000000`。
 `memory.events` 的 `high` 记录内存节流情况，`oom_kill` 增长表示发生了内存不足终止进程的情况。
 
-安装或构建失败会保留配置目录下的 `deploy.pending`，不会自动重试、执行迁移或重启服务。
+停服后若 sudo 授权过期、安装或构建失败，脚本会保留配置目录下的 `deploy.pending`，不会自动重试、执行迁移或重启服务。
 请查看失败阶段、npm 报错和 `journalctl -k` 中的内存记录。修复后用原用户、原配置目录重跑部署命令。
 若全新安装在创建数据库卷前失败，确认仍是空环境后再带 `--initialize`。已有部署只运行 `bash start.sh --deploy`。
 不要手动删除标记或直接启动依赖尚未更新完整的服务。

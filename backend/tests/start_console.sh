@@ -10,26 +10,39 @@ cp "$project/backend/console-db/database-name.json" backend/console-db/
 cp "$project/backend/console-ports.json" backend/
 cp "$project/start.sh" .
 cp "$project/scripts/"{prepare_console.sh,console_runtime.sh,setup_console.py,setup_frontend_scope.sh} scripts/
-# Only the fixture copy reads synthetic kernel files.
-sed -i 's|/proc/self/cgroup|fixture.cgroup|; s|/sys/fs/cgroup|fixture.sys|' scripts/setup_frontend_scope.sh
+# Redirect the system binary and kernel files only in the fixture copies.
+sed -i 's|/usr/bin/systemd-run|systemd-run|g' scripts/prepare_console.sh
+sed -i 's|/proc/self/cgroup|fixture.cgroup|; s|/sys/fs/cgroup|fixture.sys|; /^base=/a export IN_SCOPE=$base' scripts/setup_frontend_scope.sh
 unset ECHO_CONSOLE_DIR
 export REAL_PYTHON=$(command -v python3)
 export PATH="$PWD/bin:$PATH"
 export GOMAXPROCS=4 npm_config_cache="$PWD/cache volume/new/cache" NPM_TOKEN=fixture-private-value
-export cache=caller-npmrc-value
+export cache=$'caller-npmrc-value=1\n$HOME'
+export gid=caller-gid groups=caller-groups
 export EXPECTED_USER=$EUID EXPECTED_ROOT=$PWD
 cat > bin/driver <<'SH'
 #!/usr/bin/env bash
 set -eu
 printf '%s %s\n' "$(basename "$0")" "$*" >> commands.log
-if [[ -z ${IN_SCOPE:-} ]]; then
+if [[ $(basename "$0") == systemd-run && $EUID != 0 ]]; then
+  [[ -z ${NPM_TOKEN+x} && -z ${GOMAXPROCS+x} ]]
+elif [[ -z ${IN_SCOPE:-} ]]; then
   [[ $GOMAXPROCS == 4 ]]
 else
   [[ $(basename "$0") == npm && $GOMAXPROCS == 1 ]]
 fi
 case "$(basename "$0")" in
   sudo)
-    [[ $1 != systemd-run && $1 != npm ]]
+    (( EUID != 0 ))
+    if [[ $1 == -n ]]; then
+      [[ $2 == systemd-run ]]
+      [[ ! -e denied.sudo ]] || exit 77
+      if [[ -e expired.sudo && $* == *'run build' ]]; then exit 78; fi
+      shift 2
+      umask 022
+      exec env -i PATH=/usr/bin:/bin "$PWD/bin/systemd-run" "$@"
+    fi
+    [[ $1 == systemctl || $1 == install || $1 == apt-get ]]
     exec "$@" ;;
   findmnt)
     case "${@: -1}" in
@@ -56,10 +69,10 @@ case "$(basename "$0")" in
     esac
     printf '{"blockdevices":[{"type":"lvm","children":[%s{"type":"disk","maj:min":"%s"}]}]}\n' "$extra" "$device" ;;
   systemd-run)
-    [[ ! -e denied.scope ]] || exit 1
-    [[ $1 == --scope && $3 == --unit=*.scope ]]
+    [[ ! -e denied.scope ]] || exit 76
+    [[ $1 == --scope && $3 == --unit=*.scope && $4 == --no-ask-password ]]
     scope=${3#--unit=}
-    shift 3
+    shift 4
     [[ $* == '-p CPUQuota=75% -p MemoryHigh=768M -p MemoryMax=1G -p MemorySwapMax=0 '* ]]
     shift 8
     devices=(259:0 8:0)
@@ -71,7 +84,16 @@ case "$(basename "$0")" in
     done
     [[ $1 == -- ]]
     shift
-    export IN_SCOPE="fixture.sys/system.slice/$scope"
+    if (( EUID != 0 )); then
+      groups=$(id -G)
+      [[ $1 == /usr/bin/setpriv && $2 == "--reuid=$EUID" && $3 == "--regid=$(id -g)" ]]
+      [[ $4 == "--groups=${groups// /,}" && $5 == -- && $6 == /usr/bin/python3 ]]
+      # The fixture never elevated. Execute the real environment restore as the caller.
+      shift 5
+    else
+      [[ $1 == /bin/bash && $2 == scripts/setup_frontend_scope.sh ]]
+    fi
+    IN_SCOPE="fixture.sys/system.slice/$scope"
     mkdir -p "$IN_SCOPE"
     echo "0::/system.slice/$scope" > fixture.cgroup
     echo '75000 100000' > "$IN_SCOPE/cpu.max"
@@ -87,6 +109,7 @@ case "$(basename "$0")" in
     if [[ -e missing.memory ]]; then rm "$IN_SCOPE/memory.high"; fi
     if [[ -e bad.swap ]]; then echo max > "$IN_SCOPE/memory.swap.max"; fi
     if [[ -e lost.limit && $* == *'run build' ]]; then echo max > "$IN_SCOPE/memory.max"; fi
+    if (( EUID != 0 )); then cd /; fi
     exec "$@" ;;
   apt-get)
     if [[ "$1" == install ]]; then
@@ -98,13 +121,14 @@ case "$(basename "$0")" in
   node) [[ $0 == "$PWD/.echo-console/node/bin/node" ]] ;;
   npm)
     [[ $EUID == "$EXPECTED_USER" && $PWD == "$EXPECTED_ROOT" ]]
-    [[ $cache == caller-npmrc-value ]]
+    [[ $cache == $'caller-npmrc-value=1\n$HOME' && $ECHO_CONSOLE_DIR == "$PWD/.echo-console" ]]
     [[ $0 == "$PWD/.echo-console/node/bin/npm" && $(command -v node) == "$PWD/.echo-console/node/bin/node" ]]
     [[ $NPM_TOKEN == fixture-private-value && $npm_config_cache == "$PWD/cache volume/new/cache" ]]
     if [[ $* == '--prefix frontend config get cache' ]]; then
       echo "$npm_config_cache"
     elif [[ $* == '--prefix frontend '* ]]; then
       [[ -n ${IN_SCOPE:-} && -f .echo-console/deploy.pending && ! -e service.active ]]
+      [[ $gid == caller-gid && $groups == caller-groups && $(umask) == 0077 ]]
       case "$*" in
         '--prefix frontend ci --include=dev') [[ ! -e fail.ci ]] || exit 32 ;;
         '--prefix frontend run build')
@@ -180,6 +204,11 @@ expect_probes() {
 }
 expect_limited_deploy() {
   [[ $(grep -c '^systemd-run --scope ' commands.log) == 3 ]]
+  if (( EUID != 0 )); then
+    [[ $(grep -c '^sudo -n systemd-run --scope ' commands.log) == 3 ]]
+  elif grep -q '^sudo ' commands.log; then
+    exit 1
+  fi
   [[ $(grep -Fxc 'npm --prefix frontend ci --include=dev' commands.log) == 1 ]]
   [[ $(grep -Fxc 'npm --prefix frontend run build' commands.log) == 1 ]]
   if grep -Eq 'fixture-private-value|GOMAXPROCS|CPUQuota|MemoryMax|IOReadBandwidthMax' installed.service; then exit 1; fi
@@ -246,10 +275,21 @@ for flag in other.enabled other.running; do
 done
 if grep -Fq "docker pull $database_image" commands.log; then exit 1; fi
 mkdir -p frontend/node_modules frontend/dist "$npm_config_cache/_cacache"
-for fault in denied.scope missing.disk mixed.disk missing.cpu missing.memory missing.io bad.swap; do
+faults=(denied.scope missing.disk mixed.disk missing.cpu missing.memory missing.io bad.swap)
+if (( EUID != 0 )); then faults+=(denied.sudo); fi
+for fault in "${faults[@]}"; do
   : > commands.log
   touch "$fault"
-  if bash start.sh --deploy > preflight.log 2>&1; then exit 1; fi
+  rc=0
+  bash start.sh --deploy > preflight.log 2>&1 || rc=$?
+  (( rc != 0 ))
+  if [[ $fault == denied.scope ]]; then [[ $rc == 76 ]]; fi
+  if [[ $fault == denied.sudo ]]; then
+    [[ $rc == 77 ]]
+    grep -Fq 'sudo' preflight.log
+    if grep -q '^systemd-run ' commands.log; then exit 1; fi
+  fi
+  if grep -Fq fixture-private-value preflight.log commands.log; then exit 1; fi
   grep -F '前端资源限制预检' preflight.log
   if [[ $fault == mixed.disk ]]; then grep -F '无法识别 frontend/dist 的全部底层磁盘' preflight.log; fi
   if grep -Fq -- '--initialize' preflight.log; then exit 1; fi
@@ -277,6 +317,7 @@ expect_stage_failure() {
   rm "$fault"
 }
 expect_stage_failure fail.ci 安装前端依赖 32 0
+if (( EUID != 0 )); then expect_stage_failure expired.sudo 构建前端 78 0; fi
 expect_stage_failure fail.build 构建前端 137 1
 expect_stage_failure lost.limit 构建前端 1 0
 expect_stage_failure child.oom 构建前端 1 1

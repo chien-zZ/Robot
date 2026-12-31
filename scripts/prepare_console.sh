@@ -98,19 +98,50 @@ discover_frontend_disks() {
 }
 
 frontend_scope() {
+  if (( EUID == 0 )); then
+    run_frontend_scope "$@"
+  else
+    # Snapshot before locals shadow exported values. Reopen the pipe only after
+    # setpriv, outside sudo's argument and stdin logs. A final NUL marks success.
+    run_frontend_scope "$@" 8< <(/usr/bin/env -0 && printf '\0')
+  fi
+}
+
+run_frontend_scope() {
   local scope="echo-frontend-$$-$RANDOM.scope"
   printf '%s（%s）：CPU 75%%，内存高水位 768 MiB、上限 1 GiB，每盘读 20 MB/s、写 10 MB/s，设备 %s。\n' \
     "$stage" "$scope" "${disks[*]}"
-  # --scope runs synchronously with the caller's credentials, cwd and prepared PATH.
-  systemd-run --scope --quiet --unit="$scope" "${limits[@]}" -- \
-    bash scripts/setup_frontend_scope.sh "$scope" "$EUID" "${disks[*]}" "$@"
+  local run=(/usr/bin/systemd-run --scope --quiet --unit="$scope" --no-ask-password "${limits[@]}" --)
+  local check=(/bin/bash scripts/setup_frontend_scope.sh "$scope" "$EUID" "${disks[*]}" "$@")
+  if (( EUID == 0 )); then
+    "${run[@]}" "${check[@]}"
+    return
+  fi
+
+  local gid groups
+  gid=$(/usr/bin/id -g) || return 1
+  groups=$(/usr/bin/id -G) || return 1
+  sudo -n "${run[@]}" /usr/bin/setpriv --reuid="$EUID" --regid="$gid" --groups="${groups// /,}" -- \
+    /usr/bin/python3 -IS -c '
+import os, sys
+if os.geteuid() == 0:
+    sys.exit("未恢复部署用户。")
+os.umask(0o077)
+os.chdir(sys.argv[1] + "/cwd")
+with open(sys.argv[1] + "/fd/8", "rb") as pipe:
+    data = pipe.read()
+if not data.endswith(b"\0\0"):
+    sys.exit("无法完整读取部署用户环境。")
+env = dict(item.split(b"=", 1) for item in data[:-2].split(b"\0"))
+os.execve(sys.argv[2], sys.argv[2:], env)
+' "/proc/$$" "${check[@]}" 8<&-
 }
 
 stage=前端资源限制预检
 if [[ ${1:-} == --initialize && -z $existing_dir && ! -e $state/settings.json && ! -e $state/compose.json && ! -e $state/database.bootstrap ]]; then
   retry_advice='修复后，仅在确认仍是空环境且尚未创建数据库卷时重新执行 bash start.sh --deploy --initialize。'
 fi
-for tool in systemd-run findmnt lsblk realpath; do
+for tool in /usr/bin/systemd-run findmnt lsblk realpath; do
   command -v "$tool" >/dev/null || die "$stage：缺少 $tool。$retry_advice"
 done
 devices=$(discover_frontend_disks | sort -u) || die "$retry_advice"
@@ -119,7 +150,11 @@ limits=(-p CPUQuota=75% -p MemoryHigh=768M -p MemoryMax=1G -p MemorySwapMax=0)
 for disk in "${disks[@]}"; do
   limits+=(-p "IOReadBandwidthMax=/dev/block/$disk 20000000" -p "IOWriteBandwidthMax=/dev/block/$disk 10000000")
 done
-frontend_scope || die "$stage：请检查创建 systemd 临时 scope 的权限和 cgroup v2 的 CPU、内存及磁盘限速支持。$retry_advice"
+frontend_scope || {
+  rc=$?
+  printf '%s：请检查 sudo 授权、临时 scope 权限和 cgroup v2 的 CPU、内存及磁盘限速支持。%s\n' "$stage" "$retry_advice" >&2
+  exit "$rc"
+}
 
 stage=准备管理台
 # Daily startup must not run a partially deployed release.

@@ -3466,3 +3466,19 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 回退：先反向应用 tmp/delegate/20261231-202618-956094-backend.patch，再对 20261231-195534-345960-backend.patch
   仅反向应用 scripts/、docs/deploy-console.md、backend/tests/start_console.sh，勿包含已撤回的四个无关文件。
 - 遗留：未在实际 ECS 上测量磁盘吞吐、停服时长或内存余量。
+
+## 2026-12-31 22:03 部署复用 sudo 授权
+- 时间：2026-12-31 22:03
+- 分支：main
+- 基线：030170caf482f22ee763cd7c83bd52836f6c67f2
+- 目标：消除前端预检、安装、构建的重复 Polkit 认证，保留原命令和资源限制。
+- 关键决策：使用非交互 sudo 创建临时作用域，降权后恢复部署用户的环境、目录和权限掩码。
+- 〔已否决〕用 root 执行整套部署可能改变项目文件归属。普通用户仅在创建作用域时提权。
+- 结果：普通用户和 root 隔离部署测试通过，真实 Linux 作用域探测确认用户身份、0077 和原限额。按用户要求提交并推送。
+- 改动文件：scripts/prepare_console.sh、backend/tests/start_console.sh、docs/deploy-console.md、handoff.md、
+  _bmad-output/plan-scope-auth.md、_bmad-output/forge-scope-auth/ 下的说明与报告。
+- 证据：完整命令及末尾输出见 tmp/delegate/20261231-215935-917872-host-backend.log，29 项通过，退出码 0。
+  聊天恢复用例曾失败一次，未改代码复跑通过。python scripts/check_quality.py 检查 724 个文件，无问题。
+  Linux 下 runuser -u nobody -- bash backend/tests/start_console.sh 和 runuser -u root -- bash backend/tests/start_console.sh 均退出 0。
+- 影响：普通用户需要有效 sudo 授权和 systemd-run 权限，授权失效时退出，不自动解除限额。回退可反向应用本次提交。
+- 遗留：本机模拟 sudo 授权，使用真实 systemd 和 setpriv。未连接 ECS，未修改服务器策略或部署线上服务。
