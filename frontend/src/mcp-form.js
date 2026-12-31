@@ -4,6 +4,7 @@ import { observeStickyFormHeader } from './model-header.js';
 import {
   ADVANCED_FIELDS, buildAdvancedFields, buildBaseFields, readFormPayload,
 } from './mcp-form-fields.js';
+import { attachResponsibilityController } from './mcp-responsibility.js';
 import {
   buildSelectionsPayload, countSelectedTools, createToolSelectionState, renderToolCatalogList,
 } from './mcp-tools.js';
@@ -110,6 +111,29 @@ function syncConditionalFields(ctx) {
   }
 }
 
+function buildStaleDraftBanner(ctx) {
+  const canDiscard = Boolean(
+    ctx.server && !hasHardTargetChange(ctx.server, ctx.inputs, ctx.headersEditor, ctx.paramsEditor),
+  );
+  const warn = el('div', null, 'mcp-draft-stale');
+  warn.setAttribute('role', 'alert');
+  if (!canDiscard) {
+    warn.textContent = '连接地址、认证或额外参数已修改，当前测试草稿已失效。请重新点击「测试连接并获取目录」。';
+    return warn;
+  }
+  warn.append(el('span', '测试草稿已失效。可重新测试连接，或放弃过期草稿与待提交的工具选择以仅保存当前配置。'));
+  const discardBtn = button('放弃过期草稿，仅保存配置', () => {
+    ctx.state.draft = null;
+    ctx.state.draftStale = false;
+    renderDraftSection(ctx);
+    ctx.syncAll();
+    ctx.setFeedback('success', '已放弃过期测试草稿与待提交的工具选择，当前编辑内容已保留，可直接保存配置。');
+  }, 'secondary');
+  discardBtn.dataset.action = 'discard-stale-draft';
+  warn.append(discardBtn);
+  return warn;
+}
+
 function renderDraftSection(ctx) {
   const { state, draftPanel } = ctx;
   if (!state.draft) {
@@ -129,11 +153,7 @@ function renderDraftSection(ctx) {
   const metaText = `连接正常（${latencyMs} ms）· 检查时间 ${formatMcpTime(checkedAt)} · 草稿有效至 ${formatMcpTime(expiresAt)}${oauthNote}`;
   header.append(el('h3', '测试目录与工具审批草稿'), el('small', metaText, 'mcp-draft-meta'), el('p', formatSummary(counts), 'mcp-draft-summary'));
   const nodes = [header];
-  if (state.draftStale) {
-    const warn = el('p', '连接地址、认证或额外参数已修改，当前测试草稿已失效。请重新点击「测试连接并获取目录」。', 'mcp-draft-stale');
-    warn.setAttribute('role', 'alert');
-    nodes.push(warn);
-  }
+  if (state.draftStale) nodes.push(buildStaleDraftBanner(ctx));
   if (!tools.length) {
     nodes.push(el('p', '上游未返回任何工具。你仍可确认保存服务，稍后再刷新目录。', 'mcp-draft-empty'));
   } else {
@@ -183,9 +203,10 @@ function syncFormButtons(ctx) {
 async function handleTestConnection(ctx) {
   const {
     ui, form, details, server, existingTools, inputs, limitInputs, overrideControls,
-    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, testBtn,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, testBtn, responsibilityCtrl,
   } = ctx;
   if (state.busy) return;
+  responsibilityCtrl?.abort({ clearNotice: true });
   clearFieldInvalid(form);
   const parsed = readFormPayload({
     server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
@@ -245,6 +266,7 @@ async function handleTestConnection(ctx) {
     if (ui.fresh()) {
       ui.setRefreshBusy?.(false);
       syncFormButtons(ctx);
+      responsibilityCtrl?.sync();
     }
   }
 }
@@ -252,9 +274,10 @@ async function handleTestConnection(ctx) {
 async function handleSaveSubmit(ctx) {
   const {
     ui, form, details, server, inputs, limitInputs, overrideControls,
-    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, onSaved,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, onSaved, responsibilityCtrl,
   } = ctx;
   if (state.busy) return;
+  responsibilityCtrl?.abort({ clearNotice: true });
   clearFieldInvalid(form);
   const parsed = readFormPayload({
     server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
@@ -323,19 +346,39 @@ async function handleSaveSubmit(ctx) {
     if (ui.fresh()) {
       ui.setRefreshBusy?.(false);
       syncFormButtons(ctx);
+      responsibilityCtrl?.sync();
     }
   }
 }
 
-export function createMcpForm({
-  ui, server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours,
-  globalPolicy, onReloadGlobalPolicy, existingTools, onCancel, onSaved,
-}) {
-  const isEdit = Boolean(server);
-  const state = { busy: false, draft: null, draftStale: false, enableAfterSave: false };
-  const form = el('form', null, 'panel mcp-form');
-  form.noValidate = true;
+function buildResponsibilityDeps(ctx) {
+  const {
+    server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions,
+    headersEditor, paramsEditor, state,
+  } = ctx;
+  return {
+    ctx,
+    isHardChanged: () => hasHardTargetChange(server, inputs, headersEditor, paramsEditor),
+    hasUnsavedEdits: () => state.dirty || inputs.responsibility.value !== (server?.responsibility || ''),
+    getConnectionSignature: () => connectionSignature(inputs, headersEditor, paramsEditor),
+    readDraftGeneratePayload: () => readFormPayload({
+      server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions,
+      headersEditor, paramsEditor, skipResponsibility: true, omitEditorial: true,
+    }),
+    highlightField: highlightFieldError,
+    markDraftStale() {
+      if (!state.draft) return;
+      state.draft.expired = true;
+      state.draftStale = true;
+      renderDraftSection(ctx);
+      syncFormButtons(ctx);
+    },
+    onRetest: () => handleTestConnection(ctx),
+  };
+}
 
+function buildFormHeader(form, server) {
+  const isEdit = Boolean(server);
   const head = el('header', null, 'model-form-head mcp-form-head');
   const headCopy = el('div', null, 'model-form-head-copy');
   const title = el('h2', isEdit ? `编辑 MCP 服务：${server.name}` : '添加 MCP 服务');
@@ -343,7 +386,7 @@ export function createMcpForm({
   headCopy.append(title);
 
   const subtitle = el('p', isEdit
-    ? '仅修改名称、备注、限额或 OAuth 有效期可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
+    ? '仅修改名称、主要职责、备注、限额或 OAuth 有效期可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
     : '测试连接后，逐项核对工具的用途、参数和风险。写入仅限个人授权，并由用户逐次确认。', 'mcp-form-desc');
 
   const feedback = el('p', '', 'mcp-feedback');
@@ -357,27 +400,45 @@ export function createMcpForm({
     feedback.setAttribute('role', tone === 'error' ? 'alert' : 'status');
     sticky.syncMetrics();
   };
+  return { head, headCopy, title, subtitle, feedback, sticky, setFeedback };
+}
+
+export function createMcpForm({
+  ui, server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours,
+  globalPolicy, onReloadGlobalPolicy, existingTools, focusTarget = null, onCancel, onSaved,
+}) {
+  const isEdit = Boolean(server);
+  const state = { busy: false, dirty: false, draft: null, draftStale: false, enableAfterSave: false };
+  const form = el('form', null, 'panel mcp-form');
+  form.noValidate = true;
+  const { head, headCopy, title, subtitle, feedback, sticky, setFeedback } = buildFormHeader(form, server);
 
   let ctx;
+  let responsibilityCtrl = null;
   const syncAll = () => {
     syncConditionalFields(ctx);
     if (state.draft) {
       const hasBanner = Boolean(ctx.draftPanel.querySelector('.mcp-draft-stale'));
-      if (state.draftStale !== hasBanner) renderDraftSection(ctx);
+      const hasDiscard = Boolean(ctx.draftPanel.querySelector('[data-action="discard-stale-draft"]'));
+      const canDiscard = Boolean(state.draftStale && server && !hasHardTargetChange(server, inputs, headersEditor, paramsEditor));
+      if (state.draftStale !== hasBanner || hasDiscard !== canDiscard) renderDraftSection(ctx);
     }
     syncFormButtons(ctx);
+    responsibilityCtrl?.sync();
   };
-  const onAnyEdit = field => { clearFieldInvalid(form, field); syncAll(); };
+  const onAnyEdit = field => { state.dirty = true; clearFieldInvalid(form, field); syncAll(); };
   const onConnEdit = field => {
+    state.dirty = true;
     clearFieldInvalid(form, field);
     if (state.draft) {
       state.draftStale = state.draft.expired
         || connectionSignature(inputs, headersEditor, paramsEditor) !== state.draft.bindingSignature;
     }
     syncAll();
+    responsibilityCtrl?.onConnectionChanged();
   };
 
-  const { grid, inputs, wraps } = buildBaseFields(
+  const { grid, responsibilityField, inputs, wraps } = buildBaseFields(
     server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit,
   );
   const { details, headersEditor, paramsEditor, limitInputs, overrideControls, syncGlobalPolicy } = buildAdvancedFields(
@@ -391,10 +452,14 @@ export function createMcpForm({
   const enableWrap = el('label', null, 'mcp-enable-after');
   const enableBox = el('input');
   enableBox.type = 'checkbox';
-  enableBox.onchange = () => { state.enableAfterSave = enableBox.checked; };
+  enableBox.onchange = () => { state.dirty = true; state.enableAfterSave = enableBox.checked; };
   enableWrap.append(enableBox, el('span', '保存后立即启用此服务（默认保持停用，开启后下一轮普通网页对话即可使用已批准工具）'));
 
-  const cancelBtn = button('取消', () => { inputs.authSecret.value = ''; onCancel(); }, 'quiet');
+  const cancelBtn = button('取消', () => {
+    responsibilityCtrl?.abort({ clearNotice: true });
+    inputs.authSecret.value = '';
+    onCancel();
+  }, 'quiet');
   const testBtn = button('测试连接并获取目录', () => handleTestConnection(ctx), isEdit ? 'secondary' : 'primary');
   testBtn.dataset.action = 'test-mcp';
   const saveBtn = el('button', isEdit ? '保存配置' : '确认草稿并保存', isEdit ? 'primary' : 'secondary');
@@ -417,18 +482,30 @@ export function createMcpForm({
 
   ctx = {
     ui, form, details, server, existingTools, inputs, wraps, limitInputs, overrideControls,
-    limitBounds, oauthHourOptions, headersEditor, paramsEditor,
-    state, draftPanel, enableWrap, enableBox, testBtn, saveBtn, cancelBtn, setFeedback, onSaved,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, draftPanel, enableWrap, enableBox,
+    testBtn, saveBtn, cancelBtn, setFeedback, onSaved, syncAll,
     syncMetrics: sticky.syncMetrics,
+    responsibilityCtrl: null,
   };
+  responsibilityCtrl = attachResponsibilityController(responsibilityField, buildResponsibilityDeps(ctx));
+  ctx.responsibilityCtrl = responsibilityCtrl;
   form.onsubmit = event => { event.preventDefault(); handleSaveSubmit(ctx); };
   form.append(head, feedback, subtitle, grid, details, testBar, draftPanel, enableWrap);
   syncAll();
+  const focusFirst = () => (
+    focusTarget === 'responsibility' ? inputs.responsibility : (isEdit ? title : inputs.name)
+  ).focus();
+  const abort = () => responsibilityCtrl.abort();
+  const destroy = () => {
+    abort();
+    sticky.destroy();
+  };
   return {
     form,
-    focusFirst: () => (isEdit ? title : inputs.name).focus(),
+    focusFirst,
     syncGlobalPolicy,
     observeLayout: sticky.observeLayout,
-    destroy: sticky.destroy,
+    abort,
+    destroy,
   };
 }

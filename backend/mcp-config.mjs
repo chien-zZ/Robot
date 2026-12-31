@@ -62,8 +62,11 @@ function authSettings(raw, params) {
   return { mode, name, value };
 }
 
+export const validResponsibility = value => typeof value === 'string' && value.isWellFormed() && !value.includes('\0') && [...value].length <= 500;
+
 export function mcpConfig(data, previous) {
-  const { endpoint, name, notes = '' } = data;
+  const { endpoint, name, notes = '', responsibility = previous?.responsibility ?? '' } = data;
+  if (!validResponsibility(responsibility)) throw mcpInvalid('responsibility');
   if (!validEndpoint(endpoint)) throw mcpInvalid('endpoint');
   const url = new URL(endpoint);
   const oauth = oauthConfig(data.oauth === undefined ? previous?.oauth : data.oauth);
@@ -87,7 +90,7 @@ export function mcpConfig(data, previous) {
     || JSON.stringify(queryParams) !== JSON.stringify(extraSettings(previous.query_params, 'queryParams'))
     || JSON.stringify(extraHeaders) !== JSON.stringify(extraSettings(previous.extra_headers, 'extraHeaders', true));
   if (auth.mode !== 'none' && auth.value === undefined && (targetChanged || !previous.secret)) throw mcpInvalid('auth.secret');
-  return { endpoint: url.href, name: name.trim(), notes, auth, queryParams, extraHeaders, limits: settings,
+  return { endpoint: url.href, name: name.trim(), notes, responsibility, auth, queryParams, extraHeaders, limits: settings,
     oauth, oauthHours, hardChange: targetChanged || auth.value !== undefined || !isDeepStrictEqual(oauth, previous?.oauth ?? null) };
 }
 

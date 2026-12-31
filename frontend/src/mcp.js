@@ -130,6 +130,7 @@ async function runServerError(ctx, error) {
     await ui.fail(error);
     if (!ui.fresh()) return;
   }
+  if (state.mode !== 'detail') return;
   state.feedback = { tone: 'error', text: error.message, stale: error.status === 409 && error.code === 'MCP_STALE' };
   renderMain();
 }
@@ -145,16 +146,18 @@ async function toggleServerStatus(ctx) {
     const updated = await setMcpStatus(server.id, server.revision, !server.enabled);
     if (!ui.fresh()) return;
     updateServer(updated);
-    state.feedback = {
-      tone: 'success',
-      text: updated.enabled ? '服务已启用，下一轮普通网页对话即可调用已批准工具。' : '服务已停用，排队调用将被拒绝。',
-      stale: false,
-    };
+    if (state.mode === 'detail') {
+      state.feedback = {
+        tone: 'success',
+        text: updated.enabled ? '服务已启用，下一轮普通网页对话即可调用已批准工具。' : '服务已停用，排队调用将被拒绝。',
+        stale: false,
+      };
+    }
   } catch (error) {
     await runServerError(ctx, error);
   } finally {
     state.busyStatus = false;
-    if (ui.fresh()) renderAll();
+    if (ui.fresh() && state.mode === 'detail') renderAll();
   }
 }
 
@@ -162,30 +165,33 @@ async function runManualHealthCheck(ctx) {
   const { ui, state, loaders, updateServer, renderAll, renderMain } = ctx;
   const server = state.servers.find(s => s.id === state.selectedId);
   if (!server || state.busyHealth) return;
+  const targetId = server.id;
   state.busyHealth = true;
   state.feedback = { tone: '', text: '', stale: false };
   renderMain();
   try {
-    const res = await checkMcpHealth(server.id, server.revision);
+    const res = await checkMcpHealth(targetId, server.revision);
     if (!ui.fresh()) return;
-    const freshServer = await getMcpServer(server.id).catch(() => ({
+    const freshServer = await getMcpServer(targetId).catch(() => ({
       ...server,
       health: { ...server.health, status: res.status, checkedAt: res.checkedAt },
     }));
     if (!ui.fresh()) return;
     updateServer(freshServer);
-    const hm = healthMeta(freshServer.health);
-    state.feedback = {
-      tone: res.status === 'ok' ? 'success' : 'error',
-      text: `手动健康检查完成：${hm.label}（${formatMcpTime(res.checkedAt)}）。`,
-      stale: false,
-    };
-    loaders.loadMetrics(server.id);
+    if (state.mode === 'detail' && state.selectedId === targetId) {
+      const hm = healthMeta(freshServer.health);
+      state.feedback = {
+        tone: res.status === 'ok' ? 'success' : 'error',
+        text: `手动健康检查完成：${hm.label}（${formatMcpTime(res.checkedAt)}）。`,
+        stale: false,
+      };
+      loaders.loadMetrics(targetId);
+    }
   } catch (error) {
     await runServerError(ctx, error);
   } finally {
     state.busyHealth = false;
-    if (ui.fresh()) renderAll();
+    if (ui.fresh() && state.mode === 'detail') renderAll();
   }
 }
 
@@ -201,7 +207,8 @@ async function runRefreshTools(ctx) {
     const res = await refreshMcpTools(server.id, server.revision);
     if (!ui.fresh()) return;
     if (catalog !== state.tools || state.mode !== 'detail') return;
-    updateServer({ ...server, revision: res.revision, discoveredAt: res.discoveredAt });
+    const responsibilityStale = res.responsibilityStale ?? server.responsibilityStale ?? false;
+    updateServer({ ...server, revision: res.revision, discoveredAt: res.discoveredAt, responsibilityStale });
     state.tools = {
       status: 'ready',
       tools: res.tools,
@@ -212,7 +219,8 @@ async function runRefreshTools(ctx) {
     };
     state.feedback = {
       tone: 'success',
-      text: `目录已刷新（共 ${res.tools.length} 个工具）。新增项默认关闭，定义变更的工具需重新确认。`,
+      text: `目录已刷新（共 ${res.tools.length} 个工具）。新增项默认关闭，定义变更的工具需重新确认。`
+        + (responsibilityStale ? ' 工具目录已变化，建议核对主要职责。' : ''),
       stale: false,
     };
   } catch (error) {
@@ -220,7 +228,7 @@ async function runRefreshTools(ctx) {
     state.tools.refreshing = false;
     await runServerError(ctx, error);
   }
-  if (ui.fresh()) renderAll();
+  if (ui.fresh() && state.mode === 'detail') renderAll();
 }
 
 async function runSaveTools(ctx) {
@@ -259,7 +267,7 @@ async function runSaveTools(ctx) {
     state.tools.saving = false;
     await runServerError(ctx, error);
   }
-  if (ui.fresh()) renderAll();
+  if (ui.fresh() && state.mode === 'detail') renderAll();
 }
 
 function openDeleteServerDialog(ctx) {
@@ -293,6 +301,10 @@ function createDetailHandlers(ctx) {
     onEdit() {
       const server = state.servers.find(s => s.id === state.selectedId);
       if (server) openForm('edit', server);
+    },
+    onReviewResponsibility() {
+      const server = state.servers.find(s => s.id === state.selectedId);
+      if (server) openForm('edit', server, 'responsibility');
     },
     onReloadAll: () => ui.reload(),
     onReloadTools: () => { if (state.selectedId) loaders.loadTools(state.selectedId); },
@@ -374,7 +386,7 @@ export async function mcp(ui) {
     oauthHourOptions: loaded.oauthHourOptions, defaultOAuthHours: loaded.defaultOAuthHours,
     globalPolicy: { status: initialId ? 'loading' : 'idle', policy: null, error: '' },
     selectedId: initialId,
-    mode: 'detail', editingServer: null, busyStatus: false, busyHealth: false,
+    mode: 'detail', editingServer: null, focusTarget: null, busyStatus: false, busyHealth: false,
     feedback: { tone: '', text: '', stale: false },
     tools: { status: 'loading', tools: [], selectionMap: new Map(), error: '', refreshing: false, saving: false },
     metrics: { status: 'loading', records: [], error: '' },
@@ -391,9 +403,11 @@ function createServerEditor({ ui, state, loaders, policyLoader, updateServer, re
     globalPolicy: state.globalPolicy,
     onReloadGlobalPolicy: () => policyLoader.load(),
     existingTools,
+    focusTarget: state.focusTarget,
     onCancel() {
       state.mode = 'detail';
       state.editingServer = null;
+      state.focusTarget = null;
       renderAll();
       if (state.selectedId) loaders.loadBoth(state.selectedId);
     },
@@ -403,6 +417,7 @@ function createServerEditor({ ui, state, loaders, policyLoader, updateServer, re
       lastSelectedId = saved.id;
       state.mode = 'detail';
       state.editingServer = null;
+      state.focusTarget = null;
       state.feedback = { tone: notice.tone, text: notice.text, stale: false };
       renderAll();
       loaders.loadBoth(saved.id);
@@ -410,86 +425,82 @@ function createServerEditor({ ui, state, loaders, policyLoader, updateServer, re
   });
 }
 
+function upsertServer(servers, updated) {
+  const idx = servers.findIndex(s => s.id === updated.id);
+  if (idx >= 0) servers[idx] = updated;
+  else servers.push(updated);
+  servers.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+}
+
+function renderWorkspaceMain(ctx, slots, handlers, focusForm = false) {
+  if (!slots.main) return;
+  slots.cleanup?.();
+  slots.cleanup = null;
+  if (ctx.state.mode === 'create' || ctx.state.mode === 'edit') {
+    const { form, focusFirst, syncGlobalPolicy, observeLayout, destroy } = createServerEditor(ctx);
+    slots.sync = syncGlobalPolicy;
+    slots.cleanup = destroy;
+    slots.main.replaceChildren(form);
+    observeLayout?.();
+    if (focusForm) focusFirst();
+    return;
+  }
+  slots.sync = null;
+  const server = ctx.state.servers.find(s => s.id === ctx.state.selectedId);
+  if (server) slots.main.replaceChildren(buildDetailView(server, ctx.state, handlers));
+}
+
 async function mountWorkspace(ui, state) {
   const root = el('div', null, 'mcp-root');
   const deletePrompt = confirmation(ui, 'mcp-delete', '确认删除', '正在删除…');
   ui.view.replaceChildren(root, deletePrompt.dialog);
-
-  const updateServer = updated => {
-    const idx = state.servers.findIndex(s => s.id === updated.id);
-    if (idx >= 0) state.servers[idx] = updated;
-    else state.servers.push(updated);
-    state.servers.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-  };
-
-  let mainSlot = null;
-  let activeFormSync = null;
-  let activeFormCleanup = null;
-  const loaders = createDetailLoaders(ui, state, () => renderMain());
+  const updateServer = updated => upsertServer(state.servers, updated);
+  const slots = { main: null, sync: null, cleanup: null };
+  let handlers;
+  const renderMain = (focusForm = false) => renderWorkspaceMain(ctx, slots, handlers, focusForm);
+  const loaders = createDetailLoaders(ui, state, () => {
+    if (state.mode === 'detail') renderMain();
+  });
   const policyLoader = createPolicyLoader(ui, state, () => {
-    if (state.mode === 'create' || state.mode === 'edit') activeFormSync?.(state.globalPolicy);
+    if (state.mode === 'create' || state.mode === 'edit') slots.sync?.(state.globalPolicy);
     else if (state.selectedId) renderMain();
   });
-  const openForm = (mode, server = null) => {
+  const openForm = (mode, server = null, focusTarget = null) => {
+    slots.cleanup?.();
+    slots.cleanup = null;
     loaders.abortAll();
-    state.mode = mode;
-    state.editingServer = server;
-    state.feedback = { tone: '', text: '', stale: false };
+    Object.assign(state, { mode, editingServer: server, focusTarget, feedback: { tone: '', text: '', stale: false } });
     renderAll(true);
     if (state.globalPolicy.status === 'idle') policyLoader.load();
   };
-  const ctx = { ui, state, loaders, policyLoader, deletePrompt, updateServer, renderAll, renderMain, openForm };
-  const handlers = createDetailHandlers(ctx);
-
-  function selectServer(id) {
+  const selectServer = id => {
     if (state.mode === 'detail' && id === state.selectedId) return;
-    state.mode = 'detail';
-    state.editingServer = null;
-    state.selectedId = id;
+    slots.cleanup?.();
+    slots.cleanup = null;
+    Object.assign(state, { mode: 'detail', editingServer: null, focusTarget: null, selectedId: id, feedback: { tone: '', text: '', stale: false } });
     lastSelectedId = id;
-    state.feedback = { tone: '', text: '', stale: false };
     renderAll();
     loaders.loadBoth(id);
-  }
-
-  function renderMain(focusForm = false) {
-    if (!mainSlot) return;
-    activeFormCleanup?.();
-    activeFormCleanup = null;
-    if (state.mode === 'create' || state.mode === 'edit') {
-      const { form, focusFirst, syncGlobalPolicy, observeLayout, destroy } = createServerEditor(ctx);
-      activeFormSync = syncGlobalPolicy;
-      activeFormCleanup = destroy;
-      mainSlot.replaceChildren(form);
-      observeLayout?.();
-      if (focusForm) focusFirst();
-      return;
-    }
-    activeFormSync = null;
-    const server = state.servers.find(s => s.id === state.selectedId);
-    if (server) mainSlot.replaceChildren(buildDetailView(server, state, handlers));
-  }
-
-  function renderAll(focusForm = false) {
+  };
+  const renderAll = (focusForm = false) => {
     if (!state.servers.length && state.mode === 'detail') {
-      activeFormCleanup?.();
-      activeFormCleanup = null;
-      mainSlot = null;
-      activeFormSync = null;
+      slots.cleanup?.();
+      Object.assign(slots, { main: null, sync: null, cleanup: null });
       return root.replaceChildren(renderEmptyServersPanel(ui, state, openForm));
     }
     if (!state.servers.length && state.mode === 'create') {
       ui.undockRefresh?.({ hidden: true });
-      mainSlot = el('div', null, 'mcp-solo');
-      root.replaceChildren(mainSlot);
+      slots.main = el('div', null, 'mcp-solo');
+      root.replaceChildren(slots.main);
       return renderMain(focusForm);
     }
     const shell = buildWorkspaceShell(ui, state, openForm, selectServer);
-    mainSlot = shell.mainSlot;
+    slots.main = shell.mainSlot;
     root.replaceChildren(shell.workspace);
     renderMain(focusForm);
-  }
-
+  };
+  const ctx = { ui, state, loaders, policyLoader, deletePrompt, updateServer, renderAll, renderMain, openForm };
+  handlers = createDetailHandlers(ctx);
   renderAll();
   if (state.selectedId) await Promise.all([loaders.loadBoth(state.selectedId), policyLoader.load()]);
 }

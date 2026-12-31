@@ -343,6 +343,7 @@ sequenceDiagram
 | --- | --- | --- |
 | generation | answer、knowledge_answer、tool_summary、preference、search_supplement、rewrite | 生成额度，保留原收尾预留 |
 | generation | task_intent、completion_check、completion_repair、completion_verify | 生成额度，按实际请求计次 |
+| generation | mcp_responsibility | 管理员按需生成服务职责，单独计次 |
 | generation | web_intent、travel_plan | 沿用原任务账本 |
 | review | audit、reaudit | 共用审核 5 次上限，按配置跳过时不计次 |
 | 按 probeRole | connection_test | 独立测试，不占回合额度 |
@@ -820,7 +821,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 ## MCP 外部工具与变更确认
 
-普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0030_mcp_and_sessions`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+
+从 `0027_mcp_responsibility` 或 `0029_account_session_revocation` 升级时，Alembic 会补齐另一条分支的迁移，再合并到同一版本。前者保留服务职责，首次启用持久网页会话后需要重新登录。后者保留个人授权时长和已保存的网页会话。升级后 `alembic_version` 应只有一行 `0030_mcp_and_sessions`。
 
 1. 在「MCP 工具」填写公开 HTTPS Streamable HTTP 地址、备注和认证方式，然后测试连接。测试只建立连接并读取目录。核对服务文档与参数定义，选择要批准的工具，最后确认保存。新服务初始停用，检查方式默认为手动。
 2. 管理员逐项核对接口文档和实际权限。未声明只读的工具需要明确分类。仅批准只读或非破坏性的普通变更。禁止批准高风险操作。目录刷新后，新增项初始关闭，定义变化或重新出现的工具等待重新批准，消失的工具标为不可用。刷新失败保留原目录。
@@ -851,13 +854,26 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `GET /api/mcp/:id` | 返回 `{ server }`。 |
 | `GET /api/mcp/:id/tools` | 返回 `{ revision, tools }`。工具项含 `id, name, state, modelName, description, schema, selectable, fingerprint, readOnly, readOnlyAttested`。状态为 `off`、`approved`、`held` 或 `missing`。 |
 | `GET /api/mcp/:id/metrics` | 返回 `{ records }`，按 `kind` 与 `outcome` 汇总今日和本月次数 `daily, monthly`。业务尝试、手动检查及定时检查分别为 `tool`、`manual`、`scheduled`。 |
-| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, notes?, endpoint, auth?, oauth?, oauthHours?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools, oauthHours }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
+| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, responsibility?, notes?, endpoint, auth?, oauth?, oauthHours?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools, oauthHours }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
+| `POST /api/mcp/responsibility/generate` | 已保存的服务提交 `{ id, revision }`。使用测试目录时提交测试请求体和 `draftId`。成功返回 `{ responsibility }`，不消耗草稿，也不保存。 |
 | `POST /api/mcp/save` | 提交与测试一致的连接字段。确认目录时同时提交 `draftId` 和完整的 `selections`。保存直接使用测试快照，无需再次请求上游。只保存配置时省略这两个字段。返回 `{ server }`。 |
-| `POST /api/mcp/:id/refresh` | 提交 `{ revision }`，返回 `{ revision, discoveredAt, tools }`。 |
+| `POST /api/mcp/:id/refresh` | 提交 `{ revision }`，返回 `{ revision, discoveredAt, responsibilityStale, tools }`。 |
 | `POST /api/mcp/:id/tools/save` | 提交 `{ revision, selections }`，其中 `selections` 为当前目录的完整批准列表。返回 `{ revision, tools }`。 |
 | `POST /api/mcp/:id/health` | 提交 `{ revision }`，返回 `{ status, checkedAt, authBlocked }`。可以手动检查停用或认证受阻的服务。 |
 | `POST /api/mcp/:id/status` | 提交 `{ revision, enabled }`，返回 `{ server }`。 |
 | `POST /api/mcp/:id/delete` | 提交 `{ revision }`，返回 `{ id }`。 |
+
+服务职责可留空，最多 500 个 Unicode 码点。新服务和升级前的服务默认为空。保存时省略 `responsibility` 会保留原文，传空字符串可清除。仅修改职责时沿用原连接配置，无需重新测试、批准或授权。下轮聊天使用新内容。目录中工具的名称、定义或数量变化后，`responsibilityStale` 提醒核对已有职责，原文仍可编辑。修改或清除职责并保存后提醒消失。
+
+生成时仅将服务名称和当前目录中工具的名称、说明、参数摘要及有依据的读写信息发给生成模型池。包含未批准和待重新确认的工具，排除已消失的工具。不会调用业务工具，也不会发送备注、连接配置或原有职责。不要在名称、职责和工具说明中填写敏感信息。
+
+建议用 50–100 字写清核心业务对象、支持的操作和典型场景。字数仅供参考。合并相近能力，省去服务名和套话。例如，工具只能查询出库单时，可写「按单号查询出库单详情，供发货时核对」，不要加上入库查询或办理出库。请核对建议并按需修改，确认保存后才生效。
+
+草稿失效时返回 `409 MCP_STALE`，请重新测试。已保存服务版本变化时也返回该错误，请核对最新目录。空目录返回 `422 MCP_EMPTY_CATALOG`，未启用生成模型返回 `503 MCP_MODEL_UNAVAILABLE`，模型失败或建议无效返回 `502 MCP_GENERATION_FAILED`。均可保留手动编辑的内容。
+
+普通聊天只为本次请求提供的工具附上服务标签，按服务编号汇总一份目录，同名工具也可区分。目录仅供选择工具，不授予权限。变更仍需逐项确认。测试、刷新和聊天都不会自动生成职责。
+
+聊天提示要求模型按工具实际范围逐项处理用户的需求，只做必要的调用。只问当前详情时不附查历史记录。同时要求查出库单和物流进度时，即使分属两个服务也要查全。若物流查询需要运单号，先从出库单中核实运单号再查物流。若有多个运单且无法确定用户指哪一个，先请用户澄清。
 
 每项选择为 `{ name, fingerprint, access?, personal?, risk?, attestedReadOnly? }`。沿用目录返回的名称和指纹。`readOnly` 为 `declared`、`attestation_required` 或 `blocked`。只有管理员明确勾选确认时才提交 `attestedReadOnly: true`，它是批准 `attestation_required` 工具的必要条件。`blocked` 表示不能作为只读工具批准。空数组表示不批准任何工具。草稿有效期为 10 分钟，由发起测试的管理员使用一次。同一目标的更新测试会替换旧草稿。草稿过期、配置变化或指纹不符返回 `409 MCP_STALE`。
 
@@ -867,7 +883,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 变更必须允许写入并提交 `access: "write"` 及 `risk: "R1"` 或 `"R2"`。变更强制使用个人连接。显式破坏性工具和更高风险级别不可用。只读确认不会授权变更。若工具声明了 `helpers`，还须在同一服务中逐项批准其中的预览、回执工具为个人读取。上游账号必须有对应权限。
 
-`server` 包含 `id, revision, name, notes, endpoint, enabled, auth, oauth, oauthHours, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
+`server` 包含 `id, revision, name, responsibility, responsibilityStale, notes, endpoint, enabled, auth, oauth, oauthHours, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
 
 高级选项的缺省值为 `connectMs: 10000`、`executionMs: 30000`、`callsPerTurn: null`、`consecutiveFailures: null`、`resultBytes: 32768`、`dailyLimit: null`、`monthlyLimit: null`、`healthIntervalSeconds: null`、`healthDailyLimit: 24`。连接时限范围为 100–30000 毫秒，执行时限为 100–120000 毫秒，结果上限为 1024–32768 字节。非空检查间隔为 900–604800 秒，检查每日限额为 1–96 次。
 

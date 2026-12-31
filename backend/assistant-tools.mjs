@@ -228,7 +228,7 @@ export function turnTools(question, options) {
   const protectedOffers = [...builtins.protectedOffers, ...remote.filter(offer => offer.resolveAction && options.tasks?.actions)];
   return {
     definitions, execute, offer, available, instructions, intent, links, requiresPage, reminderUnavailable, mcp,
-    protectedOffers, externalAccess: mcp?.describeAccess?.(options.onTaskPlan ? protectedOffers : []),
+    protectedOffers,
     taskResultSchemas: () => ({ ...builtins.taskResultSchemas(),
       ...Object.fromEntries(remote.filter(offer => offer.resultSchema && !offer.resolveAction)
         .map(offer => [offer.definition.name, offer.resultSchema])) }),

@@ -6,12 +6,14 @@ from disposable_postgres import isolated_database, migrate, uri
 
 def test_mcp_catalog_and_call_invariants(pg_options):
     with psycopg.connect(uri(pg_options), autocommit=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0029_account_session_revocation",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0030_mcp_and_sessions",)
         server, enabled, revision, execution, cadence = db.execute("""
             INSERT INTO mcp_servers(name, endpoint) VALUES ('weather', 'https://weather.example.org/mcp')
             RETURNING id, enabled, revision, execution_revision, health_interval_seconds
         """).fetchone()
         assert (enabled, revision, execution, cadence) == (False, 1, 1, None)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            db.execute("UPDATE mcp_servers SET responsibility=%s WHERE id=%s", ["🌐" * 501, server])
         tool, state = db.execute("""
             INSERT INTO mcp_tools(server_id, remote_name, definition, fingerprint)
             VALUES (%s, 'lookup', '{}', 'fixture') RETURNING id, state
@@ -40,6 +42,42 @@ def test_mcp_catalog_and_call_invariants(pg_options):
         assert db.execute("SELECT COUNT(*) FROM mcp_calls WHERE server_id = %s", [server]).fetchone() == (1,)
 
 
+@pytest.mark.parametrize("source", ["0027_mcp_responsibility", "0029_account_session_revocation"])
+def test_merge_preserves_existing_service_and_revokes_web_sessions(pg_cluster, source):
+    with isolated_database(pg_cluster, "template0") as options:
+        migrate(options, source)
+        with psycopg.connect(uri(options), autocommit=True) as db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(source,)]
+            db.execute("INSERT INTO mcp_servers(name,endpoint) VALUES ('orders','https://orders.example.test/mcp')")
+            owner = db.execute("""
+                INSERT INTO console_accounts(email,password_hash) VALUES ('member@example.test','fixture') RETURNING id
+            """).fetchone()[0]
+            session = """
+                INSERT INTO console_sessions(token_hash,account_id,credential_version,last_active_at,expires_at)
+                SELECT %s,id,credential_version,now(),now()+interval '1 hour' FROM console_accounts WHERE id=%s
+            """
+            token = bytes(32)
+            if source == "0027_mcp_responsibility":
+                db.execute("UPDATE mcp_servers SET responsibility='查询订单', responsibility_stale=true")
+                expected = ("查询订单", True, 720)
+            else:
+                db.execute("UPDATE mcp_servers SET oauth_hours=72")
+                db.execute("UPDATE console_session_policy SET hours=24")
+                db.execute(session, [token, owner])
+                expected = ("", False, 72)
+            migrate(options)
+            migrate(options)
+            assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0030_mcp_and_sessions",)]
+            assert db.execute("SELECT responsibility,responsibility_stale,oauth_hours FROM mcp_servers").fetchall() == [expected]
+            if source == "0027_mcp_responsibility":
+                db.execute(session, [token, owner])
+            else:
+                assert db.execute("SELECT hours FROM console_session_policy").fetchall() == [(24,)]
+            assert db.execute("SELECT token_hash,account_id FROM console_sessions").fetchall() == [(token, owner)]
+            db.execute("UPDATE console_accounts SET status='disabled' WHERE id=%s", [owner])
+            assert db.execute("SELECT count(*) FROM console_sessions").fetchone() == (0,)
+
+
 def test_profile_upgrade_preserves_existing_grants_without_inventing_an_identity(pg_cluster):
     with isolated_database(pg_cluster, "template0") as options:
         migrate(options, "0025_knowledge_history")
@@ -56,6 +94,7 @@ def test_profile_upgrade_preserves_existing_grants_without_inventing_an_identity
             """, [owner, server]).fetchone()
             migrate(options)
             migrate(options)
+            assert db.execute("SELECT responsibility,responsibility_stale FROM mcp_servers").fetchone() == ("", False)
             assert db.execute("""
                 SELECT account_id,server_id,grant_id,secret,expires_at,account_profile,access_expires_at,refresh_secret FROM mcp_grants
             """).fetchall() == [(*before, None, None, None)]

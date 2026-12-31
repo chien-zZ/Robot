@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual as equal } from 'node:util';
+import { serviceDirectory } from './mcp-directory.mjs';
 import { resultPathSchema, resultPathValue, validResultIndex, validResultKey } from './task-result-schema.mjs';
 import { hasToolEvidence, toolEvidenceData } from './tool-result.mjs';
 import { sourceInputIn } from './web-completion-scope.mjs';
@@ -54,7 +55,9 @@ function safe(value, depth = 0) {
   return Object.entries(value).every(([key, child]) => validResultKey(key) && !sensitive.test(key) && safeText(key) && safe(child, depth + 1));
 }
 
-function descriptor({ definition: { name, description = '', parameters }, resultSchema }) {
+function descriptor(offer, directory) {
+  const { name, description = '', parameters } = directory.describe(offer);
+  const { resultSchema } = offer;
   return { name, description, parameters, ...(resultSchema && { resultSchema }) };
 }
 
@@ -363,9 +366,13 @@ export async function verifyEffect({ goal, write, args, returned, before, reads,
   const offers = reads.filter(offer => offer.effect === 'read' && offer !== write);
   if (!offers.length) return;
   const context = { goal, write, args, returned, before };
-  const base = { goal, write: descriptor(write), args, returned,
-    before: before.map(row => ({ offer: descriptor(row.offer), args: row.args, data: row.data })) };
-  const choices = offers.map((offer, index) => ({ index, ...descriptor(offer) }));
+  const directory = serviceDirectory();
+  const base = { goal, write: descriptor(write, directory), args, returned,
+    before: before.map(row => ({ offer: descriptor(row.offer, directory), args: row.args, data: row.data })) };
+  const choices = offers.map((offer, index) => ({ index, ...descriptor(offer, directory) }));
+  const services = directory.entries().map(({ label, name, responsibility }) =>
+    ({ label, name: safeText(name) ? name : '', responsibility: safeText(responsibility) ? responsibility : '' }));
+  if (services.length) base.services = services;
   const plan = await decide(ask, select, { phase: 'select', ...base, reads: choices }, ['read', 'args', 'subject', 'test', 'expect'], signal);
   if (!validResultIndex(plan?.read)) return;
   const offer = offers[plan.read];
@@ -390,6 +397,7 @@ export async function verifyEffect({ goal, write, args, returned, before, reads,
     if (pending && equal(pendingData, fresh)) return { state: 'pending', offer, pass };
     const canRetry = pass < maxPasses;
     const material = { phase: 'assess', goal, args, write: base.write, read: choices[plan.read], plan, fresh, ...fields, pass, canRetry };
+    if (services.length) material.services = services;
     const packet = await decide(ask, context.issuedReference ? assessIssued : assess, material, keys, signal);
     const verdict = decode(packet, fields, canRetry);
     if (!verdict || !witness(verdict, plan, fresh, offer, context) || !Object.hasOwn(fields.witnesses, verdict.path.at(-1))) return;
