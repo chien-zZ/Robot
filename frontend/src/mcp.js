@@ -306,7 +306,7 @@ function createDetailHandlers(ctx) {
   };
 }
 
-function renderEmptyServersPanel(state, openForm) {
+function renderEmptyServersPanel(ui, state, openForm) {
   const panel = el('section', null, 'panel empty-state mcp-empty');
   if (state.feedback.text) {
     const msg = el('p', state.feedback.text, 'mcp-feedback');
@@ -314,24 +314,32 @@ function renderEmptyServersPanel(state, openForm) {
     msg.setAttribute('role', 'status');
     panel.append(msg);
   }
+  const actions = el('div', null, 'actions');
+  actions.append(button('添加 MCP 服务', () => openForm('create'), 'primary'));
+  ui.dockRefresh?.(actions, { prepend: true });
   panel.append(
     el('h2', '还没有配置 MCP 服务'),
     el('p', '添加服务并逐项批准工具，供普通网页对话使用。写入操作需要用户连接个人账号并逐次确认。'),
-    button('添加 MCP 服务', () => openForm('create'), 'primary'),
+    actions,
   );
   return panel;
 }
 
-function buildWorkspaceShell(state, openForm, selectServer) {
+function buildWorkspaceShell(ui, state, openForm, selectServer) {
   const workspace = el('div', null, 'mcp-workspace');
   const listPanel = el('section', null, 'panel mcp-list-panel');
   const listHead = el('header', null, 'mcp-list-head');
   const listCopy = el('div', null, 'mcp-list-copy');
-  listCopy.append(el('h2', `MCP 服务 · ${state.servers.length}`), el('small', '仅普通网页问答可用'));
+  const listHeading = el('h2', `MCP 服务 · ${state.servers.length}`);
+  listHeading.id = 'mcp-list-title';
+  listCopy.append(listHeading, el('small', '仅普通网页问答可用'));
+  const listActions = el('div', null, 'mcp-list-actions');
   const addBtn = button('添加服务', () => openForm('create'), state.mode === 'create' ? 'secondary' : 'primary');
   addBtn.dataset.action = 'add-server';
   addBtn.disabled = state.mode === 'create';
-  listHead.append(listCopy, addBtn);
+  listActions.append(addBtn);
+  ui.dockRefresh?.(listActions, { prepend: true, describedBy: listHeading.id });
+  listHead.append(listCopy, listActions);
 
   const listWrap = el('div', null, 'mcp-server-list');
   for (const server of state.servers) {
@@ -344,6 +352,7 @@ function buildWorkspaceShell(state, openForm, selectServer) {
 }
 
 export async function mcp(ui) {
+  ui.setRefreshHidden?.(true);
   ui.view.replaceChildren(renderAdminLoading('MCP 服务', '正在加载 MCP 服务列表…'));
   let loaded;
   try {
@@ -412,6 +421,7 @@ async function mountWorkspace(ui, state) {
 
   let mainSlot = null;
   let activeFormSync = null;
+  let activeFormCleanup = null;
   const loaders = createDetailLoaders(ui, state, () => renderMain());
   const policyLoader = createPolicyLoader(ui, state, () => {
     if (state.mode === 'create' || state.mode === 'edit') activeFormSync?.(state.globalPolicy);
@@ -441,10 +451,14 @@ async function mountWorkspace(ui, state) {
 
   function renderMain(focusForm = false) {
     if (!mainSlot) return;
+    activeFormCleanup?.();
+    activeFormCleanup = null;
     if (state.mode === 'create' || state.mode === 'edit') {
-      const { form, focusFirst, syncGlobalPolicy } = createServerEditor(ctx);
+      const { form, focusFirst, syncGlobalPolicy, observeLayout, destroy } = createServerEditor(ctx);
       activeFormSync = syncGlobalPolicy;
+      activeFormCleanup = destroy;
       mainSlot.replaceChildren(form);
+      observeLayout?.();
       if (focusForm) focusFirst();
       return;
     }
@@ -455,16 +469,19 @@ async function mountWorkspace(ui, state) {
 
   function renderAll(focusForm = false) {
     if (!state.servers.length && state.mode === 'detail') {
+      activeFormCleanup?.();
+      activeFormCleanup = null;
       mainSlot = null;
       activeFormSync = null;
-      return root.replaceChildren(renderEmptyServersPanel(state, openForm));
+      return root.replaceChildren(renderEmptyServersPanel(ui, state, openForm));
     }
     if (!state.servers.length && state.mode === 'create') {
+      ui.undockRefresh?.({ hidden: true });
       mainSlot = el('div', null, 'mcp-solo');
       root.replaceChildren(mainSlot);
       return renderMain(focusForm);
     }
-    const shell = buildWorkspaceShell(state, openForm, selectServer);
+    const shell = buildWorkspaceShell(ui, state, openForm, selectServer);
     mainSlot = shell.mainSlot;
     root.replaceChildren(shell.workspace);
     renderMain(focusForm);

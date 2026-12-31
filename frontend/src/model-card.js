@@ -127,6 +127,7 @@ function renderCardHeader(item, index, total, primaryId, handlers) {
   const orderGroup = el('div', null, 'pool-card-order');
   const enabledSwitch = makeSwitch('启用', item.enabled, checked => {
     item.enabled = checked;
+    handlers.markPoolDirty?.();
     handlers.render();
   }, `启用候选 ${index + 1}`);
   const upBtn = button('上移', () => handlers.move(index, -1), 'quiet');

@@ -1,4 +1,4 @@
-import { button } from './ui.js';
+import { button, renderRefreshLabel } from './ui.js';
 import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
 import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
 import { mountAdminChrome } from './admin-chrome.jsx';
@@ -71,6 +71,7 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
 
 function resetGate() {
   generation++;
+  restoreRefreshButton();
   setNavOpen(false);
 }
 
@@ -298,10 +299,74 @@ async function fail(error, token = generation) {
   notice.append(' ', button('重试', load));
 }
 
-function pageContext({ view, pageActions, fresh, token, demo }) {
+const refreshBtn = $('#refresh');
+renderRefreshLabel(refreshBtn);
+let activeRefreshHandler = null;
+
+function setRefreshDescribedBy(id) {
+  if (!refreshBtn) return;
+  if (id) refreshBtn.setAttribute('aria-describedby', id);
+  else refreshBtn.removeAttribute('aria-describedby');
+}
+
+function restoreRefreshButton() {
+  const bar = $('#page-bar');
+  const tools = $('#page-bar-tools');
+  activeRefreshHandler = null;
+  document.documentElement?.style.removeProperty('--model-sticky-clearance');
+  if (refreshBtn && tools) {
+    refreshBtn.hidden = false;
+    refreshBtn.disabled = false;
+    refreshBtn.type = 'button';
+    refreshBtn.classList.remove('is-docked');
+    setRefreshDescribedBy('title');
+    if (refreshBtn.parentElement !== tools) tools.prepend(refreshBtn);
+  }
+  if (bar) delete bar.dataset.refreshDocked;
+}
+
+function pageContext({ view, pageActions, pageNav, fresh, token, demo }) {
   const failForToken = error => fail(error, token);
+  const dockRefresh = (target, { prepend = false, describedBy = '' } = {}) => {
+    if (!fresh() || !refreshBtn || !target) return;
+    const bar = $('#page-bar');
+    refreshBtn.hidden = false;
+    refreshBtn.type = 'button';
+    refreshBtn.classList.add('is-docked');
+    setRefreshDescribedBy(describedBy);
+    if (prepend) target.prepend(refreshBtn);
+    else target.append(refreshBtn);
+    if (bar) bar.dataset.refreshDocked = 'true';
+  };
+  const setRefreshHidden = hidden => {
+    if (!fresh() || !refreshBtn) return;
+    refreshBtn.hidden = Boolean(hidden);
+  };
+  const setRefreshHandler = handler => {
+    if (!fresh()) return;
+    activeRefreshHandler = typeof handler === 'function' ? handler : null;
+  };
+  const setRefreshBusy = busy => {
+    if (!fresh() || !refreshBtn) return;
+    refreshBtn.disabled = Boolean(busy);
+  };
+  const undockRefresh = ({ hidden = false } = {}) => {
+    if (!fresh()) return;
+    const tools = $('#page-bar-tools');
+    const bar = $('#page-bar');
+    if (refreshBtn && tools) {
+      refreshBtn.hidden = hidden;
+      refreshBtn.disabled = false;
+      refreshBtn.classList.remove('is-docked');
+      setRefreshDescribedBy('title');
+      if (refreshBtn.parentElement !== tools) tools.prepend(refreshBtn);
+    }
+    if (bar) delete bar.dataset.refreshDocked;
+  };
   return {
-    view, pageActions, fresh, reload: load, fail: failForToken,
+    view, pageActions, pageNav, fresh, reload: load, fail: failForToken,
+    dockRefresh, setRefreshHidden, setRefreshHandler, setRefreshBusy, undockRefresh,
+    account: currentAccount,
     isDemoAdmin: demo,
     chatUrl: authGate.getConfig().chatUrl || '',
     adminUrl: authGate.getConfig().adminUrl || '',
@@ -322,12 +387,17 @@ async function load() {
   const notice = $('#notice');
   notice.textContent = '';
   delete notice.dataset.tone;
+  const pageNav = $('#page-subnav');
+  pageNav?.replaceChildren();
   const pageActions = $('#context-actions');
   pageActions.replaceChildren();
+  restoreRefreshButton();
   const view = $('#view');
   if (demo && !demoPages.has(page)) {
     authGate.showApp();
     $('#title').textContent = pages[page];
+    document.title = `${pages[page]} · 回声管理台`;
+    if (refreshBtn) refreshBtn.hidden = true;
     for (const link of document.querySelectorAll('#masthead-drawer nav a')) link.removeAttribute('aria-current');
     renderDemoForbidden({ view }, pages[page]);
     return fresh();
@@ -338,11 +408,12 @@ async function load() {
     if (!fresh()) return;
     authGate.showApp();
     $('#title').textContent = pages[page];
+    document.title = `${pages[page]} · 回声管理台`;
     for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    const ui = pageContext({ view, pageActions, fresh, token, demo });
+    const ui = pageContext({ view, pageActions, pageNav, fresh, token, demo });
     view.replaceChildren();
     if (page === 'demo') await demoOverview(ui);
     else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
@@ -354,6 +425,11 @@ async function load() {
     return fresh();
   } catch (error) {
     if (fresh()) {
+      const keepInlineRefresh = error.status === 403 && page === 'model' && pageNav?.contains(refreshBtn);
+      if (!keepInlineRefresh) {
+        restoreRefreshButton();
+        if (refreshBtn) refreshBtn.hidden = true;
+      }
       if (view.textContent === '正在加载…') view.replaceChildren();
       if ($('#shell').hidden && error.status !== 401 && error.status !== 403) {
         authGate.showApp();
@@ -363,7 +439,11 @@ async function load() {
   }
 }
 
-$('#refresh').onclick = load;
+$('#refresh').onclick = () => {
+  if (refreshBtn?.disabled) return;
+  if (activeRefreshHandler) return activeRefreshHandler();
+  return load();
+};
 $('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 $('#nav-backdrop')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 for (const link of document.querySelectorAll('#masthead-drawer nav a')) {

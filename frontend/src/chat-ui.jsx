@@ -5,6 +5,7 @@ import { Prompts, Sender, Welcome } from '@ant-design/x';
 import { ECHO_LOGO_URL } from './brand.js';
 import { EchoThemeProvider } from './theme-provider.jsx';
 import { SiteChrome } from './site-header.jsx';
+import { CONNECTIONS_TITLE } from './chat-account-modals.jsx';
 import { ChatSidebar } from './chat-sidebar.jsx';
 import { CitationPreviewView } from './chat-citation.jsx';
 import { ActionApprovalPortals } from './chat-action.jsx';
@@ -169,13 +170,27 @@ function ChatWorkspacePortals({
   messagesEl, composerEl, citationEl, drawerEl, headerToolsEl, formRef,
   glyphs, state, signedIn, citationActive, travelDemo, sessionKey,
   onSubmit, onCancel, onRetryHistory, onRetryThreads, onChangeInput,
-  onCitationBack, onCitationRetry, travel, actions,
+  onCitationBack, onCitationRetry, onAccountAction, travel, actions,
 }) {
   const travelExt = travelDemo ? state.travelExt : null;
   const TaskPortals = travelExt?.TaskPortals || null;
   const HeaderWidget = travelExt?.HeaderWidget || null;
+  const canOpenConnections = Boolean(signedIn && !citationActive && state.account?.id && !isTemporaryAccount(state.account));
+  const openConnections = canOpenConnections ? () => onAccountAction('connections') : null;
   return (
     <>
+      {headerToolsEl && openConnections ? createPortal(
+        <Button
+          type="default"
+          size="small"
+          className="chat-header-tool-btn connections-entry-btn"
+          data-entry="connections"
+          onClick={openConnections}
+        >
+          {CONNECTIONS_TITLE}
+        </Button>,
+        headerToolsEl,
+      ) : null}
       {messagesEl && !state.hasTurns && !state.showEmpty ? createPortal(
         <HistoryStateView state={state} onRetry={onRetryHistory} onRetryThreads={onRetryThreads} />,
         messagesEl,
@@ -195,6 +210,7 @@ function ChatWorkspacePortals({
         busy={state.busy}
         historyLoading={state.historyState === 'loading'}
         actions={actions}
+        onOpenConnections={openConnections}
       />
       {TaskPortals && HeaderWidget ? (
         <>

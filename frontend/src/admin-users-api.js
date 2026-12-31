@@ -1,6 +1,9 @@
 import { requestJson } from './http.js';
 
 export const USER_EVENTS_PAGE_SIZE = 20;
+export const USER_LIST_PAGE_SIZES = [20, 50, 100];
+
+const normalizeRoleValue = value => (value === 'admin' || value === 'user' ? value : null);
 
 function normalizeUser(item) {
   if (!item || typeof item !== 'object') return null;
@@ -24,19 +27,70 @@ function normalizeEvent(item) {
     kind: typeof item.kind === 'string' ? item.kind : '',
     occurredAt: typeof item.occurredAt === 'string' ? item.occurredAt : '',
     actorEmail: typeof item.actorEmail === 'string' ? item.actorEmail : null,
+    fromRole: normalizeRoleValue(item.fromRole),
+    toRole: normalizeRoleValue(item.toRole),
   };
 }
 
-export async function fetchAdminUsers(signal) {
-  const data = await requestJson('/api/admin/users', { signal });
+function buildUsersSearchParams(query = {}) {
+  const params = new URLSearchParams();
+  if (typeof query.q === 'string' && query.q.trim()) params.set('q', query.q.trim());
+  if (query.role === 'admin' || query.role === 'user') params.set('role', query.role);
+  if (query.status === 'active' || query.status === 'disabled') params.set('status', query.status);
+  if (typeof query.login === 'string' && query.login) {
+    params.set('login', query.login);
+    if (query.login === 'custom') {
+      if (query.from) params.set('from', query.from);
+      if (query.to) params.set('to', query.to);
+    }
+  }
+  if (query.page != null) params.set('page', String(query.page));
+  if (query.pageSize != null) params.set('pageSize', String(query.pageSize));
+  if (query.sort) params.set('sort', query.sort);
+  if (query.order) params.set('order', query.order);
+  return params;
+}
+
+export async function fetchAdminUsers(queryOrSignal = {}, maybeOptions = {}) {
+  const isLegacySignal = queryOrSignal && (typeof queryOrSignal.aborted === 'boolean' || queryOrSignal instanceof AbortSignal);
+  const query = isLegacySignal ? {} : (queryOrSignal || {});
+  const signal = isLegacySignal ? queryOrSignal : (query.signal ?? maybeOptions.signal);
+  const params = buildUsersSearchParams(query);
+  const qs = params.toString();
+  const path = qs ? `/api/admin/users?${qs}` : '/api/admin/users';
+  const data = await requestJson(path, { signal });
   if (!Array.isArray(data?.users)) {
     throw Error('用户列表返回格式异常，请稍后重试。');
   }
-  return data.users.map(normalizeUser).filter(Boolean);
+  const users = data.users.map(normalizeUser).filter(Boolean);
+  if (isLegacySignal) return users;
+  const pageSize = Number.isInteger(data.pageSize) ? data.pageSize : Number(query.pageSize || 20);
+  const page = Number.isInteger(data.page) ? data.page : Number(query.page || 1);
+  const total = Number.isInteger(data.total) ? data.total : users.length;
+  return { users, total, page, pageSize };
 }
 
-export async function fetchAdminUserEvents(userId, { before = null, limit = USER_EVENTS_PAGE_SIZE, signal } = {}) {
+export async function createAdminUser({ email, role = 'user', temporaryPassword }, signal) {
+  const data = await requestJson('/api/admin/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, role, temporaryPassword }),
+    signal,
+  });
+  const user = normalizeUser(data?.user);
+  if (!user) throw Error('创建账号返回格式异常，请稍后重试。');
+  return user;
+}
+
+export async function fetchAdminUserEvents(
+  userId,
+  { group = 'changes', kind = '', from = '', to = '', before = null, limit = USER_EVENTS_PAGE_SIZE, signal } = {},
+) {
   const params = new URLSearchParams({ limit: String(limit) });
+  if (group) params.set('group', group);
+  if (kind) params.set('kind', kind);
+  if (from) params.set('from', from);
+  if (to) params.set('to', to);
   if (before) params.set('before', before);
   const path = `/api/admin/users/${encodeURIComponent(userId)}/events?${params.toString()}`;
   const data = await requestJson(path, { signal });

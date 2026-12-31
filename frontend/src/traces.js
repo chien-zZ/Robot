@@ -1,7 +1,12 @@
 import { api, button, element as el, scrollRegion } from './ui.js';
 import { enhanceSelect, icon } from './select.js';
 import { formatTraceEventDetails, renderTraceExecution } from './trace-execution-view.js';
-import { isReviewEvent, statuses as reviewStatuses } from './review-format.js';
+import {
+  isConfigSkipped,
+  isGenerationCheckEvent,
+  isReviewEvent,
+  statuses as reviewStatuses,
+} from './review-format.js';
 import {
   ATTEMPT_STATUS_TONES,
   AUDIT_VERDICT_LABELS,
@@ -53,7 +58,10 @@ function traceStatusTone(key, { delivery = false } = {}) {
 }
 
 function eventStatusLabel(event) {
-  if (event.stage.startsWith('review.')) return reviewStatuses.get(event.status) ?? '未知判定';
+  if (event.stage.startsWith('review.')) {
+    if (isConfigSkipped(event)) return '按配置跳过';
+    return reviewStatuses.get(event.status) ?? '未知判定';
+  }
   if (event.stage === 'audit') return knownLabel(AUDIT_VERDICT_LABELS, event.status, '未知判定');
   if (isReviewEvent(event)) return knownLabel(statuses, event.status, '未知状态');
   if (event.stage === 'mcp.attempt') {
@@ -236,15 +244,18 @@ function eventBody(traceId, event, fresh) {
   return section;
 }
 
-async function timeline({ view, fresh, isDemoAdmin = false }, query, id) {
+async function timeline({ view, fresh, isDemoAdmin = false, dockRefresh }, query, id) {
   const back = new URLSearchParams(query);
   back.delete('trace');
   const backLink = link('返回请求列表', back);
   backLink.className = 'back-link';
   backLink.prepend(icon('M10 3.5L5.5 8 10 12.5', 'back-chevron', 15));
+  const detailBar = el('div', null, 'trace-detail-bar');
+  detailBar.append(backLink);
+  dockRefresh?.(detailBar, { describedBy: 'title' });
   const loading = el('p', '正在加载请求时间线…');
   loading.setAttribute('role', 'status');
-  view.append(backLink, loading);
+  view.append(detailBar, loading);
   const request = await api('traces/' + encodeURIComponent(id));
   if (!fresh()) return;
   loading.remove();
@@ -263,7 +274,9 @@ async function timeline({ view, fresh, isDemoAdmin = false }, query, id) {
   for (const event of request.events) {
     const row = el('li');
     const statusText = eventStatusLabel(event);
-    const stage = reviewStages.get(event.stage) ?? (event.stage.startsWith('review.') ? '审核' : event.stage);
+    const stage = isGenerationCheckEvent(event)
+      ? (event.stage === 'review.check' ? '核对项' : '核对结论')
+      : (reviewStages.get(event.stage) ?? (event.stage.startsWith('review.') ? '审核' : event.stage));
     const title = el('strong');
     if (isReviewEvent(event)) {
       row.className = 'trace-event-review';
@@ -278,8 +291,9 @@ async function timeline({ view, fresh, isDemoAdmin = false }, query, id) {
     events.append(row);
     if (isReviewEvent(event)) {
       const meta = el('small', null, 'trace-review-details');
-      for (const text of details) meta.append(el('span', text));
-      if (details.length) row.append(meta);
+      const items = isConfigSkipped(event) ? details.filter(text => text !== statusText) : details;
+      for (const text of items) meta.append(el('span', text));
+      if (items.length) row.append(meta);
       continue;
     }
     if (details.length) row.append(el('small', details.join(' · ')));
@@ -305,16 +319,25 @@ export async function traces(ui, query) {
   const { view, fresh, fail, isDemoAdmin = false } = ui;
   if (query.has('trace')) {
     try { await timeline(ui, query, query.get('trace')); }
-    catch (error) { if (fresh()) { view.querySelector('[role=status]')?.remove(); fail(error); } }
+    catch (error) {
+      if (fresh()) {
+        ui.undockRefresh?.({ hidden: true });
+        view.querySelector('[role=status]')?.remove();
+        fail(error);
+      }
+    }
     return;
   }
   if (isDemoAdmin) {
     view.append(el('p', '当前仅展示本人临时访问产生的请求追踪；候选标识与原始正文已脱敏隐藏。', 'demo-trace-note'));
   }
   view.append(filterForm(query));
+  const statusBar = el('div', null, 'trace-status-bar');
   const state = el('p', '正在查询请求…');
   state.setAttribute('role', 'status');
-  view.append(state);
+  statusBar.append(state);
+  ui.dockRefresh?.(statusBar, { describedBy: 'title' });
+  view.append(statusBar);
   try {
     const { rows, next } = await api('traces?' + query);
     if (!fresh()) return;
@@ -336,5 +359,11 @@ export async function traces(ui, query) {
       paging.append(link('下一页', params));
     }
     view.append(paging);
-  } catch (error) { if (fresh()) { state.remove(); fail(error); } }
+  } catch (error) {
+    if (fresh()) {
+      ui.undockRefresh?.({ hidden: true });
+      statusBar.remove();
+      fail(error);
+    }
+  }
 }

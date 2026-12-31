@@ -379,7 +379,7 @@ function postReadInventory(goal, steps, offered, declared = []) {
   return items;
 }
 
-async function checkedSynthesis(client, state, options, steps, outcomes, session, parsed, status) {
+async function checkedSynthesis(client, state, options, steps, outcomes, session, parsed, status, notice) {
   if (!options.checkpoint) return parsed;
   const goal = options.taskGoal;
   const inventory = options.observed ? postReadInventory(goal, steps, state.offered, options.completionInventory)
@@ -422,12 +422,12 @@ async function checkedSynthesis(client, state, options, steps, outcomes, session
     new Set(inventory.filter(item => item.step && !prerequisites.has(item.step)).map(item => item.step)).size > 1;
   const review = completionReview(client, state, options, { goal, inventory, bind, plan: steps, ledger,
     requiresCoverage, rules: options.rules, validateEvidence: session && (signal => session.validateDispatch('knowledge_answer', signal)) });
-  if (!options.completionInventory) {
+  if (!options.completionInventory && !(options.independentReview && review.requiresCoverage)) {
     if (session) return { ...parsed, completionReview: review };
     options.onCompletionReview?.(review);
     return parsed;
   }
-  const text = await review.recover(parsed.text);
+  const text = await review.recover(parsed.text, undefined, undefined, notice);
   if (text === parsed.text) return parsed;
   return { ...parsed, text, ...(parsed.protocol === 'responses' && { output: [] }) };
 }
@@ -476,7 +476,7 @@ export async function runTaskExecution(client, state, batches, options, handlers
   const session = grounding();
   const notice = done === steps.length ? '' : `任务部分完成（${done}/${steps.length} 步）。\n\n`;
   const finish = async parsed => {
-    const checked = await checkedSynthesis(client, state, options, steps, outcomes, session, parsed, status);
+    const checked = await checkedSynthesis(client, state, options, steps, outcomes, session, parsed, status, session ? '' : notice);
     if (!parsed) return checked.display;
     return session ? prepareGrounding(checked.text, status, checked.completionReview) : notice + render(checked);
   };

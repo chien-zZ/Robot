@@ -74,12 +74,6 @@
   gap: .5rem;
 }
 
-.case-rail-code {
-  font-size: .76rem;
-  font-weight: 700;
-  color: var(--accent);
-}
-
 .case-rail-date {
   font-size: .72rem;
   color: var(--text-tertiary);
@@ -112,7 +106,6 @@
   color: var(--text-secondary);
 }
 
-.case-rail-item.is-active .case-rail-code,
 .case-rail-item.is-active .case-rail-date {
   color: var(--on-accent);
   opacity: .88;
@@ -146,14 +139,6 @@
   align-items: center;
   gap: .625rem;
   flex-wrap: wrap;
-}
-
-.case-code {
-  padding: .15rem .5rem;
-  border-radius: var(--radius-sm);
-  background: var(--selected-bg);
-  color: var(--accent);
-  font-weight: 700;
 }
 
 .case-channel {

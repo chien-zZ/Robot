@@ -43,7 +43,7 @@ export function pairedKnowledgeEvidence(items, protocol, id) {
   return data.evidence;
 }
 
-export function durableReview(t, answer, { signal, mcp, policy, viewer = { assertAccess() {} } } = {}) {
+export function durableReview(t, answer, { signal, mcp, policy, viewer = { assertAccess() {} }, settings = reply, progress } = {}) {
   const events = [], saved = [];
   let reviewed = 0;
   const query = async (sql, params) => {
@@ -57,13 +57,13 @@ export function durableReview(t, answer, { signal, mcp, policy, viewer = { asser
   const runtime = replyRuntime({ query, connect: async () => ({ query, release() {} }) });
   t.after(() => runtime.close());
   const modelTurn = createModelTurn(signal, policy);
-  const turn = { modelTurn, signal: modelTurn.signal, memory: { id: 'request' }, completeSaved: assert.fail,
+  const turn = { modelTurn, progress, signal: modelTurn.signal, memory: { id: 'request' }, completeSaved: assert.fail,
     delta: value => events.push(['delta', value]), step: value => events.push(['step', value]),
     allowReviewedDelta: () => { reviewed++; },
     correct: () => events.push(['correction']),
     block() { events.push(['replace', safetyNotice]); throw problem(422, safetyNotice); },
   };
-  const handler = runtime.handler({ reply }, (text, _config, ...args) => answer(text, ...args), reviewReply);
+  const handler = runtime.handler({ reply: settings }, (text, _config, ...args) => answer(text, ...args), reviewReply);
   return { events, saved, modelTurn, reviewed: () => reviewed, ask: text => handler({ platform: 'web', account: 'web', kind: 'friend',
     chat: 'reader', sender: 'reader', id: 'request', text, turn, webReserved: true, knowledgeHandoff: viewer, mcp },
   value => events.push(['send', value])) };

@@ -1,0 +1,160 @@
+/* Narrow & Touch Responsive Rules for Formal Accounts Workspace */
+@media (pointer: coarse), (max-width: 48rem) {
+  .accounts-workspace .accounts-row-btn,
+  .accounts-workspace .accounts-copy-btn,
+  .accounts-workspace .accounts-filter-toggle,
+  .accounts-row-menu .accounts-menu-item,
+  .accounts-workspace .accounts-page-btn {
+    min-height: max(2.75rem, 44px);
+  }
+}
+
+@media (max-width: 52rem) {
+  .accounts-head-actions {
+    flex: none;
+  }
+  .accounts-filters {
+    display: grid;
+    gap: var(--space-sm);
+  }
+  .accounts-search-row {
+    min-width: 0;
+  }
+  .accounts-filter-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: .3rem;
+    flex: none;
+    padding-inline: .75rem;
+    font-size: .85rem;
+  }
+  .accounts-filter-toggle[aria-expanded="true"] {
+    border-color: var(--accent);
+    background: var(--selected-bg);
+    color: var(--accent);
+  }
+  .accounts-narrow-sort {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
+  }
+  .accounts-narrow-sort-label {
+    flex: none;
+    font-size: .84rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .accounts-narrow-sort .select-box {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .accounts-filter-panel[data-open="false"] {
+    display: none;
+  }
+  .accounts-filter-panel[data-open="true"] {
+    display: grid;
+    gap: var(--space-sm);
+    padding: .75rem;
+    border-radius: var(--radius-lg);
+    background: var(--bg-base);
+  }
+  .accounts-filter-selects {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-sm);
+  }
+  .accounts-filter-selects .select-box {
+    min-width: 0;
+    width: 100%;
+  }
+  .accounts-filter-selects .select-box:last-child {
+    grid-column: 1 / -1;
+  }
+  .accounts-filter-panel .accounts-custom-dates {
+    padding: .5rem 0 0;
+    background: transparent;
+    border-block-start: 1px solid var(--separator);
+    border-radius: 0;
+  }
+  .accounts-table-wrap {
+    overflow-x: visible;
+  }
+  .accounts-table,
+  .accounts-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .accounts-table thead {
+    display: none;
+  }
+  .accounts-table tbody {
+    display: grid;
+    gap: var(--space-sm);
+  }
+  .accounts-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: .4rem var(--space-sm);
+    padding: .875rem;
+    border-radius: var(--radius-lg);
+    background: var(--bg-base);
+  }
+  .accounts-table tbody tr.is-self {
+    background: color-mix(in srgb, var(--selected-bg) 55%, var(--bg-base));
+  }
+  .accounts-table tbody tr:hover td,
+  .accounts-table tbody tr.is-self td,
+  .accounts-table tbody tr.is-self:hover td {
+    background: transparent;
+  }
+  .accounts-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+  }
+  .accounts-email-cell {
+    grid-column: 1 / -1;
+    width: auto;
+  }
+  .accounts-email-btn {
+    white-space: normal;
+  }
+  .accounts-email-text {
+    overflow-wrap: break-word;
+  }
+  .accounts-role-cell {
+    grid-column: 1;
+    font-size: .84rem;
+  }
+  .accounts-status-cell {
+    grid-column: 2;
+    justify-self: end;
+  }
+  .accounts-login-cell {
+    grid-column: 1;
+    font-size: .82rem;
+    white-space: normal;
+  }
+  .accounts-login-cell::before {
+    content: "最近登录：";
+    color: var(--text-tertiary);
+  }
+  .accounts-actions-cell {
+    grid-column: 2;
+    justify-self: end;
+    text-align: end;
+  }
+  .accounts-row-actions.is-desktop {
+    display: none;
+  }
+  .accounts-row-actions.is-narrow {
+    display: inline-flex;
+  }
+  .accounts-workspace .accounts-narrow-menu-btn {
+    padding-inline: .875rem;
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+}

@@ -1,4 +1,4 @@
-import { button, element as el, scrollRegion } from './ui.js';
+import { button, element as el, refreshButton, scrollRegion } from './ui.js';
 import { confirmation } from './confirmation.js';
 import {
   deleteDocument,
@@ -64,7 +64,9 @@ function setNotice(notice) {
   }
   node.dataset.tone = payload.tone || 'success';
   node.append(payload.text);
-  if (payload.actionLabel && payload.onAction) {
+  if (payload.refreshAction && payload.onAction) {
+    node.append(' ', refreshButton(payload.onAction, { className: 'secondary kb-inline-retry', describedBy: 'title' }));
+  } else if (payload.actionLabel && payload.onAction) {
     node.append(' ', button(payload.actionLabel, payload.onAction, 'secondary kb-inline-retry'));
   }
 }
@@ -300,7 +302,7 @@ function createMoveRunner({ ui, workspace, folderId, state, selection, syncSelec
       if (failure.status === 401) { ui.fail(failure); return; }
       setNotice({
         text: failure.message, tone: 'error',
-        actionLabel: failure.status === 409 ? '刷新列表' : '', onAction: () => ui.reload(),
+        refreshAction: failure.status === 409, onAction: () => ui.reload(),
       });
     } finally {
       state.busyMove = false;
@@ -400,6 +402,7 @@ function mountLibraryWorkspace({ ui, data, folderId, state, navigate, refreshWit
   const dialogs = createLibraryDialogs({ ui, folderId, state, selection, refreshWithNotice });
 
   if (data.can_write) {
+    ui.setRefreshHidden?.(false);
     ui.pageActions.append(
       button('新建文件夹', () => dialogs.folder.openCreate(folderId)),
       button('批量导入', () => dialogs.batch.open(folderId, folderPathText)),
@@ -466,10 +469,16 @@ function mountLibraryWorkspace({ ui, data, folderId, state, navigate, refreshWit
     browserPanel, folderId, selection, getOrdered, isBusy: () => state.busyMove,
     onMove: (items, targetId, targetLabel) => executeMove(items, targetId, targetLabel),
   });
-  browserPanel.append(
-    renderBreadcrumbs(data.breadcrumbs, { onNavigate: nextId => navigate(nextId), canWrite: data.can_write, drag }),
-    searchBar, selectionBar.el, clipboardBar.el, listWrap,
-  );
+  const breadcrumbs = renderBreadcrumbs(data.breadcrumbs, {
+    onNavigate: nextId => navigate(nextId), canWrite: data.can_write, drag,
+  });
+  let browserHead = breadcrumbs;
+  if (!data.can_write && ui.dockRefresh) {
+    browserHead = el('div', null, 'kb-browser-head');
+    browserHead.append(breadcrumbs);
+    ui.dockRefresh(browserHead, { describedBy: 'title' });
+  }
+  browserPanel.append(browserHead, searchBar, selectionBar.el, clipboardBar.el, listWrap);
 
   const renderDetail = () => detailPanel.replaceChildren(...buildDetailContent({
     ui, doc: state.selectedDoc, totalDocs: data.documents.length,
@@ -542,6 +551,7 @@ export async function knowledge(ui, query = new URLSearchParams()) {
     if (notice) setNotice(notice);
   };
 
+  ui.setRefreshHidden?.(true);
   ui.view.replaceChildren(renderLibraryLoading());
   let data;
   try {
@@ -554,6 +564,7 @@ export async function knowledge(ui, query = new URLSearchParams()) {
       if (!ui.fresh()) return;
       setNotice('');
     }
+    ui.setRefreshHidden?.(true);
     ui.view.replaceChildren(renderLibraryError(error, {
       folderId, onRetry: () => ui.reload(), onRoot: () => navigate(null),
     }));

@@ -279,7 +279,7 @@ def consolidated(state, project, port):
     upgrade_console(initialize=True)
     password = json.loads(settings.read_text(encoding="utf-8"))["databasePassword"]
     options = dict(host="127.0.0.1", port=port, user="postgres", password=password, autocommit=True)
-    head = "0026_mcp_account_profile"
+    head = "0027_account_audit"
     archive, = (state / "backups").glob(f"managed-*/{head}.dump")
     stamp = archive.stat().st_mtime_ns
     with psycopg.connect(dbname=canonical, **options) as db:

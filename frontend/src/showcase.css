@@ -307,13 +307,6 @@
   min-width: 0;
 }
 
-.feature-num {
-  font-size: .78rem;
-  font-weight: 650;
-  color: var(--accent);
-  flex: none;
-}
-
 .feature-card h3 {
   margin: 0;
   font-size: 1.02rem;

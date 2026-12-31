@@ -108,12 +108,12 @@ for (const protocol of ['chat', 'responses']) {
       return packet(protocol, deliveryPacket(material), [], { stream: false });
     });
     const web = durableReview(t, (text, history, rules, turn) =>
-      model.answer(text, history, rules, { ...turn, localToolRegistrations: regs }), { policy: { generationRequests: 2 } });
+      model.answer(text, history, rules, { ...turn, localToolRegistrations: regs }), { policy: { generationRequests: 3 } });
     await web.ask(question);
     assert.deepEqual(run.mock.calls.map(call => call.arguments[0]), [{ cabinet: '北柜' }, { cabinet: '南柜' }]);
     assert.deepEqual(check.mock.calls.map(call => call.arguments[0]), [{ count: 7 }]);
     assert.equal(write.mock.callCount(), 0);
-    assert.deepEqual(web.modelTurn.budget.snapshot(), { model_calls: 4, model_limit: 2 });
+    assert.deepEqual(web.modelTurn.budget.snapshot(), { model_calls: 4, model_limit: 3 });
     assert.deepEqual(web.events.filter(([type]) => type === 'send'),
       [['send', '任务部分完成（2/5 步）。\n\n北柜核对为 7，南柜缺少读数。']]);
   });
@@ -209,7 +209,7 @@ test('independent capabilities run concurrently within the bound and keep dispat
   const plan = graph(names.map((name, index) => step(`read-${index}`, name)));
   const model = fixture(t, protocol, undefined, (_, index) => index === 0 ? proposal(protocol, plan)
     : packet(protocol, '已取得读数。', [], { stream: false }));
-  const loop = toolLoop({ toolDispatches: 7, toolBatches: 1, generationRequests: 2 });
+  const loop = toolLoop({ toolDispatches: 7, toolBatches: 1, generationRequests: 3 });
   const options = { webSearch: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations, toolLoop: loop };
   assert.equal(await model.answer(question, [], undefined, options), '已取得读数。');
   assert.equal(peak, 4);

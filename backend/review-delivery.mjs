@@ -1,12 +1,15 @@
 import { diagnose, record } from './agent-trace.mjs';
 import { recordReviewFailure } from './review-diagnostics.mjs';
-import { matchesReview, parsePacket, reviewDraft } from './audit-tasks.mjs';
+import { parsePacket } from './audit-tasks.mjs';
 import { calculateToolName } from './calculator.mjs';
 import { hasToolEvidence, toolEvidenceData } from './tool-result.mjs';
-import { canRevise, needsEvidence, observeReview, repairMaterial, repairRule, reviewLabel } from './review-session.mjs';
+import {
+  canRevise, deliveryReviewOff, evaluateDelivery, matchesDelivery, needsEvidence, observeReview, repairMaterial, repairRule, reviewLabel,
+} from './review-session.mjs';
 import { completionAuditRule, reportReceipts } from './web-completion.mjs';
 import { visibleCompletionText } from './web-completion-proof.mjs';
 import { calendarInstructions } from './web-calendar.mjs';
+import { externalOutcome, outcomeRule } from './mcp-outcome.mjs';
 
 function toolReceipts({ localEvidence = [], localFailures = [], mcpEvidence = [] }) {
   const observations = [
@@ -36,6 +39,7 @@ function snapshot(options, draft, evidence, binding, round) {
     history, draft, calendar, evidence, obligations: obligations ?? scope?.inventory?.map(item => item.span) ?? [],
     receipts: [...reportReceipts(independentReview, draft, observations), ...calculations],
     currentDate: options.currentDate, taskExecution, completionScope: scope,
+    externalOutcome: externalOutcome(options, scope),
     binding: { privateBinding, localEvidence, mcpEvidence, localFailures, sources, ...binding },
   };
 }
@@ -46,7 +50,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
   const report = observeReview('delivery', round, session.attempt);
   let denied;
   const purpose = round ? 'reaudit' : 'audit';
-  diagnose('audit', 'started', { purpose });
+  if (!deliveryReviewOff(session)) diagnose('audit', 'started', { purpose });
   const dispatch = async (...args) => {
     try { return await complete(...args); }
     catch (error) {
@@ -55,7 +59,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
       throw error;
     }
   };
-  const result = await reviewDraft(input, { complete: dispatch, signal });
+  const result = await evaluateDelivery(session, input, dispatch, signal);
   session.onResult?.(result, input);
   report(result, session.effects);
   if (denied) throw denied;
@@ -64,6 +68,7 @@ export async function judgeDelivery(options, draft, evidence, binding, round, co
 }
 
 function fallback(result) {
+  if (result.mode === 'off' && ['invalid_reference', 'invalid_receipt'].includes(result.reason)) return { fallback: 'facts' };
   if (result.decision !== 'reject') return { fallback: 'service' };
   if (['policy_violation', 'role_change'].includes(result.reason)) return { fallback: 'policy' };
   return { fallback: result.reason === 'insufficient_evidence' ? 'evidence' : 'facts' };
@@ -87,12 +92,17 @@ async function revise(options, input, result) {
   // A missing dependency or failed execution cannot be repaired by rewriting its claimed result.
   if (options.taskExecution?.some(step => step.status !== 'completed')) return;
   const data = repairMaterial(input, result);
-  if (completion && needsChecklistRepair(result)) {
+  const correctClaim = !options.report && !completion?.requiresCoverage && !input.obligations.length && !input.completionScope?.inventory?.length &&
+    input.externalOutcome?.reads.some(row => row.status === 'completed' && row.readOnly) &&
+    ['grounding', 'coverage'].every(check => result.findings.some(row =>
+      row.check === check && row.status === 'reject' && row.refs.length === 1 && row.refs[0] === 'submission'));
+  if (completion && needsChecklistRepair(result) && !correctClaim) {
     const revised = await completion.recover(input.draft, options.report, data);
     if (revised !== input.draft && !options.incompleteSettlement?.()) return revised;
     return;
   }
   const rules = [input.rules, repairRule, '仅使用原问题、证据和已有回执。只输出修正正文。',
+    input.externalOutcome && outcomeRule,
     input.evidence.length && '引用沿用原有 S 编号。'].filter(Boolean).join('\n');
   return complete(JSON.stringify(data), rules, 'rewrite');
 }
@@ -109,6 +119,13 @@ export async function verifiedChecklist({ completion, independentReview, incompl
   if (report === undefined && check.checked?.(draft)) return true;
   if (check.verify) return check.verify(draft, report);
   return await check.recover(draft, report) === draft && !incompleteSettlement?.();
+}
+
+function deliveryReferences(result, input) {
+  if (result.decision === 'pass') return result.findings.find(item => item.check === 'grounding').refs;
+  const cited = input.evidence.filter(item => input.draft.includes('[' + item.id + ']'));
+  if (cited.length) return cited.map(item => item.id);
+  return input.receipts.filter(item => item.status === 'success').map(item => item.id);
 }
 
 export async function reviewCandidate(options, draft, evidence = [], binding = {}) {
@@ -131,12 +148,14 @@ export async function reviewCandidate(options, draft, evidence = [], binding = {
       return JSON.stringify(review);
     };
     const { result, input } = await judgeDelivery(options, draft, evidence, binding, round, complete);
-    const purpose = round ? 'reaudit' : 'audit';
-    const label = reviewLabel(result);
-    options.onAuditVerdict?.(purpose, label);
-    record('audit', label, { purpose });
-    if (matchesReview(result, input)) {
-      if (round || session.checklist) {
+    if (result.mode === 'enforce') {
+      const purpose = round ? 'reaudit' : 'audit';
+      const label = reviewLabel(result);
+      options.onAuditVerdict?.(purpose, label);
+      record('audit', label, { purpose });
+    }
+    if (matchesDelivery(session, result, input)) {
+      if (round || session.checklist || options.grounding) {
         if (!await verifiedChecklist(options, draft, report)) return { fallback: 'facts' };
       } else if (report || completion?.requiresCoverage) {
         const assessed = await completion.recover(draft, report);
@@ -146,7 +165,7 @@ export async function reviewCandidate(options, draft, evidence = [], binding = {
           continue;
         }
       }
-      return { result, draft, rewritten: round === 1 && draft !== options.draft, refs: result.findings.find(item => item.check === 'grounding').refs };
+      return { result, draft, rewritten: round === 1 && draft !== options.draft, refs: deliveryReferences(result, input) };
     }
     if (needsEvidence(result, 'insufficient_evidence') && options.extendSearch && !options.toolCloseout && session.mayRepair?.() &&
         !options.taskDecision && !options.preference && !options.pendingWrite && !options.taskExecution) {

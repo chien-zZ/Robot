@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { maxApprovalCards } from './model-budget.mjs';
 import { toolBatchLimit } from './agent-policy.mjs';
 import { changeProposalName, proposalBytes } from './task-plan.mjs';
 import { ordinaryToolPhase, toolAllowedInBatch } from './tool-phase.mjs';
@@ -32,9 +33,11 @@ export function rememberTaskRead(state, offer, args, execution) {
 
 export function changeTool(state, loop, budget) {
   if (!state.proposalReads?.size || state.uncertainWrite || state.writeFailure || state.revoked) return;
-  let maxItems = Math.min(toolBatchLimit, loop.policy.toolBatches - state.round, loop.remainingDispatches());
-  // One intent check, one audit per card and a final audit. Completion checks still use the normal review guard.
-  while (maxItems > 0 && budget?.canReview(maxItems + 2) === false) maxItems--;
+  // Leave room for the proposal, execution intent and eventual summary.
+  if (budget?.canGenerateWithFollowup(2) === false) return;
+  // Multiple actions also require a separate checklist after the summary.
+  const cards = budget?.canGenerateWithFollowup(3) === false ? 1 : maxApprovalCards;
+  const maxItems = Math.min(cards, toolBatchLimit, loop.policy.toolBatches - state.round, loop.remainingDispatches());
   if (maxItems < 1) return;
   const sources = { type: 'array', items: { type: 'string', enum: [...state.proposalReads.keys()] },
     minItems: 1, maxItems: toolBatchLimit, uniqueItems: true };

@@ -52,7 +52,7 @@ await pool.query('SELECT revision, smtp_secret FROM console_model');
 await pool.query(`
   SELECT credential_version, display_name, avatar, avatar_version, status, must_change_password FROM console_accounts LIMIT 0
 `);
-await pool.query('SELECT id FROM console_account_events LIMIT 0');
+await pool.query('SELECT id, from_role, to_role FROM console_account_events LIMIT 0');
 await pool.query('SELECT id FROM mcp_servers LIMIT 0');
 if (travelDemo) {
   await pool.query('SELECT employee_id FROM active_console_travel_bindings LIMIT 0');

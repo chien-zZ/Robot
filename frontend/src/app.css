@@ -15,7 +15,11 @@
 @import './mcp.css';
 @import './mcp-form.css';
 @import './admin-accounts.css';
+@import './admin-users.css';
+@import './admin-users-drawer.css';
+@import './admin-users-mobile.css';
 @import './admin-passes.css';
+@import './workspace-layout.css';
 
 :root {
   color-scheme: light dark;
@@ -64,7 +68,7 @@
   --panel-padding: clamp(1rem, 2.2vw, 1.625rem);
   --data-scroll-limit: min(62dvh, 36rem);
   --header-clearance: 1rem;
-  --workspace-gutter: clamp(.875rem, 3vw, 2.5rem);
+  --workspace-gutter: clamp(1rem, 2.2vw, 1.75rem);
   font: 93.75%/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   color: var(--text-primary);
@@ -235,23 +239,17 @@ small, .mono { color: var(--text-secondary); }
 .console {
   min-width: 0;
   width: 100%;
-  max-width: 78rem;
-  margin-inline: auto;
-  padding: var(--space-xl) var(--workspace-gutter);
+  max-width: none;
+  margin-inline: 0;
+  padding: var(--space-md) var(--workspace-gutter) var(--space-xl);
 }
 
-.page-heading, .section-label, .actions, .toolbar {
+.section-label, .actions, .toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-md);
 }
 
-.page-heading {
-  justify-content: space-between;
-  margin-block-end: var(--space-lg);
-}
-
-.page-heading .actions { justify-content: flex-end; }
 #context-actions:empty { display: none; }
 .page-heading h1, .section-label h2 { margin: 0; }
 
@@ -486,8 +484,6 @@ input:not([type=checkbox]):focus, select:not(.select-native):focus, textarea:foc
     padding: var(--space-md);
   }
   .masthead nav a { min-height: 2.75rem; }
-  .console { padding-block-start: var(--space-lg); }
-  .page-heading { flex-wrap: wrap; gap: var(--space-sm) var(--space-md); margin-block-end: var(--space-md); }
   .primary, .secondary, .segment, .quiet, .danger, input:not([type=checkbox]), select:not(.select-native), textarea {
     min-height: 2.75rem;
   }

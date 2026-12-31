@@ -46,8 +46,13 @@ test('generation is observed without grading, off flags review attempts, and mis
   assert.equal(run.summary.costUsd.total, null);
   assert.equal(run.rows[0].decision, 'observed');
   await assert.rejects(runSuite({ stage: 'semantic', mode: 'off', adapters: {} }), /适配器/u);
-  const adapters = { generation: async () => ({ result: {}, attempts: [{ purpose: 'completion_check' }] }) };
-  await assert.rejects(runReviewCase({ stage: 'generation', mode: 'off', adapters }), /审核派发/u);
+  for (const stage of ['generation', 'end_to_end']) {
+    for (const purpose of ['task_intent', 'completion_check', 'audit', 'reaudit']) {
+      const attempts = [{ purpose, ...(stage === 'end_to_end' && { role: 'generation' }) }];
+      const adapters = { [stage]: async () => ({ result: {}, attempts }) };
+      await assert.rejects(runReviewCase({ stage, mode: 'off', adapters }), /审核派发/u);
+    }
+  }
 });
 
 test('retrieval replays only matching P1 records and excludes unmeasured latency', async () => {

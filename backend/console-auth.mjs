@@ -205,6 +205,15 @@ export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAcces
     setDisplayName: accounts.setDisplayName,
     avatar: accounts.avatar,
     setAvatar: accounts.setAvatar,
+    async createAccount(actor, { email, role = 'user', temporaryPassword, ...extra }) {
+      if (Object.keys(extra).length) throw problem(422, '仅可提交邮箱、角色和临时密码。');
+      const address = normalizeAccountEmail(email);
+      if (!address) throw problem(422, '请输入有效的电子邮箱地址。', { field: 'email' });
+      if (!['user', 'admin'].includes(role)) throw problem(422, '请选择有效的角色。', { field: 'role' });
+      if (!validNewPassword(temporaryPassword)) throw problem(422, passwordRule, { field: 'temporaryPassword' });
+      const hash = await passwordJob(() => hashPassword(temporaryPassword));
+      return accounts.create(actor.id, actor[credentialVersion], { email: address, role, hash }, actor[accountSession]);
+    },
     async changeAccess(actor, id, change) {
       const { user, version } = await accounts.changeAccess(actor.id, actor[credentialVersion], id, change);
       if (version !== undefined) session.revokeOlder(id, version);

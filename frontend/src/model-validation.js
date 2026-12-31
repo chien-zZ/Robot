@@ -3,7 +3,7 @@ import { AGENT_POLICY_FIELDS } from './model-agent-policy.js';
 export const CANDIDATE_FIELDS = new Set([
   'label', 'base', 'model', 'protocol', 'reasoningEffort', 'ttftTimeoutMs', 'apiKey',
 ]);
-const GENERAL_FIELDS = new Set(['mode', 'systemPrompt']);
+const GENERAL_FIELDS = new Set(['mode', 'systemPrompt', 'deliveryReviewEnabled']);
 
 function controlTarget(node) {
   if (!node) return null;
@@ -58,9 +58,10 @@ export function locateModelValidationError(error, candidates, role) {
   return null;
 }
 
-export function clearSaveValidationErrors(state, poolList, mode, prompt, syncCard, policyCtrl) {
+export function clearSaveValidationErrors(state, poolList, mode, prompt, syncCard, policyCtrl, deliveryToggle) {
   controlTarget(mode)?.removeAttribute('aria-invalid');
   prompt?.removeAttribute('aria-invalid');
+  deliveryToggle?.removeAttribute('aria-invalid');
   policyCtrl?.clearError?.();
   for (const item of state.candidates) {
     if (!item.invalidField && item.statusSource !== 'validation') continue;
@@ -75,7 +76,7 @@ export function clearSaveValidationErrors(state, poolList, mode, prompt, syncCar
 }
 
 export function applySaveValidationError({
-  state, poolList, mode, prompt, policyCtrl, feedback, error, syncCard,
+  state, poolList, mode, prompt, deliveryToggle, policyCtrl, feedback, error, syncCard,
 }) {
   const message = error.message;
   const located = locateModelValidationError(error, state.candidates, state.role);
@@ -103,7 +104,8 @@ export function applySaveValidationError({
     }
   }
   if (located?.scope === 'general') {
-    const raw = located.field === 'mode' ? mode : prompt;
+    const raw = located.field === 'mode' ? mode
+      : located.field === 'deliveryReviewEnabled' ? deliveryToggle : prompt;
     const target = controlTarget(raw);
     target?.setAttribute('aria-invalid', 'true');
     target?.scrollIntoView?.({ block: 'nearest' });

@@ -48,6 +48,7 @@ function respondToEvidence(protocol, scenario, index, wire, result, stream) {
     assert.match(result.message, /拒绝.*未执行.*propose_changes/u);
     assert.ok(!JSON.stringify(result).includes('B-77'));
   } else assert.match(result.message, scenario === 'invented' ? /unit/u : /缺少必填参数.*offset/u);
+  assert.equal(wire.parameters.properties.operations.maxItems, scenario === 'directBudget' ? 1 : 4);
   const ref = wire.parameters.properties.operations.items.oneOf[0].properties.capability.enum[0];
   assert.match(ref, /^#\d+$/u);
   assert.deepEqual(wire.parameters.properties.operations.items.oneOf[0].required, ['capability', 'sources', 'arguments']);
@@ -144,6 +145,10 @@ function setup(t, protocol, scenario, policy, goal = question, verdict) {
     }
     assert.ok(!names.includes(taskPlanName) && !names.includes(read));
     const wire = body.tools.map(tool => tool.function ?? tool).find(tool => tool.name === changeProposalName);
+    if (scenario === 'noIntentSlot') {
+      assert.equal(wire, undefined);
+      return packet(protocol, '未变更。', [], { stream: Boolean(body.stream) });
+    }
     const result = JSON.parse(messages.at(-1).output ?? messages.at(-1).content);
     return respondToEvidence(protocol, scenario, index, wire, result, Boolean(body.stream));
   });
@@ -299,8 +304,15 @@ for (const protocol of ['chat', 'responses']) {
     assert.equal(f.model.count(), scenario === 'directBoth' ? 5 : 4);
   });
 
+  test(protocol + ' omits change proposals without generation slots for intent and summary', async t => {
+    const f = setup(t, protocol, 'noIntentSlot', { generationRequests: 3 });
+    assert.equal(await f.run(), '未变更。');
+    assert.deepEqual(f.proposed, []);
+    assert.equal(f.writeOnce.mock.callCount(), 0);
+  });
+
   for (const scenario of ['directMalformed', 'directMixed', 'directBudget']) test(protocol + ' cannot recover ' + scenario, async t => {
-    const f = setup(t, protocol, scenario, { generationRequests: scenario === 'directBudget' ? 3 : 10 });
+    const f = setup(t, protocol, scenario, { generationRequests: scenario === 'directBudget' ? 4 : 10 });
     if (scenario === 'directMixed') await assert.rejects(f.run(), { status: 422 });
     else await f.run();
     assert.equal(f.model.count(), 2);

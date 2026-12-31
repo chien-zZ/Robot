@@ -175,7 +175,7 @@ async function checkCompositionCases(t, protocol, cases) {
     };
     store.answer = (reply, text, history, rules, context) =>
       responder({ reply }, { base, model: 'mixed-fixture', protocol, knowledge })(text, history, rules, context);
-  }, { databaseAuth: true });
+  }, { databaseAuth: true, foreignLogin: false });
   const writes = await observeAutomaticWrites(f.pool);
   const writeKeys = rows => rows.map(({ relation, operation }) => `${relation}:${operation}`).sort();
   // Cases run serially. Each turn gets a fresh thread and only its own manual is visible.

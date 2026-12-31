@@ -95,8 +95,8 @@ test('管理端与对话端在会话检查完成前及鉴权 503 报错时均支
     findBtn(document, '对话测试案例').click();
     await tick();
     assert.equal(document.querySelectorAll('.case-rail-item').length, CASES.length, `${entry.name}: audited cases open on auth 503 error`);
-    assert.equal(document.querySelector('.compare-shot'), null);
-    findBtn(document, 'C2').click();
+    assert.match(document.querySelector('.compare-shot').textContent, /演示截图/);
+    findBtn(document, CASES.find(item => item.id === 'C2').title).click();
     await tick();
     assert.match(document.querySelector('.compare-shot img').getAttribute('src'), /^blob:/);
     document.querySelector('#tab-history').click();
@@ -321,4 +321,43 @@ test('管理端已登录顶栏支持公共展示、个人资料/头像/改密操
   resolveSlowProfileB(json({ displayName: 'legacy-admin@example.test', avatarUrl: null }));
   await tick();
   assert.equal(document.querySelector('.chat-account-name').textContent, 'legacy-admin@example.test');
+});
+
+test('公开展示可逐项跳转并核对对话、图片和时间，不对访客显示内部编号', async t => {
+  const { document } = mountEntry(t, {
+    html: chatHtml,
+    bundle: chatBundle,
+    url: 'http://127.0.0.1:9090/',
+    fetchImpl: async () => json({}, 401),
+  });
+  const checkLabels = () => {
+    const surface = document.querySelector('.showcase-surface');
+    assert.doesNotMatch(surface.textContent, /\bC\d+\b/);
+    for (const el of surface.querySelectorAll('[aria-label], [alt]')) {
+      assert.doesNotMatch(el.getAttribute('aria-label') || el.alt, /\bC\d+\b/);
+    }
+  };
+  findBtn(document, '功能介绍').click();
+  await tick();
+  checkLabels();
+  for (const item of CASES.slice(0, 4)) {
+    const index = FEATURES.findIndex(feature => feature.jumpCaseId === item.id);
+    document.querySelectorAll('.feature-card')[index].querySelector('.showcase-inline-link').click();
+    await tick();
+    const detail = document.querySelector('.case-stage');
+    assert.equal(detail.querySelector('h3').textContent, item.title);
+    assert.match(detail.textContent, /预期表现.*实际表现.*追问：.*示例回复：.*演示截图/s);
+    assert.equal(detail.querySelector('img').alt, item.evidenceSheet.media.caption);
+    checkLabels();
+    document.querySelector('#tab-features').click();
+    await tick();
+  }
+  document.querySelector('#tab-history').click();
+  await tick();
+  checkLabels();
+  const dates = [...document.querySelectorAll('.history-date')].map(time => time.dateTime);
+  assert.equal(dates[0], '2026-12-30T12:44+08:00');
+  assert.ok(dates.includes('2026-12-27T10:01:02+08:00'));
+  assert.ok(dates.includes('2026-12-28'));
+  assert.deepEqual(dates, [...dates].sort().reverse());
 });

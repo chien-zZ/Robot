@@ -435,48 +435,6 @@
   }
 }
 
-@media (max-width: 48rem) {
-  .page-heading:has(#context-actions:not(:empty)) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-sm) var(--space-md);
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) .actions {
-    display: contents;
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) h1 {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) #refresh {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) #context-actions {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    display: flex;
-    flex-wrap: nowrap;
-    gap: var(--space-xs);
-    width: 100%;
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) #context-actions button {
-    min-height: max(2.75rem, 44px);
-    padding-inline: .625rem;
-    font-size: .875rem;
-  }
-
-  .page-heading:has(#context-actions:not(:empty)) #context-actions .primary {
-    flex: 1 1 auto;
-  }
-}
-
 @media (max-width: 600px) {
   .kb-toolbar {
     display: grid;
