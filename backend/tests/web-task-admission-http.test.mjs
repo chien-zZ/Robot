@@ -54,7 +54,7 @@ for (const protocol of ['chat', 'responses']) {
     const { pool, serverId, toolIds, toolNames } = f;
     const steps = [step('one', toolNames[0]), step('two', toolNames[1])];
     await pool.query("UPDATE mcp_health SET cooldown_until=now()+interval '5 minutes' WHERE server_id=$1", [serverId]);
-    assertRejected(await f.read(await f.submit({ steps })));
+    assertRejected(await f.read(await f.submit({ steps, cooling: true })));
     await assertCalls(pool, 0);
     await pool.query('UPDATE mcp_health SET cooldown_until=NULL WHERE server_id=$1', [serverId]);
     await pool.query(`INSERT INTO mcp_calls(server_id,tool_id,server_revision,kind,turn_id,call_key,dispatched,finished_at,outcome)

@@ -33,7 +33,7 @@ export async function seedMcp(pool, target = endpoint, overrides = {}) {
 }
 
 export async function openAdmissionWeb(t, protocol, { external = false } = {}) {
-  let scenario, seeded, accountId, audits;
+  let scenario, seeded, accountId, audits, firstOffers;
   const transport = t.mock.fn(() => { throw Error('Proposal attempted MCP transport'); });
   const f = await fixture(t, async (_dir, store, account) => {
     accountId = account;
@@ -51,21 +51,19 @@ export async function openAdmissionWeb(t, protocol, { external = false } = {}) {
     if (!url.startsWith(modelBase + '/')) return fetchHttp(url, options);
     const body = JSON.parse(options.body);
     const offered = (body.tools ?? []).map(tool => tool.function?.name ?? tool.name);
+    firstOffers ??= offered;
     if (!offered.length) {
       audits++;
       assert.match(JSON.parse((body.input ?? body.messages).at(-1).content).draft, new RegExp(scenario.missing?.[0]?.label ?? draftMarker, 'u'));
       return packet(protocol, verdictText(), [], { stream: false });
     }
-    for (const capability of seeded?.toolNames ?? [knowledgeToolName, 'calculate', 'get_current_time']) {
-      assert.ok(offered.includes(capability), capability);
-    }
-    assert.ok(offered.includes(taskPlanName));
     const graph = { goal: draftMarker, steps: scenario.steps, missing: scenario.missing ?? [] };
     return packet(protocol, '', [{ name: taskPlanName, id: 'proposal', args: JSON.stringify(graph) }]);
   });
 
   const submit = async spec => {
     scenario = spec;
+    firstOffers = undefined;
     audits = 0;
     const requestId = randomUUID();
     const response = await f.http('/api/chat', { progress: true, body: { lifecycle: 'durable', requestId, question }, signal: t.signal });
@@ -80,6 +78,10 @@ export async function openAdmissionWeb(t, protocol, { external = false } = {}) {
   const read = async ({ requestId, threadId, received }, cookie) => {
     const frames = await received;
     const terminal = frames.at(-1);
+    assert.ok(firstOffers?.includes(taskPlanName));
+    for (const capability of seeded?.toolNames ?? [knowledgeToolName, 'calculate', 'get_current_time']) {
+      assert.equal(firstOffers.includes(capability), !scenario.cooling, capability);
+    }
     const path = '/api/chat/requests/' + requestId;
     const trace = await finishedTrace(f.pool, requestId);
     const { request } = await snapshot(f, path, cookie);

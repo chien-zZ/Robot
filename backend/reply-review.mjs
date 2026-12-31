@@ -7,7 +7,7 @@ import { replyFormatRule } from './reply-format.mjs';
 import { unsupportedLinks } from './web-references.mjs';
 import { privateEvidenceRule, replyFallback, reviewSearchReply } from './search-review.mjs';
 import { extractVerdict } from './model-adapter.mjs';
-import { reasoningTypes } from './model-content.mjs';
+import { embeddedOperation, reasoningTypes } from './model-content.mjs';
 import { withProgress } from './web-progress.mjs';
 import { calendarConflict, calendarInstructions } from './web-calendar.mjs';
 import { taskExecutionReviewRule, toolAnswerRule, toolCoverageRule } from './tool-closeout.mjs';
@@ -151,6 +151,7 @@ export function reviewCompletionText(parsed, turn) {
 
 export function reviewEnvelopeFailure(parsed) {
   if (parsed.raw.error) return 'upstream_error_payload';
+  if (embeddedOperation(parsed.rawMessage?.content) || parsed.output?.some(item => embeddedOperation(item?.content))) return 'invalid_content';
   if (parsed.invalidToolCalls || parsed.toolCalls.length || parsed.taskProposal) {
     return 'unexpected_tool';
   }

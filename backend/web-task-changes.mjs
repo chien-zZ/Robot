@@ -32,6 +32,8 @@ export function rememberTaskRead(state, offer, args, execution) {
 }
 
 export function changeTool(state, loop, budget) {
+  state.changeOffers?.clear();
+  state.changeRefs?.clear();
   if (!state.proposalReads?.size || state.uncertainWrite || state.writeFailure || state.revoked) return;
   // Leave room for the proposal, execution intent and eventual summary.
   if (budget?.canGenerateWithFollowup(2) === false) return;

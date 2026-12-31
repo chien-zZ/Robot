@@ -96,6 +96,9 @@ export function candidatePoster({
   }
 
   async function dispatch(candidate, path, wireBody, body, purpose, attemptCtx, stream, wire, execution) {
+    // A later frame can invalidate the entire tool decision. Keep TTFT on receipt of each stream's first output.
+    const deferred = stream && wireBody.tools?.length && turn?.delta ? [] : null;
+    let invalidStreamTools = false;
     const response = await modelPost(path, wireBody, purpose, async () => {
       onModelRequestDigest?.(path, purpose, hash('sha256', body));
       const res = await fetch(candidate.base + path, {
@@ -109,6 +112,8 @@ export function candidatePoster({
       if (!res.ok) return res;
       if (stream) {
         return upstreamStream(res, path, turn, {
+          deferred,
+          onInvalidTools: () => { invalidStreamTools = true; },
           ttftTimeoutMs: attemptCtx.ttftTimeoutMs,
           idleTimeoutMs: attemptCtx.idleTimeoutMs,
           firstOutput: execution.firstOutput,
@@ -149,16 +154,23 @@ export function candidatePoster({
       if (stream || session.pinned || error?.name === 'UpstreamFailoverError' || error?.name === 'TimeoutError' ||
           error?.name === 'AbortError' || error?.status === 422) throw error;
       throw new UpstreamFailoverError('上游响应格式异常', { code: 'invalid_json', hasOutput: false, cause: error });
+    } finally {
+      // modelPost has now associated the execution with its POST, even if reading the stream failed.
+      if (invalidStreamTools) onModelOperations?.(true);
     }
     if (!stream) attemptCtx.clearTtft();
     // A malformed verdict must never turn into a request for a different judge.
     if (role === 'review' && (raw?.output?.length || raw?.choices?.length || !upstreamErrorPayload(raw))) attemptCtx.pin();
     const parsed = path === '/responses' ? parseResponsesResponse(raw) : parseChatResponse(raw);
-    if (onModelOperations) {
+    if (onModelOperations && !invalidStreamTools) {
       const offered = offeredFunctionNames(parsed.protocol, wireBody);
       onModelOperations(parsed.invalidToolCalls || parsed.toolCalls.some(call => !offered.includes(call.name)));
     }
     await assertAccess?.();
+    if (deferred && !parsed.refused && !parsed.invalidToolCalls && !parsed.invalidDecision && !parsed.taskProposal && !parsed.toolCalls.length &&
+        (parsed.protocol === 'chat' ? ['stop', 'length'].includes(parsed.finishReason) : parsed.finishReason === 'completed')) {
+      for (const part of deferred) turn.delta(part);
+    }
     if (role === 'generation' && !parsed.refused) session.effectiveProtocol = parsed.protocol;
     return { response, parsed };
   }

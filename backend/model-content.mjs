@@ -2,6 +2,20 @@ const thinkBlock = /<think\b[^>]*>[\s\S]*?<\/think>/giu;
 const openThink = /<think\b[^>]*(?:>[\s\S]*)?$/iu;
 const closeThink = /<\/think>/giu;
 export const reasoningTypes = new Set(['reasoning', 'thinking', 'thought']);
+const hiddenTypes = new Set([...reasoningTypes, 'reasoning_text', 'summary_text']);
+const contentTypes = new Set(['text', 'output_text', 'refusal', ...hiddenTypes]);
+
+export function unsupportedPart(part) {
+  if (typeof part === 'string') return false;
+  if (!part || typeof part !== 'object' || Array.isArray(part)) return true;
+  return !contentTypes.has(part.type) && !(part.type === undefined && typeof part.text === 'string');
+}
+
+export function embeddedOperation(content) {
+  if (Array.isArray(content)) return content.some(unsupportedPart);
+  return content != null && typeof content !== 'string';
+}
+
 export function stripThinking(value) {
   if (typeof value !== 'string') return '';
   let text = value.replace(thinkBlock, '');
@@ -23,7 +37,7 @@ export function extractContentText(content) {
       parts.push(part);
       continue;
     }
-    if (!part || typeof part !== 'object' || reasoningTypes.has(part.type)) continue;
+    if (!part || typeof part !== 'object' || hiddenTypes.has(part.type)) continue;
     if (typeof part.text === 'string') parts.push(part.text);
     else if (typeof part.content === 'string' && part.type === 'text') parts.push(part.content);
   }
