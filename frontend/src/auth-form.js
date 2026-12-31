@@ -254,7 +254,7 @@ function cardCopyForMode(mode) {
   if (mode === 'pass') {
     return { heading: '临时通行证登录', subtitle: '手动输入管理员提供的临时通行证，无需注册或密码。' };
   }
-  return { heading: '登录回声', subtitle: '使用邮箱与密码登录网页对话或管理台。' };
+  return { heading: '登录回声', subtitle: '使用邮箱与密码登录网页对话。' };
 }
 
 function bindAuthTabs(body, mode, els, ctx, fillCard) {

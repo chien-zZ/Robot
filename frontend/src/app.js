@@ -11,7 +11,7 @@ import { smtp } from './smtp.js';
 import { traces } from './traces.js';
 import { demoOverview, renderDemoForbidden } from './demo-overview.js';
 import {
-  authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isRegularAdmin,
+  adminConsoleCrossEntry, authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isRegularAdmin,
   isSameSessionIdentity, isTemporaryAccount, isTemporaryAuthError,
 } from './temporary-access.js';
 
@@ -160,36 +160,73 @@ function login(message = '', notice = '', { keepHash = true, email = '', focus =
   authGate.showLogin({ error: message, notice, email, focus, mode });
 }
 
-async function routeForAccount(account, config = authGate.getConfig()) {
-  if (account?.mustChangePassword) {
-    resetGate();
+function showPasswordChangeGate(account) {
+  resetGate();
+  clearAccountSession();
+  currentAccount = account;
+  return authGate.showPasswordChange({
+    account,
+    onSuccess: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
+    onExpired: message => login(message),
+  });
+}
+
+function resetAccountViewState() {
+  resetGate();
+  sessionEpoch += 1;
+  clearLibraryClipboard();
+  tempMonitor.stop();
+  accountCtrl.abort();
+  $('#view')?.replaceChildren();
+  const notice = $('#notice');
+  if (notice) {
+    notice.textContent = '';
+    delete notice.dataset.tone;
+  }
+}
+
+function syncSignedInNoticeChrome(account, sameAccount, crossEntry) {
+  syncChrome({
+    sessionKey: sessionEpoch,
+    account,
+    ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
+    activeModal: null,
+    loggingOut: false,
+    showNavToggle: false,
+    brandTag: '',
+    tempNowMs: Date.now(),
+    crossEntry,
+  });
+  if (isTemporaryAccount(account)) tempMonitor.start();
+  if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
+}
+
+function landInChatOrNotice(account, config = authGate.getConfig()) {
+  if (account?.mustChangePassword) return showPasswordChangeGate(account);
+  resetGate();
+  if (config.chatUrl) {
     clearAccountSession();
-    currentAccount = account;
-    return authGate.showPasswordChange({
-      account,
-      onSuccess: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
-      onExpired: message => login(message),
-    });
+    return navigateExternal(config.chatUrl);
   }
   const sameAccount = isSameSessionIdentity(currentAccount, account);
-  if (!sameAccount) {
-    resetGate();
-    sessionEpoch += 1;
-    clearLibraryClipboard();
-    tempMonitor.stop();
-    accountCtrl.abort();
-    $('#view')?.replaceChildren();
-    const notice = $('#notice');
-    if (notice) {
-      notice.textContent = '';
-      delete notice.dataset.tone;
-    }
-  }
+  if (!sameAccount) resetAccountViewState();
+  currentAccount = account;
+  syncSignedInNoticeChrome(account, sameAccount, adminConsoleCrossEntry(account, config));
+  return authGate.showNotice({
+    eyebrow: '已登录', heading: '当前账号已登录', account,
+    subtitle: '当前站点未提供网页对话跳转地址，请直接打开网页对话地址，或退出后切换账号。',
+  });
+}
+
+async function routeForAccount(account, config = authGate.getConfig()) {
+  if (account?.mustChangePassword) return showPasswordChangeGate(account);
+  if (!isAdminPath()) return landInChatOrNotice(account, config);
+  const sameAccount = isSameSessionIdentity(currentAccount, account);
+  if (!sameAccount) resetAccountViewState();
   currentAccount = account;
   if (canUseAdminConsole(account)) {
     const demo = isDemoAdmin(account);
     syncNavForAccount(account);
-    if (!isAdminPath()) window.history?.pushState(null, '', '/admin' + location.hash);
     syncChrome({
       sessionKey: sessionEpoch,
       account,
@@ -206,32 +243,10 @@ async function routeForAccount(account, config = authGate.getConfig()) {
     return load();
   }
   resetGate();
-  if (!isAdminPath() && config.chatUrl) {
-    clearAccountSession();
-    return navigateExternal(config.chatUrl);
-  }
-  syncChrome({
-    sessionKey: sessionEpoch,
-    account,
-    ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
-    activeModal: null,
-    loggingOut: false,
-    showNavToggle: false,
-    brandTag: '',
-    tempNowMs: Date.now(),
-    crossEntry: null,
-  });
-  if (isTemporaryAccount(account)) tempMonitor.start();
-  if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
-  if (isAdminPath()) {
-    return authGate.showNotice({
-      eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
-      subtitle: '管理台仅限管理员账号或演示管理员通行证访问。你可以前往网页对话，或退出后切换身份登录。',
-    });
-  }
-  authGate.showNotice({
-    eyebrow: '已登录', heading: '当前账号已登录', account,
-    subtitle: '普通账号与访客通行证可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
+  syncSignedInNoticeChrome(account, sameAccount, null);
+  return authGate.showNotice({
+    eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
+    subtitle: '管理台仅限管理员账号或演示管理员通行证访问。你可以前往网页对话，或退出后切换身份登录。',
   });
 }
 
@@ -245,10 +260,10 @@ const authGate = createSessionGate({
   loginEl: $('#login'),
   appEl: $('#shell'),
   onSession: routeForAccount,
-  onAuthenticated: routeForAccount,
+  onAuthenticated: landInChatOrNotice,
   onUnauthenticated: (notice, _cfg, reason) => {
     if (isTemporaryAuthError(reason)) return login(reason.message, '', { mode: 'pass' });
-    return login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : ''));
+    return login('', notice || (isAdminPath() ? '请先登录；管理员登录后可从右上角个人菜单进入管理后台。' : ''));
   },
   onLogout: handleLogout,
 });

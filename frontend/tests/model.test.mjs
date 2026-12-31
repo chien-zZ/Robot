@@ -489,7 +489,7 @@ test('已登录态遇到 401 退回登录页时展示会话过期提示', async 
     entryPoints: [fileURLToPath(new URL('../src/app.js', import.meta.url))],
     bundle: true, format: 'esm', write: false,
   }).outputFiles[0].text;
-  const dom = new JSDOM(html, { url: 'http://localhost/#model', runScripts: 'outside-only' });
+  const dom = new JSDOM(html, { url: 'http://localhost/admin#model', runScripts: 'outside-only' });
   const { window } = dom;
   const { document } = window;
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };

@@ -106,7 +106,7 @@ export function mountLoginCardPreview(container) {
   container.innerHTML = LOGIN_CARD_HTML;
   const body = fillCard(container, {
     heading: '登录回声',
-    subtitle: '使用邮箱与密码登录网页对话或管理台。',
+    subtitle: '使用邮箱与密码登录网页对话。',
   });
   body.innerHTML = FORM_HTML;
   for (const node of body.querySelectorAll('[data-reg], [data-pass]')) node.hidden = true;
