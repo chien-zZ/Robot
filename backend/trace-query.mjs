@@ -5,6 +5,8 @@ import { externalNamePattern } from './mcp-catalog.mjs';
 import { createTraceExecution, executionEventStages, executionMetadata, executionStatus } from './trace-execution.mjs';
 import { isProgressKind } from './web-progress.mjs';
 import { tokenFields } from './model-execution.mjs';
+import { agentPolicyBounds, toolBatchLimit } from './agent-policy.mjs';
+import { proposalBytes } from './task-plan.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const eventId = new RegExp(uuid.source.slice(0, -1) + '(?::[1-9][0-9]{0,14})?$', 'u');
@@ -75,9 +77,44 @@ export async function traceList(pool, query, owner = null) {
   return { rows: records, next: more ? `${last.started}:${last.id}` : null };
 }
 
-function eventMetadata(row) {
+const sharedRules = ['user_unmatched', 'result_not_dependency', 'missing_unknown'];
+const inputRules = new Set([...sharedRules, 'input_malformed', 'input_duplicate', 'source_unknown']);
+const argumentRules = new Set([...sharedRules, 'argument_unknown', 'binding_malformed', 'result_path', 'result_type']);
+const stepRules = new Set(['binding_schema', 'arguments_malformed', 'argument_required', 'arguments_invalid']);
+// Each entry before the first failure needs at least an empty key, the shortest valid binding and a comma.
+const minPriorBindingBytes = Buffer.byteLength('"":{"source":"user","ref":"x"},');
+const argumentIndexLimit = Math.ceil(proposalBytes / minPriorBindingBytes);
+
+function planRejection(source, fullAdmin) {
+  const detail = {};
+  const position = (key, limit) => {
+    const value = source[key];
+    if (Number.isSafeInteger(value) && value >= 0 && value < limit) detail[key] = value;
+  };
+  if (Number.isSafeInteger(source.attempt) && source.attempt >= 0) detail.attempt = source.attempt;
+  const { reason, rule } = source;
+  if (!fullAdmin || !['references', 'bindings'].includes(reason)) return detail;
+  detail.reason = reason;
+  if (reason === 'references' && rule === 'missing_unused') {
+    detail.rule = rule;
+    position('missingIndex', toolBatchLimit);
+    return detail;
+  }
+  if (reason === 'references' && inputRules.has(rule)) position('inputIndex', toolBatchLimit);
+  else if (reason === 'bindings' && argumentRules.has(rule)) position('argumentIndex', argumentIndexLimit);
+  else if (reason !== 'bindings' || !stepRules.has(rule)) return detail;
+  detail.rule = rule;
+  position('stepIndex', agentPolicyBounds.toolDispatches[1]);
+  return detail;
+}
+
+function eventMetadata(row, fullAdmin = false) {
   let source;
   try { source = JSON.parse(row.detail) ?? {}; } catch { source = {}; }
+  const { id, at, stage, status, tool, bodyStatus } = row;
+  if (stage === 'task.plan' && status === 'rejected') {
+    return { id, at, stage, status, tool: null, bodyStatus, detail: planRejection(source, fullAdmin) };
+  }
   const detail = executionMetadata(source, row.stage);
   const numericFields = row.stage === 'mcp.attempt' ? ['ms', 'attempt'] : ['ms', 'http', 'attempt', 'attempts', 'nextAttempt'];
   for (const name of numericFields) {
@@ -100,7 +137,6 @@ function eventMetadata(row) {
     detail.proposalAttempt = source.proposalAttempt;
   }
   if (row.stage === 'chat.job' && typeof source.requestId === 'string' && uuid.test(source.requestId)) detail.requestId = source.requestId;
-  const { id, at, stage, status, tool, bodyStatus } = row;
   if (stage === 'tool.result' && (source.externalTool === true || externalNamePattern.test(tool ?? ''))) detail.externalTool = true;
   return { id, at, stage, status: executionStatus(stage, status), tool: tools.has(tool) ? tool : null, bodyStatus, detail };
 }
@@ -113,7 +149,7 @@ export function traceDetail(pool, id, owner = null) {
       WHERE t.id=$1 AND ($2::uuid IS NULL OR t.web_account_id=$2)`, [id, owner]);
     if (!trace) throw problem(404, '该请求不存在或已超过留存期限');
     const events = await rows(db, `SELECT ${eventColumns} FROM event WHERE trace_id=$1 ORDER BY seq LIMIT $2`, [id, eventLimit + 1]);
-    const visible = events.slice(0, eventLimit).map(eventMetadata);
+    const visible = events.slice(0, eventLimit).map(row => eventMetadata(row, owner === null));
     const execution = createTraceExecution(trace.ended);
     for (const event of visible) execution.add(event);
     const truncated = events.length > eventLimit;
