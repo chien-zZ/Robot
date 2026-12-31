@@ -6,12 +6,14 @@ from disposable_postgres import isolated_database, migrate, uri
 
 def test_mcp_catalog_and_call_invariants(pg_options):
     with psycopg.connect(uri(pg_options), autocommit=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0026_mcp_account_profile",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0027_mcp_responsibility",)
         server, enabled, revision, execution, cadence = db.execute("""
             INSERT INTO mcp_servers(name, endpoint) VALUES ('weather', 'https://weather.example.org/mcp')
             RETURNING id, enabled, revision, execution_revision, health_interval_seconds
         """).fetchone()
         assert (enabled, revision, execution, cadence) == (False, 1, 1, None)
+        with pytest.raises(psycopg.errors.CheckViolation):
+            db.execute("UPDATE mcp_servers SET responsibility=%s WHERE id=%s", ["🌐" * 501, server])
         tool, state = db.execute("""
             INSERT INTO mcp_tools(server_id, remote_name, definition, fingerprint)
             VALUES (%s, 'lookup', '{}', 'fixture') RETURNING id, state
@@ -56,6 +58,7 @@ def test_profile_upgrade_preserves_existing_grants_without_inventing_an_identity
             """, [owner, server]).fetchone()
             migrate(options)
             migrate(options)
+            assert db.execute("SELECT responsibility,responsibility_stale FROM mcp_servers").fetchone() == ("", False)
             assert db.execute("""
                 SELECT account_id,server_id,grant_id,secret,expires_at,account_profile FROM mcp_grants
             """).fetchall() == [(*before, None)]

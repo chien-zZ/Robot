@@ -1,0 +1,199 @@
+/* MCP service responsibility field, generation controls & detail display */
+.mcp-responsibility-field {
+  display: grid;
+  gap: .45rem;
+  align-content: start;
+}
+
+.mcp-responsibility-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem var(--space-md);
+}
+
+.mcp-responsibility-label {
+  font-size: .875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-responsibility-head button {
+  min-height: 2.125rem;
+  padding: .25rem .875rem;
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+.mcp-responsibility-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem var(--space-md);
+}
+
+.mcp-responsibility-hint {
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.mcp-responsibility-count {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mcp-responsibility-count[data-over="true"] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.mcp-responsibility-note {
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.mcp-responsibility-stale,
+.mcp-stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  padding: .625rem .875rem;
+  border-radius: var(--control-radius);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: .84rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.mcp-stale-banner > span {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.mcp-stale-banner button {
+  min-height: 2.125rem;
+  padding: .25rem .875rem;
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+.mcp-gen-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-md);
+  padding: .625rem .875rem;
+  border-radius: var(--control-radius);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: .84rem;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.mcp-gen-status > span {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.mcp-gen-status[data-tone="success"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.mcp-gen-status[data-tone="error"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.mcp-gen-status[data-tone="info"] {
+  background: var(--surface-tint);
+  color: var(--text-primary);
+}
+
+.mcp-gen-status-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.mcp-gen-status button {
+  min-height: 2.125rem;
+  padding: .25rem .875rem;
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+.mcp-gen-candidate {
+  display: grid;
+  gap: var(--space-sm);
+  padding: .875rem 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--surface-tint);
+}
+
+.mcp-gen-title {
+  font-size: .84rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.mcp-gen-preview {
+  margin: 0;
+  padding: .625rem .75rem;
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: .875rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mcp-gen-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.mcp-gen-actions button {
+  min-height: 2.25rem;
+  padding: .35rem .9rem;
+  font-size: .84rem;
+  white-space: nowrap;
+}
+
+.mcp-meta-item.mcp-meta-responsibility dd {
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.mcp-meta-item.mcp-meta-responsibility dd.is-empty {
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 48rem) {
+  .mcp-responsibility-head button,
+  .mcp-stale-banner button,
+  .mcp-draft-stale button,
+  .mcp-gen-status button,
+  .mcp-gen-actions button {
+    min-height: max(2.75rem, 44px);
+  }
+
+  .mcp-stale-banner button,
+  .mcp-draft-stale button,
+  .mcp-gen-status button,
+  .mcp-gen-actions button {
+    flex: 1 1 auto;
+  }
+}

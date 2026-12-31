@@ -111,7 +111,8 @@ export async function observeEffect(options, step, write, args, result, outcomes
   if (!structured && !(write.external && write.effect === 'staged_write' && typeof toolEvidenceData(result) === 'string' &&
       mcpTurn.plainVerificationAck?.(result) === true)) return;
   signal.throwIfAborted();
-  const eligible = mcpTurn.verificationReads(write);
+  const live = await mcpTurn.modelOffers?.();
+  const eligible = mcpTurn.verificationReads(write).filter(offer => !live || live.has(offer));
   const linked = linkedReads(options, outcomes, eligible);
   if (!linked || !structured && !linkedTarget(step, args, linked)) return;
   const passes = new Map();

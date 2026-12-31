@@ -11,8 +11,9 @@ import { packet } from './knowledge-handoff-fixture.mjs';
 import { emitCall, empty } from './web-completion-fixture.mjs';
 
 const remote = (tool, value) => toolSuccess(tool, { source: 'untrusted_external_data', value });
-const write = { effect: 'staged_write', definition: { name: 'adjust', description: '调整', parameters: empty } };
-const read = { effect: 'read', definition: { name: 'inspect', description: '查看', parameters: empty }, validate: () => true,
+const service = { id: 'private-id', name: '调色', responsibility: '核实涂层颜色', notes: 'private-note' };
+const write = { service, effect: 'staged_write', definition: { name: 'adjust', description: '调整', parameters: empty } };
+const read = { service, effect: 'read', definition: { name: 'inspect', description: '查看', parameters: empty }, validate: () => true,
   limits: { callsPerTurn: 5 }, taskRevision: [1] };
 
 function durableProbes(toolBatches, prior = [], overrides = {}) {
@@ -62,6 +63,11 @@ for (const protocol of ['chat', 'responses']) for (const mode of modes) {
       assert.doesNotMatch(system, /chat-format/u);
       assert.equal(tools, undefined);
       const data = JSON.parse((messages ?? input).at(-1).content);
+      assert.deepEqual(data.services, [{ label: 'M1', name: '调色', responsibility: '核实涂层颜色' }]);
+      assert.equal(options.body.split('核实涂层颜色').length, 2);
+      assert.doesNotMatch(options.body, /private-id|private-note|revoked_read/u);
+      assert.equal(data.write.description, '调整 [M1]');
+      assert.equal((data.read ?? data.reads[0]).description, '查看 [M1]');
       const reply = data.phase === 'select' ? { read: 0, args: {}, subject: 'U-71', test: ['tone'], expect: 'amber' }
         : { state: 'pending', identity: ['unit'], path: ['tone'], value: 'queued', again: true };
       return packet(protocol, JSON.stringify(reply), mode === 'tools' ? [emitCall('adjust', {})] : [], { stream: false, refused: mode === 'refusal' });
@@ -73,7 +79,9 @@ for (const protocol of ['chat', 'responses']) for (const mode of modes) {
       return item;
     };
     const mcpTurn = {
-      verificationReads: () => mode === 'noQuery' ? [] : [read], losslessVerification: item => verified.has(item),
+      verificationReads: () => mode === 'noQuery' ? [] : [read, { ...read, definition: { ...read.definition, name: 'revoked_read' } }],
+      modelOffers: async () => new Set([write, read]),
+      losslessVerification: item => verified.has(item),
       validateProposal() { if (mode === 'quota') throw new McpError('quota'); },
       verifyRead() {
         probes++;

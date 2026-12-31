@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { problem } from './http-errors.mjs';
 import { withTransaction } from './storage-query.mjs';
 import { toolFailure } from './tool-result.mjs';
@@ -10,7 +11,7 @@ import { mcpAdmin } from './mcp-admin.mjs';
 import { canonical, externalName, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
 import { approvedOffers, checkProposedMcp, liveOffer, periodicRevocation, reserveMcp, waitForMcpSettlement } from './mcp-dispatch.mjs';
 import { healthRunner, settleMcp } from './mcp-health.mjs';
-import { resolveServer } from './mcp-store.mjs';
+import { requireAccess, resolveServer } from './mcp-store.mjs';
 import { createMcpTurn, McpError } from './mcp-transport.mjs';
 import { bindVerification, plainTextReply, verificationResults } from './mcp-verification.mjs';
 import { elapsed, timed } from './mcp-http.mjs';
@@ -198,6 +199,17 @@ function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, 
   return bindOffers(pool, key, transport, state, signal, offers, assertAccess);
 }
 
+async function modelOffers(pool, actor, snapshots, lookup) {
+  if (!await requireAccess(pool, actor)) throw revoked();
+  const current = await approvedOffers(pool, actor, { forModel: true });
+  const retained = current.filter(row => {
+    const original = snapshots.get(externalName(row.id));
+    return original && (!row.personal || original.config_revision === row.config_revision)
+      && isDeepStrictEqual(offerRevision(original), offerRevision(row));
+  });
+  return new Set(retained.filter(row => !row.helper && (!row.risk || actionMembers(row, retained))).map(lookup).filter(Boolean));
+}
+
 function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
   const { connection, loop, actor, authorize } = state;
   const snapshots = new Map();
@@ -212,6 +224,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
     const displayHint = externalDisplayHint(offer.remote_name);
     const definition = { type: 'function', name, description: `${offer.remote_name}: ${description}`, parameters: schema, strict: false };
     const bound = {
+      service: offer.service,
       effect: members ? 'staged_write' : 'read', external: true, personal: offer.personal, managesAttempts: true, definition, displayHint,
       taskRevision: offerRevision(offer),
       resultSchema: modelOutput(offer),
@@ -255,6 +268,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
   };
   return {
     offers: exposed, loop, assertDelivery,
+    modelOffers: () => modelOffers(pool, actor, snapshots, lookup),
     close() {
       state.plainAcks = undefined;
       connection.close();
@@ -344,7 +358,7 @@ export function mcpRuntime(pool, key, transport) {
     health,
     async turn(actor, requestId, signal, loop = toolLoop(), assertAccess) {
       if (!actor?.viewer?.live()) return;
-      const offers = await approvedOffers(pool, actor);
+      const offers = await approvedOffers(pool, actor, { key });
       if (offers.length) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess);
     },
   };

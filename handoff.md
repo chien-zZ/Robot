@@ -3107,3 +3107,27 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 遗留：旧 0006_wechat_state 版本库升级前需单独衔接。切换时核对 ECHO_CONSOLE_DIR、原服务和数据卷。真实 Linux 尚未部署验证。
 - 检查：提交前两项静态检查按 HEAD 比较，报告经单独批准的两处旧迁移改写。未调整检查器或质量基线。
 - 回退：仅还原清理可先核对第二笔提交的反向差异。包含本地规划和归档的完整工作区差异见 tmp/web-only-1925/implementation.patch，先用 git apply -R --check 核对。勿同时应用两种回退。
+
+## 2026-12-31 10:34 MCP 服务主要职责
+- 时间：2026-12-31 10:34
+- 分支：feature/mcp-responsibilities（独立工作树）
+- 基线：main 5a1b8369cd7d2d2db4c7501e8eef85772436cc5a
+- 目标：允许手填或按目录生成服务职责，帮助聊天模型区分不同服务的工具。
+- 关键决策：生成覆盖当前已发现工具。每次请求只列可用服务，使用请求内标签。保留现有授权和写入确认。
+- 结果：后端 26 项、知识库 271 项、前端构建和 265 项测试通过。桌面和窄屏截图已核对。
+- 改动文件：backend/console-api.mjs、backend/eval/f3-pilot.mjs、backend/knowledge/src/myproject_kb/db.py、backend/knowledge/src/myproject_kb/workflow.py、backend/knowledge/tests/test_demo_isolation.py、backend/knowledge/tests/test_storage.py、backend/mcp-admin.mjs、backend/mcp-catalog.mjs、backend/mcp-config.mjs、backend/mcp-dispatch.mjs、backend/mcp-drafts.mjs、backend/mcp-routes.mjs、backend/mcp-runtime.mjs、backend/mcp-store.mjs、backend/model-client.mjs、backend/model-execution.mjs、backend/model-pool.mjs、backend/tests/console_database_cutover.py、backend/tests/test_mcp_migration.py、backend/tests/test_temporary_access_migration.py、backend/tests/web-readback.test.mjs、backend/web-answer.mjs、backend/web-readback.mjs、backend/web-task-graph.mjs、backend/web-verification-agent.mjs、docs/local-console.md、frontend/src/app.css、frontend/src/mcp-api.js、frontend/src/mcp-detail.js、frontend/src/mcp-form-fields.js、frontend/src/mcp-form.css、frontend/src/mcp-form.js、frontend/src/mcp.js、frontend/tests/mcp-helpers.mjs、_bmad-output/plan-mcp-responsibilities.md、backend/console-db/versions/0027_mcp_responsibility.py、backend/mcp-directory.mjs、backend/mcp-responsibility.mjs、backend/tests/mcp-responsibility.test.mjs、frontend/src/mcp-responsibility.css、frontend/src/mcp-responsibility.js、frontend/tests/mcp-responsibility-guard.test.mjs、frontend/tests/mcp-responsibility.test.mjs、handoff.md
+- 证据：tmp/delegate/ 下 101643 后端、093951 知识库、103212 前端主机日志，tmp/mcp-resp-v2-* 和 v3-* 截图。
+- 影响：新增数据库迁移 0027，未应用到部署环境。处理知识库上传测试冷启动超时，工作流首次执行时加载依赖，单独补丁 tmp/knowledge-readiness.patch。
+- 遗留：未接真实模型评估路由准确率。配置修改时进行中的授权仍按版本检查。完整撤销前核对 tmp/mcp-final.patch。
+
+## 2026-12-31 11:54 MCP 职责摘要和选工具提示词
+- 时间：2026-12-31 11:54
+- 分支：feature/mcp-responsibilities
+- 基线：5a1b8369cd7d2d2db4c7501e8eef85772436cc5a 加前轮未提交的 MCP 功能
+- 目标：缩短主要职责，减少无关查询，覆盖跨服务并行与前后依赖。
+- 关键决策：仅对跨服务同名且可区分的读取提示参数键名，保留工具标识和授权。不硬性限制调用次数。
+- 结果：deepseek-flash 真实推理、模拟工具，单工具精确 45/60 到 50/60，复杂任务完成 15/24 到 23/24。后端 26 项通过。
+- 改动文件：backend/mcp-directory.mjs、backend/mcp-responsibility.mjs、backend/tests/mcp-responsibility.test.mjs、docs/local-console.md、_bmad-output/plan-mcp-prompts.md、handoff.md
+- 证据：逐题结果见上述计划，tmp/delegate/20261231-114940-472371-host-backend.log，tmp/mcp-prompt-combined.patch 可反向应用。
+- 影响：现有职责未批量重写，无数据库变更。模型请求携带更详细的选工具指引。
+- 遗留：小样本单次运行，可能多调或误用关联单号。未操作实际业务系统。

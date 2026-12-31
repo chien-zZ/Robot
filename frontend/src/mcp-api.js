@@ -346,8 +346,22 @@ export async function getMcpMetrics(id, signal) {
   return data.records;
 }
 
+export const MAX_RESPONSIBILITY_CHARS = 500;
+
+export function countResponsibilityChars(value) {
+  return [...String(value ?? '')].length;
+}
+
 export function testMcpServer(payload, signal) {
   return postJson('/api/mcp/test', payload, signal);
+}
+
+export async function generateMcpResponsibility(payload, signal) {
+  const data = await postJson('/api/mcp/responsibility/generate', payload, signal);
+  if (typeof data?.responsibility !== 'string' || !data.responsibility.trim()) {
+    throw Object.assign(Error('生成主要职责返回格式异常，请稍后重试。'), { kind: 'invalid_response' });
+  }
+  return data.responsibility;
 }
 
 export async function saveMcpServer(payload, signal) {

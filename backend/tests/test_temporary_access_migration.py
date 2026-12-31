@@ -15,7 +15,7 @@ def test_temporary_access_upgrade_is_replayable_and_keeps_accounts_and_chat(pg_c
             db.execute("INSERT INTO trace(id,started,platform,slot) VALUES ('old',1,'web','web')")
             migrate(options)
             migrate(options)
-            assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0026_mcp_account_profile",)
+            assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0027_mcp_responsibility",)
             assert db.execute("SELECT id,email,password_hash,role,is_temporary FROM console_accounts").fetchone() == (
                 admin, "issuer@example.test", "hash", "admin", False,
             )

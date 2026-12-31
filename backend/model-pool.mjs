@@ -164,7 +164,7 @@ export function createModelSession() {
 
 const generationPurposes = new Set([
   'answer', 'knowledge_answer', 'tool_summary', 'preference', 'web_intent', 'travel_plan',
-  'completion_verify', 'search_supplement', 'rewrite', 'completion_repair',
+  'completion_verify', 'search_supplement', 'rewrite', 'completion_repair', 'mcp_responsibility',
 ]);
 const reviewPurposes = new Set(['task_intent', 'completion_check', 'audit', 'reaudit']);
 

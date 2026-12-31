@@ -157,7 +157,7 @@ export function taskDecisionHandler(client, state, options, local, pending, ques
         requireTaskExecutionIntent(client, { ...state, offered }, original, options, plan);
       return continueTask(parsed.toolCalls[0], options, pending, question, tools, execute, reviewResolved);
     }
-    const offers = new Map([...state.offered, ...state.protectedPlanOffers]);
+    const offers = new Map([...state.offered, ...(state.changeOffers ?? state.protectedPlanOffers)]);
     let proposal;
     if (exclusiveProposal(state, parsed, changeProposalName) && options.tasks?.actions) {
       proposal = proposeChanges(state, parsed.toolCalls[0].arguments, question, options.toolLoop, options.calendar);

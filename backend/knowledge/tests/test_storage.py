@@ -39,7 +39,7 @@ def test_migration_is_repeatable_and_keeps_documents(pg_cluster):
             migrate(options)
             migrate(options)
             with psycopg.connect(database) as db:
-                assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0026_mcp_account_profile",)]
+                assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("0027_mcp_responsibility",)]
                 assert db.execute("SELECT COUNT(*) FROM travel_review_events").fetchone() == (0,)
                 assert db.execute("SELECT COUNT(*) FROM documents").fetchone() == (1,)
                 assert db.execute("SELECT count(*) FROM knowledge_replacements").fetchone() == (0,)

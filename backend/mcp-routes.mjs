@@ -32,7 +32,8 @@ export function connectionRoutes(route, connections) {
   ];
 }
 
-export function mcpRoutes(route, admin) {
+export function mcpRoutes(route, store) {
+  const admin = store?.mcp?.admin;
   if (!admin) return [];
   const path = '/api/mcp';
   const resource = path + '/:id';
@@ -52,6 +53,7 @@ export function mcpRoutes(route, admin) {
   return [
     read(path, admin.list),
     write(path + '/test', (user, _id, data, signal) => admin.test(user, data, signal)),
+    write(path + '/responsibility/generate', (user, _id, data, signal) => admin.generate(user, data, signal, store)),
     write(path + '/save', (user, _id, data) => admin.save(user, data)),
     read(resource, admin.detail),
     read(resource + '/tools', admin.tools),

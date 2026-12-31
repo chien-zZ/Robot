@@ -80,6 +80,8 @@ export function makeServer(overrides = {}) {
     id: '11111111-1111-4111-8111-111111111111',
     revision: 1,
     name: 'Weather',
+    responsibility: '',
+    responsibilityStale: false,
     notes: '公开天气文档',
     endpoint: 'https://weather.chukai.io/mcp',
     enabled: true,

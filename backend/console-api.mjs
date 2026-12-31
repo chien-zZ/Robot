@@ -434,7 +434,7 @@ export function consoleServer({
     ...accountRoutes(auth),
     ...adminAccountRoutes(accounts, auth),
     ...temporaryAccessRoutes(route, temporaryAccess, auth),
-    ...mcpRoutes(route, store?.mcp?.admin),
+    ...mcpRoutes(route, store),
     route('/api/demo/config', 'GET', temporaryAccess && (async () => ({
       modelMode: (await store.model()).mode, knowledge: Boolean(store.knowledge?.evidence),
       workflows: ['chat', 'knowledge', 'preferences', 'reminders', 'tasks'],
