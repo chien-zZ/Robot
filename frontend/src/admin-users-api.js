@@ -15,7 +15,33 @@ function normalizeUser(item) {
     role: typeof item.role === 'string' ? item.role : '',
     status: typeof item.status === 'string' ? item.status : 'active',
     lastLoginAt: typeof item.lastLoginAt === 'string' ? item.lastLoginAt : null,
+    sessionCount: Number.isInteger(item.sessionCount) && item.sessionCount >= 0 ? item.sessionCount : 0,
+    lastActiveAt: typeof item.lastActiveAt === 'string' ? item.lastActiveAt : null,
+    online: item.online === true,
   };
+}
+
+function normalizeHourOptions(raw) {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const seen = new Set();
+  const options = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') return null;
+    const hours = item.hours;
+    const label = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!Number.isInteger(hours) || hours < 1 || !label || seen.has(hours)) return null;
+    seen.add(hours);
+    options.push({ hours, label });
+  }
+  return options;
+}
+
+function normalizeSessionPolicy(data) {
+  const options = normalizeHourOptions(data?.options);
+  if (!options || !Number.isInteger(data?.hours) || !options.some(opt => opt.hours === data.hours)) {
+    throw Object.assign(Error('登录有效期策略返回格式异常，请稍后重试。'), { kind: 'invalid_response' });
+  }
+  return { hours: data.hours, options };
 }
 
 function normalizeEvent(item) {
@@ -122,4 +148,30 @@ export async function resetAdminUserPassword(userId, temporaryPassword, signal) 
     body: JSON.stringify({ temporaryPassword }),
     signal,
   });
+}
+
+export async function fetchSessionPolicy(signal) {
+  const data = await requestJson('/api/admin/session-policy', { signal, cache: 'no-store' });
+  return normalizeSessionPolicy(data);
+}
+
+export async function saveSessionPolicy(hours, signal) {
+  const data = await requestJson('/api/admin/session-policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hours }),
+    signal,
+  });
+  return normalizeSessionPolicy(data);
+}
+
+export async function signOutAdminUser(userId, signal) {
+  const data = await requestJson(`/api/admin/users/${encodeURIComponent(userId)}/sign-out`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmed: true }),
+    signal,
+  });
+  if (data?.ok !== true) throw Error('强制退出会话返回格式异常，请稍后重试。');
+  return data;
 }

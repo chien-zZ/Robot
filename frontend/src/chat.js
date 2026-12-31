@@ -13,13 +13,13 @@ import {
 import { createActionController } from './chat-action.js';
 import { createStreamController } from './chat-stream-controller.js';
 import {
-  createInitialUiState, pollChatReminders, preferredThreadId, writeHashThreadId,
+  createChatSessionMonitors, createInitialUiState, pollChatReminders, preferredThreadId, writeHashThreadId,
 } from './chat-session-helpers.js';
 import { consumeMcpReturn } from './mcp-return.js';
 import { CHAT_GLYPHS, renderDurableHistory } from './chat-transcript.js';
 import { createTravelDemoProxy } from './chat-travel-host.js';
 import {
-  adminConsoleCrossEntry, authErrorReason, createTemporarySessionMonitor, isTemporaryAccount, isTemporaryAuthError,
+  adminConsoleCrossEntry, authErrorReason, isTemporaryAccount, isTemporaryAuthError,
 } from './temporary-access.js';
 
 const POLL_INTERVAL_MS = 1500;
@@ -76,7 +76,7 @@ const leaveUnauthorized = err => leaveChat({
   error: authErrorReason(err),
 });
 
-const tempMonitor = createTemporarySessionMonitor({
+const sessionMonitors = createChatSessionMonitors({
   getAccount: () => currentAccount,
   fetchSession,
   onRefresh: fresh => {
@@ -252,7 +252,7 @@ function resetSessionState() {
   threadsController?.abort();
   threadsController = null;
   stopPollTimer();
-  tempMonitor.stop();
+  sessionMonitors.stop();
   accountCtrl.abort();
   citationCtrl.abort();
   shownReminders.clear();
@@ -538,7 +538,7 @@ function enterChat(account, config = {}) {
   const { threadId, ...callback } = consumeMcpReturn(isTemp ? null : account.id);
   syncUi({ account, travelDemo, travelExt: null, tempNowMs: Date.now(), crossEntry, pendingThreadId: threadId, ...callback });
   if (travelDemo) travelCtrl.activate(epoch);
-  if (isTemp) tempMonitor.start();
+  sessionMonitors.start(account);
   accountCtrl.loadProfile(epoch);
   const citationReq = parseCitationLocation(location.search);
   syncWorkspaceSurface(Boolean(citationReq));

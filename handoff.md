@@ -3224,3 +3224,51 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/chat-first-pr-test.log。
 - 影响：仅推送功能分支。回退建议在合入后使用平台回退 PR。
 - 遗留：合入状态以 Gitee 为准。
+
+## 2026-12-31 09:09 登录鉴权统一需求
+- 时间：2026-12-31 09:09
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b（origin/main）
+- 目标：网页会话持久化、在线管理、按应用设置 OAuth 期限。
+- 关键决策：独立工作树，复用现有账号校验与审计，网页登录全局统一，应用分别配置。
+- 结果：完成需求记录和开发计划，等待计划与临时测试库升级授权。
+- 改动文件：_bmad-output/forge-auth-session-policy/{forge-auth-session-policy.md,forge-report.html}、_bmad-output/plan-auth-session-policy.md、handoff.md
+- 证据：git rev-parse HEAD 对应基线，backend/mcp-connections.mjs 第 132 行直接使用提供方期限。
+- 影响：仅规划文件，未改动原工作树业务文件或数据库。
+- 遗留：实现和测试尚未开始，主线不含原工作树的授权续期改动。
+
+## 登录鉴权与个人应用授权
+- 时间：2026-12-31 10:51
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：持久登录、在线状态、强制下线、每个应用的 OAuth 有效期与续期。
+- 关键决策：网页登录默认 168 小时，应用授权默认 720 小时，改动仅影响后续签发。临时通行证保持原样。
+- 结果：后端 27 项、知识库 271 项、前端 289 项通过。修复停用后恢复旧登录、跨进程流、密码修改并发与授权续期。
+- 改动文件：backend/ 会话、账号、MCP、迁移 0028 和 0029、知识库版本及测试，frontend/src/ 与 tests/，docs/local-console.md，计划和本记录。
+- 证据：tmp/delegate/ 下 103911 后端、095357 知识库、105001 前端主机日志，tmp/auth-session-policy-ui/ 截图，tmp/auth-session-policy.diff 完整改动。
+- 影响：首次升级需重新登录。仅在一次性数据库测试迁移。未修改部署环境、全局指纹脚本或审批配置，未提交或推送。
+- 遗留：真实 CRM 续期取决于服务方。浏览器验收使用模拟数据。跨进程活动订阅每 250 毫秒核对一次。回退代码前保留新增数据库记录。
+
+## 登录鉴权分支发布前验收
+- 时间：2026-12-31 11:46
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：同步最新主线，验收后提交并推送功能分支，申请合入 main。
+- 关键决策：远端主线与开发基线一致，无冲突。仅发布功能分支，保留原工作区。
+- 结果：主机串行复验后端 27 项、知识库 271 项、前端构建和 289 项测试均通过。
+- 改动文件：本轮追加 handoff.md，提交范围为前述鉴权实现、测试、迁移、文档与需求记录。
+- 证据：tmp/delegate/pr-20261231-113638-host-{backend,knowledge,frontend}.log 均退出 0。
+- 影响：仅测试库运行迁移，未操作部署库。首次升级需重新登录。
+- 遗留：合并与部署由后续流程处理。
+
+## 同步聊天优先登录与会话管理
+- 时间：2026-12-31 12:18
+- 分支：feature/auth-session-policy
+- 基线：8836b61 合并 origin/main 74e13cf
+- 目标：消除 PR !7 与主线的登录入口冲突。
+- 关键决策：保留主线聊天优先与按角色显示后台入口，同时接回普通账号和临时通行证的会话监测。
+- 结果：前端构建和 293 项测试通过，含身份切换、强制改密和撤权回归。保留双方交接记录。
+- 改动文件：frontend/src/app.js、frontend/src/chat.js、frontend/tests/auth-session-policy.test.mjs、docs/local-console.md、handoff.md，其余来自主线。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/20261231-121555-717359-host-frontend.log 与 tmp/auth-session-policy-ui/merge-*.png。
+- 影响：仅更新 PR !7 的源分支，后端与 8836b61 相同，沿用此前主机结果。
+- 遗留：未执行合入主线或部署。

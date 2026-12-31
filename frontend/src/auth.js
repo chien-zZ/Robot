@@ -2,6 +2,7 @@ import { api, button } from './ui.js';
 import { requestJson } from './http.js';
 import { notifySessionChange, watchActiveSession } from './session-changes.js';
 import { accountDisplayName } from './chat-api.js';
+import { isSameSessionIdentity, isTemporaryAccount } from './temporary-access.js';
 import { mountForcePasswordChange } from './force-password-change.js';
 import { mountHoloCard } from './holo-card.js';
 import { bindPasswordToggle } from './password-field.js';
@@ -77,6 +78,98 @@ export async function logoutSession() {
   const result = await api('logout', {});
   notifySessionChange();
   return result;
+}
+
+export const SESSION_RECHECK_INTERVAL_MS = 60 * 1000;
+
+const isRegularSession = account => Boolean(account && !isTemporaryAccount(account) && !account.mustChangePassword);
+
+function bindSessionMonitorEvents(probe) {
+  const handleVisibility = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') probe();
+  };
+  const handleFocus = () => {
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') probe();
+  };
+  const handlePageShow = event => {
+    if (event?.persisted) probe();
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShow);
+  }
+  return () => {
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShow);
+    }
+  };
+}
+
+export function createSessionMonitor({
+  getAccount,
+  fetchSession: checkSession = fetchSession,
+  onIdentityChange,
+  onExpired,
+  refreshMs = SESSION_RECHECK_INTERVAL_MS,
+}) {
+  let refreshTimer = null;
+  let unbindEvents = null;
+  let controller = null;
+  let running = false;
+  let inflight = false;
+  let epoch = 0;
+
+  async function probe() {
+    const expected = getAccount();
+    if (!running || inflight || !isRegularSession(expected)) return;
+    const myEpoch = epoch;
+    const reqCtrl = new AbortController();
+    controller = reqCtrl;
+    inflight = true;
+    try {
+      const fresh = await checkSession(reqCtrl.signal);
+      if (reqCtrl.signal.aborted || !running || myEpoch !== epoch) return;
+      if (!isSameSessionIdentity(expected, fresh) || !isSameSessionIdentity(getAccount(), fresh)) {
+        stop();
+        onIdentityChange?.(fresh);
+      }
+    } catch (err) {
+      if (reqCtrl.signal.aborted || !running || myEpoch !== epoch) return;
+      if (err?.status === 401) {
+        stop();
+        onExpired?.(err);
+      }
+    } finally {
+      if (controller === reqCtrl) controller = null;
+      if (myEpoch === epoch) inflight = false;
+    }
+  }
+
+  function stop() {
+    running = false;
+    inflight = false;
+    epoch += 1;
+    controller?.abort();
+    controller = null;
+    clearInterval(refreshTimer);
+    refreshTimer = null;
+    unbindEvents?.();
+    unbindEvents = null;
+  }
+
+  function start() {
+    stop();
+    if (!isRegularSession(getAccount())) return;
+    running = true;
+    epoch += 1;
+    refreshTimer = setInterval(probe, refreshMs);
+    unbindEvents = bindSessionMonitorEvents(probe);
+  }
+
+  return { start, stop, probe };
 }
 
 export const isAdminPath = (pathname = location.pathname) => pathname === '/admin' || pathname === '/admin/';

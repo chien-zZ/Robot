@@ -4,7 +4,7 @@ import test from 'node:test';
 import { hashPassword } from '../account-password.mjs';
 import { bootstrapFirstAdmin, consoleAccounts } from '../console-accounts.mjs';
 import { chatServer, consoleServer } from '../console-api.mjs';
-import { accountAuth } from '../console-auth.mjs';
+import { accountAuth, accountSession } from '../console-auth.mjs';
 import { accountClient, loginCookie } from './account-fixtures.mjs';
 import { applicationPool } from './application-postgres.mjs';
 
@@ -30,9 +30,112 @@ async function fixture(t, customize = () => {}) {
   const patch = (body, options = {}) => console.request(path, { method: 'PATCH', body, cookie, ...options });
   const reset = body => console.post(path + '/reset-password', body, cookie);
   const events = (query = '') => console.request(path + '/events' + query, { cookie });
-  const advanceLoginWindow = () => { time += 60000; };
-  return { pool, admin, member, console, chat, cookie, path, patch, reset, events, advanceLoginWindow, store };
+  const advanceLoginWindow = (minutes = 1) => { time += minutes * 60000; };
+  const restart = () => accountClient(t, consoleServer({ accounts, auth: accountAuth(consoleAccounts(pool), undefined, { now: () => time }) }));
+  return { pool, admin, member, console, chat, cookie, path, patch, reset, events, advanceLoginWindow, store, restart };
 }
+
+const policyPath = '/api/admin/session-policy';
+
+test('web policy applies only to future logins across restart and the maximum timer range', async t => {
+  const { pool, console, chat, cookie, advanceLoginWindow, restart } = await fixture(t);
+  const policy = async client => (await client.request(policyPath, { cookie })).json();
+  const initial = await policy(console);
+  assert.equal(initial.hours, 168);
+  assert.deepEqual(initial.options.map(option => option.hours), [24, 72, 168, 336, 720]);
+  assert.equal((await console.request(policyPath)).status, 401);
+  assert.equal((await chat.request(policyPath, { cookie })).status, 404);
+  for (const hours of [null, '24', 8, 721]) assert.equal((await console.post(policyPath, { hours }, cookie)).status, 422);
+  assert.deepEqual(await policy(console), initial);
+  const issue = async hours => {
+    assert.equal((await console.post(policyPath, { hours }, cookie)).status, 200);
+    const login = await chat.post('/api/login', memberLogin);
+    const header = login.headers.get('set-cookie');
+    assert.ok(header.includes('Max-Age=' + hours * 3600));
+    return header.split(';')[0];
+  };
+  const short = await issue(24);
+  const long = await issue(720);
+  const restarted = await restart();
+  assert.equal((await policy(restarted)).hours, 720);
+  const saved = (await pool.query('SELECT * FROM console_sessions')).rows;
+  assert.equal(saved.length, 3);
+  assert.ok(saved.every(row => row.token_hash.length === 32));
+  assert.ok(!JSON.stringify(saved).includes(short.split('=')[1]));
+  const check = async (cookie, status) => assert.equal((await restarted.request('/api/me/profile', { cookie })).status, status);
+  advanceLoginWindow(24 * 60 - 1);
+  await check(short, 200);
+  advanceLoginWindow();
+  await check(short, 401);
+  advanceLoginWindow(26 * 24 * 60);
+  await check(long, 200);
+  await check(cookie, 401);
+  advanceLoginWindow(3 * 24 * 60);
+  await check(long, 401);
+});
+
+test('disabling an account without changing credentials invalidates every cookie across reactivation and restart', async t => {
+  const { pool, console, chat, member, cookie: admin, restart } = await fixture(t);
+  const first = await loginCookie(chat.origin, memberLogin);
+  const idle = await loginCookie(console.origin, memberLogin);
+  const status = value => pool.query('UPDATE console_accounts SET status=$2 WHERE id=$1', [member.id, value]);
+  await status('disabled');
+  assert.equal((await chat.request('/api/me/profile', { cookie: first })).status, 401);
+  await status('active');
+  assert.equal((await chat.request('/api/me/profile', { cookie: first })).status, 401);
+  const restarted = await restart();
+  for (const cookie of [first, idle]) assert.equal((await restarted.request('/api/me', { cookie })).status, 401);
+  assert.equal((await restarted.request('/api/me', { cookie: admin })).status, 200);
+  const fresh = await loginCookie(restarted.origin, memberLogin);
+  assert.equal((await chat.request('/api/me', { cookie: fresh })).status, 200);
+});
+
+test('persisted logins count towards capacity and replacing a live cookie reuses one slot', async t => {
+  const { pool, member, cookie, restart } = await fixture(t);
+  await pool.query(`INSERT INTO console_sessions(token_hash, account_id, credential_version, last_active_at, expires_at)
+    SELECT sha256(i::text::bytea),$1,0,now(),now()+interval '1 day' FROM generate_series(1,9999) i`, [member.id]);
+  const client = await restart();
+  assert.equal((await client.post('/api/login', memberLogin)).status, 503);
+  const replacement = await client.post('/api/login', memberLogin, cookie);
+  assert.equal(replacement.status, 200);
+  assert.equal((await client.request('/api/me', { cookie })).status, 401);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM console_sessions')).rows[0].n, 10000);
+});
+
+test('offline sessions remain revocable, probes are passive and confirmed sign-out is atomic', async t => {
+  const { admin, pool, console, chat, cookie, member, path, advanceLoginWindow, events } = await fixture(t);
+  const memberRow = async () => (await (await console.request(usersPath + '?page=1', { cookie })).json()).users.find(r => r.id === member.id);
+  const first = await loginCookie(chat.origin, memberLogin);
+  const second = await loginCookie(console.origin, memberLogin);
+  const target = path + '/sign-out';
+  const confirmed = { confirmed: true };
+  const before = await memberRow();
+  assert.equal(before.sessionCount, 2);
+  assert.equal(before.online, true);
+  advanceLoginWindow(6);
+  const check = async (cookie, status) => assert.equal((await chat.request('/api/me', { cookie })).status, status);
+  await check(first, 200);
+  assert.deepEqual(await memberRow(), { ...before, online: false });
+  assert.equal((await console.post(target, {}, cookie)).status, 422);
+  assert.equal((await console.post(usersPath + '/' + admin.id + '/sign-out', confirmed, cookie)).status, 403);
+  assert.equal((await console.post(target, confirmed, first)).status, 403);
+  assert.equal((await console.post(policyPath, { hours: 24 }, first)).status, 403);
+  assert.equal((await memberRow()).online, true);
+  assert.equal((await console.request(target, { method: 'POST', site: 'https://other.test', body: confirmed, cookie })).status, 403);
+  await pool.query("ALTER TABLE console_account_events ADD CONSTRAINT reject_signout CHECK (kind<>'sessions_revoked') NOT VALID");
+  assert.equal((await console.post(target, confirmed, cookie)).status, 500);
+  await check(second, 200);
+  await pool.query('ALTER TABLE console_account_events DROP CONSTRAINT reject_signout');
+  advanceLoginWindow(6);
+  assert.equal((await memberRow()).online, false);
+  for (let i = 0; i < 2; i++) assert.equal((await console.post(target, confirmed, cookie)).status, 200);
+  await check(first, 401);
+  await check(second, 401);
+  assert.equal((await memberRow()).sessionCount, 0);
+  const history = await (await events('?group=changes&kind=sessions_revoked')).json();
+  assert.deepEqual(history.events.map(event => event.actorEmail), [admin.email]);
+  await check(await loginCookie(chat.origin, memberLogin), 200);
+});
 
 test('P0 direct creation is private, unique, audited and requires a fresh password', async t => {
   const { pool, console, chat, cookie } = await fixture(t);
@@ -150,8 +253,37 @@ test('P0 formal account filters use the last success, stable ordering and litera
   }
 });
 
-test('an admin disable ends an open legacy NDJSON stream before its model finishes', { timeout: 15000 }, async t => {
-  const { chat, patch, store } = await fixture(t);
+test('ordinary session polling stops when the last observer detaches', { timeout: 15000 }, async t => {
+  const { pool, cookie } = await fixture(t);
+  const accounts = consoleAccounts(pool);
+  const actor = await accountAuth(accounts).require({ headers: { cookie } }, false, false);
+  const viewer = actor[accountSession];
+  const checked = Promise.withResolvers();
+  const read = accounts.webSession;
+  let checks = 0;
+  accounts.webSession = async (...args) => {
+    checks++;
+    const result = await read(...args);
+    checked.resolve();
+    return result;
+  };
+  const first = viewer.observe(() => assert.fail('Unexpected revocation'));
+  const last = viewer.observe(() => assert.fail('Unexpected revocation'));
+  first();
+  try { await checked.promise; }
+  finally { last(); }
+  const stopped = checks;
+  await new Promise(resolve => setTimeout(resolve, 550));
+  assert.equal(checks, stopped);
+});
+
+for (const action of ['disable', 'sign-out', 'remote sign-out']) {
+  test(`admin ${action} ends an open legacy NDJSON stream before its model finishes`, { timeout: 15000 }, t => endStream(t, action));
+}
+
+async function endStream(t, action) {
+  const { chat, console, cookie: adminCookie, path, patch, store, restart } = await fixture(t);
+  const operator = action === 'remote sign-out' ? await restart() : console;
   const ready = Promise.withResolvers();
   const finish = Promise.withResolvers();
   store.model = () => ({ mode: 'model' });
@@ -179,7 +311,8 @@ test('an admin disable ends an open legacy NDJSON stream before its model finish
     const turn = await ready.promise;
     assert.equal(turn.delta, undefined);
     assert.deepEqual(received.trim().split('\n').map(line => JSON.parse(line).type), ['start']);
-    assert.equal((await patch({ status: 'disabled' })).status, 200);
+    const result = action === 'disable' ? await patch({ status: 'disabled' }) : await operator.post(path + '/sign-out', { confirmed: true }, adminCookie);
+    assert.equal(result.status, 200);
     assert.deepEqual(await reader.read(), { done: true, value: undefined });
     assert.equal(turn.signal.aborted, true);
     assert.throws(() => turn.step('停用后的查询进度'), { name: 'AbortError' });
@@ -187,12 +320,12 @@ test('an admin disable ends an open legacy NDJSON stream before its model finish
   } finally {
     finish.resolve();
   }
-});
+}
 
 test('account management paginates account-scoped events and audits only real role and status changes', async t => {
   const { pool, member, console, chat, cookie, path, patch, events } = await fixture(t);
   const listMember = async () => (await (await console.request(usersPath, { cookie })).json()).users.find(row => row.id === member.id);
-  assert.deepEqual(await listMember(), { ...member, status: 'active', lastLoginAt: null });
+  assert.deepEqual(await listMember(), { ...member, status: 'active', lastLoginAt: null, online: false, sessionCount: 0, lastActiveAt: null });
   assert.deepEqual(await (await events()).json(), { events: [], nextCursor: null });
   assert.equal((await console.request(path + '/events')).status, 401);
   assert.equal((await chat.request(path + '/events', { cookie })).status, 404);
@@ -350,6 +483,33 @@ test('a login verified before disable cannot issue a cookie after disable and en
   assert.equal(response.status, 401);
   assert.equal(response.headers.get('set-cookie'), null);
   assert.deepEqual((await (await events()).json()).events.map(event => event.kind), ['login_failed', 'account_enabled', 'account_disabled']);
+});
+
+test('forced sign-out on another instance fences a pending password change', { timeout: 15000 }, async t => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { chat, restart, cookie, path } = await fixture(t, accounts => {
+    const update = accounts.updatePassword;
+    accounts.updatePassword = async (...args) => {
+      entered.resolve();
+      await resume.promise;
+      return update(...args);
+    };
+  });
+  const operator = await restart();
+  const original = await loginCookie(chat.origin, memberLogin);
+  const body = { currentPassword: memberLogin.password, newPassword: 'Never-Applied1!' };
+  const pending = chat.post('/api/me/password', body, original);
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail('Password changed before revocation'))]);
+    assert.equal((await operator.post(path + '/sign-out', { confirmed: true }, cookie)).status, 200);
+    await loginCookie(chat.origin, memberLogin);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await pending).status, 401);
+  assert.equal((await chat.post('/api/login', { ...memberLogin, password: body.newPassword })).status, 401);
+  await loginCookie(chat.origin, memberLogin);
 });
 
 test('an administrator reset wins over an in-flight verified self-service password change', { timeout: 15000 }, async t => {

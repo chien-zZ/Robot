@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSelectionsPayload, createToolSelectionState } from '../src/mcp-tools.js';
-import { DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, fp, json, makeServer, mountAdmin, tick } from './mcp-helpers.mjs';
+import {
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  fp, json, makeServer, mountAdmin, tick,
+} from './mcp-helpers.mjs';
 
 const read = {
   name: 'lookup', fingerprint: fp('1'), canRead: true, canWrite: true, readOnly: 'attestation_required',
@@ -33,12 +36,18 @@ test('OAuth changes invalidate approvals and writes require explicit non-destruc
   const { document } = mountAdmin(t, { fetchImpl: async (url, init) => {
     if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
     if (url === '/api/auth/config') return json({});
-    if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+    if (url === '/api/mcp') {
+      return json({
+        servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+        oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+      });
+    }
     if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
     if (url.endsWith('/tools')) return json({ revision: 1, tools: [read, write] });
     if (url.endsWith('/metrics')) return json({ records: [] });
-    calls.push(JSON.parse(init.body));
-    if (url.endsWith('/test')) return json({ tools: [read, write], draftId: 'd1' });
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    if (url.endsWith('/test')) return json({ tools: [read, write], draftId: 'd1', oauthHours: body.oauthHours });
     return json({ server });
   } });
   await tick();

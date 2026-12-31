@@ -1,5 +1,6 @@
 import { problem } from './http-errors.mjs';
 import { accountQuery, eventQuery } from './account-query.mjs';
+import { hourOptions, policyHours } from './session-policy.mjs';
 
 const publicAccounts = `
   SELECT a.id, a.email, a.role, a.status, (
@@ -38,7 +39,7 @@ async function requireTarget(db, id) {
   return target;
 }
 
-async function withAdminMutation(pool, actor, version, id, run) {
+async function withAdminMutation(pool, actor, version, id, viewer, run) {
   return withAccountWriteLock(pool, async db => {
     const { rows: [admin] } = await db.query(`
       SELECT email FROM console_accounts
@@ -46,6 +47,7 @@ async function withAdminMutation(pool, actor, version, id, run) {
         AND NOT must_change_password AND NOT is_temporary
     `, [actor, version]);
     if (!admin) throw problem(403, '需要有效的管理员会话。');
+    await viewer.check(db);
     return run(db, id === null ? null : await requireTarget(db, id), admin.email);
   });
 }
@@ -106,7 +108,7 @@ const inRange = (column, start, end) => `
   AND (${end}::date IS NULL OR ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
 `;
 
-async function list(db, query) {
+async function list(db, query, time) {
   const { q, role, status, page, pageSize, sort, order, never, from, to } = accountQuery(query);
   // Only the two allowlisted tokens from accountQuery are interpolated.
   const ordering = query.size ? `"${sort}" ${order} NULLS LAST, email ASC, id ASC` : 'email ASC';
@@ -119,11 +121,17 @@ async function list(db, query) {
       SELECT * FROM candidates
       WHERE (NOT $4::boolean OR "lastLoginAt" IS NULL) AND ${inRange('"lastLoginAt"', '$5', '$6')}
     )
-    SELECT totals.total, results.*
+    SELECT totals.total, results.*, presence.*
     FROM (SELECT count(*)::int AS total FROM filtered) totals
     LEFT JOIN (SELECT * FROM filtered ORDER BY ${ordering} LIMIT $7 OFFSET $8) results ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS "sessionCount", max(s.last_active_at) AS "lastActiveAt",
+        coalesce(max(s.last_active_at)>$9::timestamptz-interval '5 minutes', false) AS online
+      FROM console_sessions s JOIN console_accounts a ON a.id=s.account_id AND a.credential_version=s.credential_version
+      WHERE a.id=results.id AND a.status='active' AND s.expires_at>$9
+    ) presence
     ORDER BY ${ordering}
-  `, [q, role, status, Boolean(never), from, to, query.size ? pageSize : null, (page - 1) * pageSize]);
+  `, [q, role, status, Boolean(never), from, to, query.size ? pageSize : null, (page - 1) * pageSize, time]);
   const users = rows.filter(row => row.id).map(({ total, ...user }) => user);
   return query.size ? { users, total: rows[0].total, page, pageSize } : users;
 }
@@ -151,12 +159,27 @@ async function events(db, id, before, limit, query) {
 export function accountManagement(pool) {
   return {
     create: (actor, version, data, session) =>
-      withAdminMutation(pool, actor, version, null, (db, _, email) => createAccount(db, email, data, session)),
-    list: (query = new URLSearchParams()) => list(pool, query),
+      withAdminMutation(pool, actor, version, null, session, (db, _, email) => createAccount(db, email, data, session)),
+    list: (query = new URLSearchParams(), time = new Date()) => list(pool, query, time),
+    setSessionPolicy: (actor, version, hours, viewer) =>
+      withAdminMutation(pool, actor, version, null, viewer, async db => {
+        await db.query('UPDATE console_session_policy SET hours=$1', [policyHours(hours, 'hours')]);
+        viewer.assertLive();
+        return { hours, options: hourOptions };
+      }),
+    revokeSessions: (actor, version, id, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, async (db, target, email) => {
+        if (target.id === actor) throw problem(403, '不能强制退出自己的账号。');
+        await db.query('SELECT id FROM console_accounts WHERE id=$1 FOR UPDATE', [id]);
+        const { rows } = await db.query('DELETE FROM console_sessions WHERE account_id=$1 RETURNING token_hash', [id]);
+        if (rows.length) await audit(db, id, 'sessions_revoked', email);
+        viewer.assertLive();
+        return rows;
+      }),
     events: (id, before, limit, query = new URLSearchParams()) => events(pool, id, before, limit, query),
-    changeAccess: (actor, version, id, change) =>
-      withAdminMutation(pool, actor, version, id, (db, target, email) => changeAccess(db, target, email, change)),
-    resetPassword: (actor, version, id, expectedVersion, hash) =>
-      withAdminMutation(pool, actor, version, id, (db, target, email) => resetPassword(db, target, email, expectedVersion, hash)),
+    changeAccess: (actor, version, id, change, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, (db, target, email) => changeAccess(db, target, email, change)),
+    resetPassword: (actor, version, id, expectedVersion, hash, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, (db, target, email) => resetPassword(db, target, email, expectedVersion, hash)),
   };
 }

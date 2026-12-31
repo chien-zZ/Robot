@@ -207,10 +207,20 @@ function adminAccountRoutes(accounts, auth) {
   if (!accounts) return [];
   const path = '/api/admin/users';
   return [
+    route('/api/admin/session-policy', undefined, ({ req, account, data }) => {
+      if (req.method === 'GET') return accounts.sessionPolicy();
+      if (req.method !== 'POST') throw problem(405, '操作方式无效。');
+      if (Object.keys(data).length !== 1) throw problem(422, '请仅提交有效时长。', { field: 'hours' });
+      return accounts.setSessionPolicy(account.id, account[credentialVersion], data.hours, account[accountSession]);
+    }),
+    route(path + '/:id/sign-out', 'POST', ({ params: [id], account, data }) => {
+      if (Object.keys(data).length !== 1 || data.confirmed !== true) throw problem(422, '请确认退出该账号的全部网页会话。');
+      return auth.signOut(account, accountId(id));
+    }),
     route(path, undefined, async ({ req, query, account, data }) => {
       if (req.method === 'POST') return { user: await auth.createAccount(account, data) };
       if (req.method !== 'GET') throw problem(405, '操作方式无效。');
-      const result = await accounts.list(query);
+      const result = await accounts.list(query, auth.sessionTime());
       return query.size ? result : { users: result };
     }),
     route(path + '/:id/events', 'GET', ({ params: [id], query }) => accountEvents(accounts, accountId(id), query)),

@@ -1,7 +1,7 @@
 import { button, element as el, refreshButton } from './ui.js';
 import {
   formatAuthSummary, formatCoreLimitsSummary, formatHealthSchedule,
-  formatMcpTime, healthMeta, resolveMcpOverrideInfo,
+  formatMcpTime, formatOAuthHours, healthMeta, resolveMcpOverrideInfo,
 } from './mcp-api.js';
 import { countSelectedTools, renderMetricsBody, renderToolCatalogList } from './mcp-tools.js';
 
@@ -77,13 +77,15 @@ function buildGlobalPolicyBanner(globalPolicy, onReloadGlobalPolicy) {
   return bar;
 }
 
-function buildServerOverview(server, globalPolicy, onReloadGlobalPolicy) {
+function buildServerOverview(server, globalPolicy, onReloadGlobalPolicy, oauthHourOptions) {
   const health = healthMeta(server.health);
   const callsInfo = resolveMcpOverrideInfo('callsPerTurn', server.limits?.callsPerTurn ?? null, globalPolicy);
   const failsInfo = resolveMcpOverrideInfo('consecutiveFailures', server.limits?.consecutiveFailures ?? null, globalPolicy);
+  const oauthLifetime = formatOAuthHours(server.oauthHours, oauthHourOptions);
   const dl = el('dl', null, 'mcp-meta-grid');
   dl.append(
     buildMetaItem('认证与凭据', formatAuthSummary(server.auth)),
+    buildMetaItem('个人 OAuth 有效期', server.oauth ? oauthLifetime : `未配置 OAuth（预设 ${oauthLifetime}）`),
     buildMetaItem('健康检查计划', formatHealthSchedule(server.limits)),
     buildMetaItem(
       '最近检查状态',
@@ -254,7 +256,7 @@ export function buildDetailView(server, state, handlers) {
   }
 
   panel.append(
-    buildServerOverview(server, state.globalPolicy, handlers.onReloadGlobalPolicy),
+    buildServerOverview(server, state.globalPolicy, handlers.onReloadGlobalPolicy, state.oauthHourOptions),
     buildToolsSection(server, state.tools, handlers),
     buildMetricsSection(state.metrics, handlers.onReloadMetrics),
   );

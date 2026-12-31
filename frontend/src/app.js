@@ -1,5 +1,7 @@
 import { button, renderRefreshLabel } from './ui.js';
-import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
+import {
+  createSessionGate, createSessionMonitor, fetchSession, isAdminPath, logoutSession, navigateExternal,
+} from './auth.js';
 import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
 import { mountAdminChrome } from './admin-chrome.jsx';
 import { knowledge } from './knowledge.js';
@@ -87,6 +89,13 @@ const tempMonitor = createTemporarySessionMonitor({
   onExpired: err => login(authErrorReason(err), '', { mode: 'pass' }),
 });
 
+const sessionMonitor = createSessionMonitor({
+  getAccount: () => currentAccount,
+  fetchSession,
+  onIdentityChange: fresh => routeForAccount(fresh),
+  onExpired: err => login(authErrorReason(err), '', { mode: isTemporaryAuthError(err) ? 'pass' : 'login' }),
+});
+
 const accountCtrl = createAccountController({
   getEpoch: () => sessionEpoch,
   getAccount: () => currentAccount,
@@ -136,6 +145,7 @@ function clearAccountSession() {
   sessionEpoch += 1;
   clearLibraryClipboard();
   tempMonitor.stop();
+  sessionMonitor.stop();
   accountCtrl.abort();
   currentAccount = null;
   syncChrome({
@@ -176,6 +186,7 @@ function resetAccountViewState() {
   sessionEpoch += 1;
   clearLibraryClipboard();
   tempMonitor.stop();
+  sessionMonitor.stop();
   accountCtrl.abort();
   $('#view')?.replaceChildren();
   const notice = $('#notice');
@@ -198,6 +209,7 @@ function syncSignedInNoticeChrome(account, sameAccount, crossEntry) {
     crossEntry,
   });
   if (isTemporaryAccount(account)) tempMonitor.start();
+  else sessionMonitor.start();
   if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
 }
 
@@ -239,6 +251,7 @@ async function routeForAccount(account, config = authGate.getConfig()) {
       crossEntry: demo && config.chatUrl ? { label: '前往网页对话', href: config.chatUrl } : null,
     });
     if (demo) tempMonitor.start();
+    else sessionMonitor.start();
     if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
     return load();
   }

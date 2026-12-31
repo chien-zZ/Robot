@@ -2,6 +2,9 @@ import { validEndpoint } from './mcp-endpoint.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { problem } from './http-errors.mjs';
 import { agentPolicyBounds } from './agent-policy.mjs';
+import { policyHours } from './session-policy.mjs';
+
+export const defaultOAuthHours = 720;
 
 export const mcpDefaults = Object.freeze({
   connectMs: 10000, executionMs: 30000, callsPerTurn: null, consecutiveFailures: null, resultBytes: 32768,
@@ -64,6 +67,7 @@ export function mcpConfig(data, previous) {
   if (!validEndpoint(endpoint)) throw mcpInvalid('endpoint');
   const url = new URL(endpoint);
   const oauth = oauthConfig(data.oauth === undefined ? previous?.oauth : data.oauth);
+  const oauthHours = policyHours(data.oauthHours === undefined ? previous?.oauth_hours ?? defaultOAuthHours : data.oauthHours, 'oauthHours');
   if (typeof name !== 'string' || !name.trim() || name.length > 100 || control.test(name)) throw mcpInvalid('name');
   if (typeof notes !== 'string' || notes.length > 2000) throw mcpInvalid('notes');
   const queryParams = extraSettings(data.queryParams, 'queryParams');
@@ -84,7 +88,7 @@ export function mcpConfig(data, previous) {
     || JSON.stringify(extraHeaders) !== JSON.stringify(extraSettings(previous.extra_headers, 'extraHeaders', true));
   if (auth.mode !== 'none' && auth.value === undefined && (targetChanged || !previous.secret)) throw mcpInvalid('auth.secret');
   return { endpoint: url.href, name: name.trim(), notes, auth, queryParams, extraHeaders, limits: settings,
-    oauth, hardChange: targetChanged || auth.value !== undefined || !isDeepStrictEqual(oauth, previous?.oauth ?? null) };
+    oauth, oauthHours, hardChange: targetChanged || auth.value !== undefined || !isDeepStrictEqual(oauth, previous?.oauth ?? null) };
 }
 
 function oauthConfig(input) {

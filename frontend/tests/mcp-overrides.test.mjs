@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, json, makeServer, makeTools, mountAdmin, tick,
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, json, makeServer, makeTools, mountAdmin, tick,
 } from './mcp-helpers.mjs';
+
+const mcpList = servers => json({
+  servers, defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+  oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+});
 
 test('MCP 服务单工具覆盖支持显式继承、收紧、不扩大全局上限提示、保存重开与切回继承', async t => {
   let server = makeServer({
@@ -15,7 +21,7 @@ test('MCP 服务单工具覆盖支持显式继承、收紧、不扩大全局上�
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/mcp/save' && init?.method === 'POST') {
@@ -113,7 +119,7 @@ test('MCP 覆盖校验遵守服务端 limitBounds、定位 422 故障上限并�
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
       if (url === '/api/model') return json({ message: '模型接口暂不可用' }, 503);
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/mcp/save' && init?.method === 'POST') {
@@ -178,7 +184,7 @@ test('全局策略区分网络故障、格式异常与 403 无权，表单内重
     fetchImpl: async (url, init) => {
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/model') {
@@ -289,7 +295,7 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/model') {
@@ -312,7 +318,7 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
       if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
       if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/model') return slowModel.promise;
@@ -335,7 +341,7 @@ test('全局策略读取遇到 401 走会话失效流程，切换页面后迟到
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: meRole });
       if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/model') {

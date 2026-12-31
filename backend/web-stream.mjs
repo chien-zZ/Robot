@@ -24,8 +24,24 @@ export function jobSubscribers(logDisconnect) {
     if (job.traceId !== undefined) logDisconnect(job);
   }
 
+  async function checkSubscribers(job) {
+    await Promise.all([...job.subscribers].map(async subscriber => {
+      try { await subscriber.viewer?.check?.(); }
+      catch { if (!subscriber.accountRevoked) subscriber.detach(true); }
+    }));
+  }
+
   function emit(job, type, data) {
     for (const subscriber of job.subscribers) {
+      // A revoked account may receive only the terminal authentication error, with the job's actual failure status.
+      if (subscriber.accountRevoked) {
+        if (type === 'error' || type === 'done') {
+          const { res, viewer } = subscriber;
+          if (!res.destroyed && !res.writableEnded) frame(res, 'error', { message: viewer.failure().message, status: data.status });
+          subscriber.detach(false);
+        }
+        continue;
+      }
       if (subscriber.viewer && !subscriber.viewer.live()) continue;
       if (type === 'progress' && !subscriber.progress) continue;
       if ((type === 'step' || type === 'delta') && subscriber.progress) continue;
@@ -45,7 +61,7 @@ export function jobSubscribers(logDisconnect) {
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
       const subscriber = { res, resuming, viewer, detach, progress };
       function detach(interrupted) {
-        job.subscribers.delete(subscriber);
+        if (!job.subscribers.delete(subscriber)) return;
         res.off('close', close);
         unobserve?.();
         if (interrupted) disconnect(job);
@@ -56,7 +72,11 @@ export function jobSubscribers(logDisconnect) {
       let unobserve;
       res.once('close', close);
       job.subscribers.add(subscriber);
-      unobserve = viewer?.observe(() => {
+      unobserve = viewer?.observe(reason => {
+        if (reason === 'account_revoked') {
+          subscriber.accountRevoked = true;
+          return;
+        }
         if (viewer.temporary && !res.destroyed && !res.writableEnded) {
           const error = viewer.failure();
           frame(res, 'error', { message: error.message, code: error.details.code });
@@ -73,5 +93,5 @@ export function jobSubscribers(logDisconnect) {
     for (const subscriber of job.subscribers) subscriber.detach(false);
   }
 
-  return { attach, emit, endSubscribers };
+  return { attach, emit, endSubscribers, checkSubscribers };
 }

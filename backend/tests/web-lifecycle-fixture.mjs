@@ -118,7 +118,7 @@ export async function fixture(t, prepare, {
     if (ndjson || progress) headers.set('Accept', progress ? 'application/x-ndjson; progress=1' : 'application/x-ndjson');
     return fetch(site + path, { method, headers, body: raw ?? JSON.stringify(body), signal });
   }
-  return { http, store, server, origin, pool, channel, cookies: [alice, other], fail: () => upstream.destroy(), connected: connections.next,
+  return { http, store, server, origin, pool, channel, auth, cookies: [alice, other], fail: () => upstream.destroy(), connected: connections.next,
     calls: () => calls, finish(next = 'ALLOW') {
       verdict = next;
       upstream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');

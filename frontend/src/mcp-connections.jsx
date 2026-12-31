@@ -23,6 +23,9 @@ function connectionError(error, action) {
     return error.field === 'expiresAt' ? '请选择将来的到期时间。' : '请核对个人令牌后重新授权。';
   }
   if (error.kind === 'network') return '网络连接中断，请重新加载并核对授权状态。';
+  if (!action && error.status === 503 && error.code === 'MCP_OAUTH_RETRY') {
+    return '外部授权服务暂时不可用，自动续期未完成，请稍后重新加载，无需立即重新授权。';
+  }
   if (action === 'oauth') return '无法打开授权页面，请重新加载列表。';
   return action ? '无法确认操作结果，请重新加载并核对授权状态。' : '无法加载授权列表，请稍后重试。';
 }

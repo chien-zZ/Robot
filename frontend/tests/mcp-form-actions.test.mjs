@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, fp, json, makeServer, mountAdmin, tick,
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, fp, json, makeServer, mountAdmin, tick,
 } from './mcp-helpers.mjs';
 
 function createMcpFetch({ getServers, getTestReply }) {
@@ -11,7 +12,10 @@ function createMcpFetch({ getServers, getTestReply }) {
     if (url === '/api/me/profile') return json({ displayName: '管理员', avatarUrl: null });
     if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
     if (url === '/api/mcp') {
-      return json({ servers: getServers(), defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      return json({
+        servers: getServers(), defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+        oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+      });
     }
     if (url === '/api/mcp/test') return getTestReply();
     if (url.endsWith('/tools')) return json({ revision: 1, tools: [] });
@@ -27,6 +31,7 @@ function makeDraftReply() {
     latencyMs: 42,
     draftId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     expiresAt: '2026-12-30T02:10:00Z',
+    oauthHours: DEFAULT_OAUTH_HOURS,
     tools: [{
       name: 'lookup_city_tier',
       description: '查城市级别',
