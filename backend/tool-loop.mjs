@@ -56,7 +56,7 @@ export function toolLoop(settings) {
     const code = result.error?.code;
     if (isInvalidToolArgument(code)) tool.invalid++;
     else if (result.ok || isEmptyToolResult(code)) tool.failures = 0;
-    else if (code === 'MCP_TOOL_PAUSED' || code === 'MCP_AUTH' || code === 'MCP_COOLDOWN' ||
+    else if (code === 'MCP_TOOL_PAUSED' || code === 'MCP_AUTH' || code === 'MCP_COOLDOWN' || code === 'MCP_RATE_LIMITED' ||
       code === 'MCP_UNAVAILABLE' || code === 'MCP_REVOKED' || code === 'MCP_QUOTA') tool.paused = true;
     else if (offer.external ? mcpFaults.has(code) : !nonOperational.has(code)) tool.failures++;
   }

@@ -24,7 +24,8 @@ export function redactText(value, ...secrets) {
 function cleanText(value, secrets) {
   value = value.replace(/\p{Cf}|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/gu, '');
   for (const secret of secrets) value = value.replaceAll(secret, '[已隐藏]');
-  return value.replace(/https?:\/\/[^\s"'<>\\]+/giu, link => link.replace(/\/\/[^/@]+@/u, '//').replace(/[?#].*$/u, ''))
+  return value.replace(/(?:https?:\/\/|\bwww\.)[^\s"'<>\\]+/giu, link =>
+    /^(?:https?:\/\/)?[^/?#]*@|[?#]/iu.test(link) ? '[已隐藏]' : link)
     .replace(/\bBearer\s+[^\s"']+/giu, 'Bearer [已隐藏]');
 }
 
@@ -179,6 +180,16 @@ export function validMcpArguments(schema, args, limit = 8192) {
 }
 
 const lookupMetadata = /^(?:results|query|timing|took|(?:(?:query|execution|generation)[_-]?)?(?:time|duration|elapsed|latency)[_-]?(?:ms|seconds))$/iu;
+
+// A business object may report a failed job. Only interpret status as an operation error on a result envelope.
+export function failedPublicRead(value) {
+  if (!object(value)) return false;
+  if (value.ok === false || value.success === false) return true;
+  if (value.isError === true || value.error === true || typeof value.error === 'string') return true;
+  if (value.status !== 'failed') return object(value.error);
+  const fields = ['status', 'error', 'message', 'reason', 'code', 'text', 'snippet', 'content', 'title', 'excerpt', 'url', 'link', 'href'];
+  return ['results', 'items', 'records', 'data', 'result'].some(key => Object.hasOwn(value, key)) || Object.keys(value).every(key => fields.includes(key));
+}
 
 export function mcpData(result, secret, limit) {
   if (!object(result) || ![undefined, 'complete'].includes(result.resultType)) throw new McpError('malformed');

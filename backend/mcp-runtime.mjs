@@ -9,7 +9,7 @@ import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, off
 import { connectionGaps, mcpConnections, refreshCredential, renewGrants } from './mcp-connections.mjs';
 import { describeAccess, readDenial } from './mcp-outcome.mjs';
 import { mcpAdmin } from './mcp-admin.mjs';
-import { canonical, externalName, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
+import { canonical, externalName, failedPublicRead, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
 import { approvedOffers, checkProposedMcp, liveOffer, periodicRevocation, reserveMcp, waitForMcpSettlement } from './mcp-dispatch.mjs';
 import { healthRunner, settleMcp } from './mcp-health.mjs';
 import { requireAccess, resolveServer } from './mcp-store.mjs';
@@ -46,14 +46,17 @@ function checkAccess(current, target) {
   }
 }
 
-async function liveDispatchOffer(db, state, destination, validateEvidence, target) {
-  const prior = validateEvidence ? [...allEvidence(state).values()].map(offer => ({ offer, dispatched: true })) : [];
+async function liveDispatchOffer(db, state, destination, method, validateEvidence, target) {
+  const prior = method === 'tools/call' ? [...allEvidence(state).values()]
+    .filter(offer => validateEvidence || state.publicReads.has(offer.id))
+    .map(offer => ({ offer, dispatched: true })) : [];
   const checks = [{ offer: destination, dispatched: false }, ...prior];
   checks.sort((a, b) => a.offer.server_id.localeCompare(b.offer.server_id));
   for (const { offer, dispatched } of checks) {
     const same = !dispatched || (offer.server_id === destination.server_id && offer.grant_id === destination.grant_id);
     const server = await liveOffer(db, offer, state.actor, {
       lock: true, dispatched: dispatched && !destination.risk, preflight: same || Boolean(destination.risk),
+      requireApproval: state.publicReads.has(offer.id),
     });
     checkAccess(server, same ? target : undefined);
   }
@@ -75,7 +78,7 @@ function authorizeSend(pool, offer, state, pending, { signal, metrics, take, mar
       if (method === 'tools/call' && pending.revalidate) {
         await pending.revalidate(db).catch(() => { throw new McpError('revoked'); });
       }
-      await liveDispatchOffer(db, state, offer, method === 'tools/call' && Boolean(offer.risk || guard || verification), pending.server);
+      await liveDispatchOffer(db, state, offer, method, Boolean(offer.risk || guard || verification), pending.server);
       signal.throwIfAborted();
       assertReady?.();
       if (method === 'tools/call') {
@@ -108,6 +111,7 @@ function validateResult(response, target, offer, operationId, secrets) {
     throw new McpError('malformed');
   }
   if (offer.helper && !response.structuredContent) throw new McpError('malformed');
+  if (!offer.risk && !offer.personal && failedPublicRead(data.value)) throw new McpError('tool_error');
   if (offer.risk && (data.value?.ok === false || data.value?.success === false)) throw new McpError('tool_error');
   if (!offer.risk || operationId) attestSnapshot(data, response.structuredContent, offer);
   if (operationId) {
@@ -168,7 +172,7 @@ async function reserveApproved(pool, state, offer, pending, reserveAction) {
   try { return await reserveAction(); }
   catch (error) {
     if (error.details?.code === 'WEB_ACTION_STALE') {
-      await withTransaction(pool, db => liveDispatchOffer(db, state, offer, true, pending.server));
+      await withTransaction(pool, db => liveDispatchOffer(db, state, offer, 'tools/call', true, pending.server));
     }
     throw new McpError('revoked');
   }
@@ -271,7 +275,7 @@ function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, 
     catch { throw new McpError('revoked'); }
     activeSignal.throwIfAborted();
   });
-  const state = { actor, gaps, turnId: stableTurn(actor.id, requestId), used: new Map(), observations: new Map(),
+  const state = { actor, gaps, turnId: stableTurn(actor.id, requestId), used: new Map(), observations: new Map(), publicReads: new Set(),
     results: verificationResults(), plainAcks: new WeakSet(), loop, connection, authorize, protect };
   return bindOffers(pool, key, transport, state, signal, offers, assertAccess);
 }
@@ -299,7 +303,9 @@ async function checkDelivery(pool, state, db) {
     const current = await connectionGaps(db ?? pool, state.actor);
     for (const [id, status] of state.gaps) if (current.get(id) !== status) throw revoked();
   }
-  for (const offer of ordered) await liveOffer(db ?? pool, offer, state.actor, { lock: Boolean(db), dispatched: true });
+  for (const offer of ordered) {
+    await liveOffer(db ?? pool, offer, state.actor, { lock: Boolean(db), dispatched: true, requireApproval: state.publicReads.has(offer.id) });
+  }
 }
 
 function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
@@ -317,6 +323,10 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
     const definition = { type: 'function', name, description: `${offer.remote_name}: ${description}`, parameters: schema, strict: false };
     const bound = {
       service: offer.service,
+      bindPublicRead() {
+        state.publicReads.add(offer.id);
+        if (!state.used.has(offer.id)) state.observations.set(offer.id, offer);
+      },
       effect: members ? 'staged_write' : 'read', external: true, personal: offer.personal, managesAttempts: true, definition, displayHint,
       taskRevision: offerRevision(offer),
       resultSchema: modelOutput(offer),

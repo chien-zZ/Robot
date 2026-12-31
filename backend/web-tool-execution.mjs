@@ -12,11 +12,16 @@ export function toolArguments(call) {
 }
 
 // Keep exact arguments in the server-side binding. Expose only request-anchored subjects to the reviewer.
-export function observeMcpResult(options, call, result, subjects) {
+export function observeMcpResult(options, call, result, subjects, offer) {
   const args = toolArguments(call);
   const anchored = subjects ?? readSubjects(args, options.taskGoal ?? options.userMessage ?? '');
-  const callId = options.independentReview?.bindMcp?.(call.name, args, anchored);
-  options.onMcpResult?.({ tool: call.name, result, ...(callId && { callId }), ...(anchored && { subjects: anchored }) });
+  const publicRead = offer?.external === true && offer.effect === 'read' && offer.personal === false && offer.definition.name === call.name;
+  const callId = options.independentReview?.bindMcp?.(call.name, args, anchored, publicRead);
+  if (publicRead && callId && result?.ok && result.tool === call.name) offer.bindPublicRead?.();
+  options.onMcpResult?.({
+    tool: call.name, result, ...(publicRead && { publicRead }), ...(callId && { callId }), ...(anchored && { subjects: anchored }),
+    ...(Number.isInteger(call.taskIndex) && { taskIndex: call.taskIndex }),
+  });
 }
 
 export async function executeWebTool(call, offer, protocol, local, hasPrerequisite, details,

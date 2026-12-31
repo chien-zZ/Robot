@@ -48,9 +48,9 @@ export function reviewSession(event, workspace, budget, settings) {
   const binding = { mcp: [] };
   const context = {
     binding,
-    bindMcp(tool, args, subjects) {
+    bindMcp(tool, args, subjects, publicRead) {
       const callId = 'M' + (binding.mcp.length + 1);
-      binding.mcp.push({ callId, tool, args, subjects });
+      binding.mcp.push({ callId, tool, args, subjects, ...(publicRead && { publicRead }) });
       return callId;
     },
     channel: platform,

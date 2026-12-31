@@ -204,7 +204,7 @@ function observeRead(state, call, offer, result, options, local, question) {
   if (offer.external) {
     state.externalAttempted = true;
     if (result?.error?.outcome) (state.readDenials ??= new Set()).add(result.error.message);
-    observeMcpResult(options, call, result, subjects);
+    observeMcpResult(options, call, result, subjects, offer);
   } else {
     if (result?.ok) options.turn?.step?.('已取得查询结果');
     if (result && offer.effect !== 'staged_write') options.onLocalResult?.(result, subjects, toolArguments(call));
@@ -234,6 +234,7 @@ async function dispatchAgentTool(state, options, local, question, details, call,
     { progress: options.turn?.progress, signal: options.signal, workSignal, loop,
       batch: { phase: state.calculations ? groundedToolPhase : ordinaryToolPhase, index: state.round, size: state.calls.length } });
   if (execution.result?.ok) state.completedTools.add(call.name);
+  if (execution.answer && local.intent === call.name && offer.phase?.terminalOnSuccess) options.onReminderReply?.(execution.answer);
   if (state.calculations) {
     const { admission, result, validatedArgs: args } = execution;
     if (admission !== 'dispatched' || !offer.groundedReceipt?.(args, result)) throw Error('知识库计算未完成');
