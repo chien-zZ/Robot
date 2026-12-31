@@ -704,3 +704,242 @@ test('管理端与对话端在登录或 /api/me 返回 mustChangePassword 时立
   assert.match(chat.document.querySelector('#login-title').textContent, /登录回声/);
   assert.match(chat.document.querySelector('#auth-status').textContent, /已退出登录/);
 });
+
+test('管理端与对话端发送验证码成功后保留绿色已验证态（含冷却结束后），重发须重新验证且绝不复用凭证', async t => {
+  const entries = [
+    { name: 'admin', html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/' },
+    { name: 'chat', html: chatHtml, bundle: chatBundle, url: 'http://127.0.0.1:9090/' },
+  ];
+  for (const entry of entries) {
+    const codeRequests = [];
+    const registerRequests = [];
+    let failFirstRegister = true;
+    const { window, document } = mountPage(t, {
+      html: entry.html, bundle: entry.bundle, url: entry.url,
+      fetchImpl: async (url, init) => {
+        if (url === '/api/me') return json({ message: '请登录账号' }, 401);
+        if (url === '/api/auth/config') return json({});
+        if (url === '/api/register/code') {
+          codeRequests.push(JSON.parse(init.body));
+          return json({ ok: true });
+        }
+        if (url === '/api/register') {
+          registerRequests.push(JSON.parse(init.body));
+          if (failFirstRegister) {
+            failFirstRegister = false;
+            return json({ message: '验证码错误' }, 422);
+          }
+          return json({ id: 'u1', email: 'keep@example.test', role: 'user' });
+        }
+        if (url === '/api/login') return json({ id: 'u1', email: 'keep@example.test', role: 'user' });
+        if (url === '/api/chat/threads') return json({ threads: [] });
+        if (url === '/api/me/profile') return json({ displayName: 'keep', avatarUrl: null });
+        return json({}, 404);
+      },
+    });
+    let fakeNow = Date.now();
+    const intervals = new Map();
+    let nextTimerId = 1;
+    window.Date.now = () => fakeNow;
+    window.setInterval = fn => {
+      const id = nextTimerId++;
+      intervals.set(id, fn);
+      return id;
+    };
+    window.clearInterval = id => { intervals.delete(id); };
+
+    await tick();
+    document.querySelector('.auth-tab[data-mode="register"]').click();
+    await tick();
+    const widget = document.querySelector('altcha-widget');
+    const emailInput = document.querySelector('#auth-email');
+    const sendBtn = document.querySelector('#send-code');
+
+    emailInput.value = 'keep@example.test';
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-initial' } }));
+    sendBtn.click();
+    await tick();
+
+    // Green 已验证 completion stays visible and one-time proof is cleared
+    assert.equal(codeRequests.length, 1, entry.name);
+    assert.deepEqual(codeRequests[0], { email: 'keep@example.test', altcha: 'proof-initial' });
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(widget.getState(), 'verified', entry.name);
+    assert.match(widget.textContent, /已验证/, entry.name);
+    assert.equal(widget.querySelector('input[type="checkbox"]').checked, true, entry.name);
+    assert.equal(widget.querySelector('input[type="hidden"]')?.value || '', '', entry.name);
+    assert.equal(sendBtn.disabled, true, entry.name);
+
+    // Late expired event or accidental click must not wipe completion state
+    widget.dispatchEvent(new window.CustomEvent('expired'));
+    widget.querySelector('input[type="checkbox"]').click();
+    await tick();
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(widget.getState(), 'verified', entry.name);
+    assert.equal(document.querySelector('#auth-altcha-error').textContent, '', entry.name);
+
+    // Failed registration attempt keeps verified completion visible while correcting code
+    document.querySelector('#auth-display-name').value = '林晓';
+    document.querySelector('#auth-code').value = '000000';
+    document.querySelector('#auth-password').value = 'Valid-Pass-2026!';
+    document.querySelector('#auth-password-confirm').value = 'Valid-Pass-2026!';
+    document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await tick();
+    assert.match(document.querySelector('#auth-code-error').textContent, /验证码错误/, entry.name);
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(widget.getState(), 'verified', entry.name);
+
+    // Cooldown expires -> button becomes 重新发送, green 已验证 MUST remain visible
+    fakeNow += 61000;
+    for (const fn of [...intervals.values()]) fn();
+    await tick();
+    assert.equal(sendBtn.disabled, false, entry.name);
+    assert.equal(sendBtn.textContent, '重新发送', entry.name);
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(widget.getState(), 'verified', entry.name);
+    assert.match(widget.textContent, /已验证/, entry.name);
+
+    // Initiating resend resets verification and refuses to reuse consumed proof
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 1, entry.name);
+    assert.equal(widget.getAttribute('data-code-sent'), null, entry.name);
+    assert.equal(widget.getState(), 'unverified', entry.name);
+    assert.match(widget.textContent, /我不是机器人/, entry.name);
+    assert.match(document.querySelector('#auth-altcha-error').textContent, /重新完成人机验证/, entry.name);
+
+    // Clicking resend again without fresh verification stays blocked locally
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 1, entry.name);
+
+    // Fresh verification allows resend with brand-new proof and restores green 已验证
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-resend' } }));
+    assert.equal(document.querySelector('#auth-altcha-error').textContent, '', entry.name);
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 2, entry.name);
+    assert.deepEqual(codeRequests[1], { email: 'keep@example.test', altcha: 'proof-resend' });
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(widget.getState(), 'verified', entry.name);
+    assert.match(widget.textContent, /已验证/, entry.name);
+
+    // Registration succeeds normally after cooldown/resend without altering backend contract
+    document.querySelector('#auth-code').value = '123456';
+    document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await tick();
+    assert.equal(registerRequests.length, 2, entry.name);
+    assert.deepEqual(registerRequests[1], {
+      email: 'keep@example.test', displayName: '林晓', code: '123456', password: 'Valid-Pass-2026!',
+    });
+  }
+});
+
+test('管理端与对话端修改邮箱或遇到过期响应时不显示虚假已验证，且须重新完成人机验证', async t => {
+  const entries = [
+    { name: 'admin', html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/' },
+    { name: 'chat', html: chatHtml, bundle: chatBundle, url: 'http://127.0.0.1:9090/' },
+  ];
+  for (const entry of entries) {
+    const codeRequests = [];
+    let releaseDeferred = null;
+    let mode = 'ok';
+    const { window, document } = mountPage(t, {
+      html: entry.html, bundle: entry.bundle, url: entry.url,
+      fetchImpl: async (url, init) => {
+        if (url === '/api/me') return json({ message: '请登录账号' }, 401);
+        if (url === '/api/auth/config') return json({});
+        if (url === '/api/register/code') {
+          codeRequests.push(JSON.parse(init.body));
+          if (mode === 'deferred') {
+            return new Promise(resolve => { releaseDeferred = () => resolve(json({ ok: true })); });
+          }
+          if (mode === 'fail') return json({ message: '发信失败' }, 503);
+          return json({ ok: true });
+        }
+        return json({}, 404);
+      },
+    });
+    await tick();
+    document.querySelector('.auth-tab[data-mode="register"]').click();
+    await tick();
+    const widget = document.querySelector('altcha-widget');
+    const emailInput = document.querySelector('#auth-email');
+    const sendBtn = document.querySelector('#send-code');
+
+    // 1) Successful send -> changing email immediately clears 已验证, status, and cooldown
+    emailInput.value = 'first@example.test';
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-a' } }));
+    sendBtn.click();
+    await tick();
+    assert.equal(widget.getAttribute('data-code-sent'), 'true', entry.name);
+    assert.equal(sendBtn.disabled, true, entry.name);
+
+    emailInput.value = 'second@example.test';
+    emailInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await tick();
+    assert.equal(widget.getAttribute('data-code-sent'), null, entry.name);
+    assert.equal(widget.getState(), 'unverified', entry.name);
+    assert.match(widget.textContent, /我不是机器人/, entry.name);
+    assert.equal(document.querySelector('#auth-status').textContent, '', entry.name);
+    assert.equal(sendBtn.disabled, false, entry.name);
+    assert.equal(sendBtn.textContent, '发送验证码', entry.name);
+
+    // Sending without fresh verification is blocked locally even if reverted back to first email
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 1, entry.name);
+    assert.match(document.querySelector('#auth-altcha-error').textContent, /人机验证/, entry.name);
+    emailInput.value = 'first@example.test';
+    emailInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 1, entry.name);
+
+    // 2) Failed send never displays green 已验证 completion
+    mode = 'fail';
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-fail' } }));
+    sendBtn.click();
+    await tick();
+    assert.equal(codeRequests.length, 2, entry.name);
+    assert.equal(widget.getAttribute('data-code-sent'), null, entry.name);
+    assert.equal(widget.getState(), 'unverified', entry.name);
+    assert.match(document.querySelector('#auth-code-error').textContent, /发信失败/, entry.name);
+
+    // 3) Stale in-flight success after email change must not show false 已验证 or cooldown
+    mode = 'deferred';
+    emailInput.value = 'inflight@example.test';
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-stale' } }));
+    sendBtn.click();
+    await tick();
+    assert.equal(sendBtn.disabled, true, entry.name);
+    assert.equal(sendBtn.textContent, '发送中…', entry.name);
+
+    emailInput.value = 'newer@example.test';
+    emailInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await tick();
+    assert.equal(sendBtn.disabled, false, entry.name);
+    assert.equal(sendBtn.textContent, '发送验证码', entry.name);
+    assert.equal(widget.getState(), 'unverified', entry.name);
+
+    releaseDeferred();
+    await tick();
+    assert.equal(widget.getAttribute('data-code-sent'), null, entry.name);
+    assert.equal(widget.getState(), 'unverified', entry.name);
+    assert.equal(document.querySelector('#auth-status').textContent, '', entry.name);
+    assert.equal(sendBtn.disabled, false, entry.name);
+    assert.equal(sendBtn.textContent, '发送验证码', entry.name);
+
+    // 4) Stale in-flight success after switching tabs must be ignored
+    emailInput.value = 'tab@example.test';
+    widget.dispatchEvent(new window.CustomEvent('verified', { detail: { payload: 'proof-tab' } }));
+    sendBtn.click();
+    await tick();
+    document.querySelector('.auth-tab[data-mode="login"]').click();
+    await tick();
+    releaseDeferred();
+    await tick();
+    assert.equal(document.querySelector('#auth-status').textContent, '', entry.name);
+    assert.equal(document.querySelector('.auth-tab[data-mode="login"]').getAttribute('aria-selected'), 'true', entry.name);
+  }
+});
