@@ -1,7 +1,7 @@
 import { button, element as el, refreshButton } from './ui.js';
 import { enhanceSelect } from './select.js';
 import { fetchAdminUserEvents } from './admin-users-api.js';
-import { buildStatusTag, formatBeijingTimestamp, roleText, validIsoDate } from './users-table.js';
+import { buildPresenceSummary, buildStatusTag, formatBeijingTimestamp, roleText, validIsoDate } from './users-table.js';
 
 const EVENT_GROUPS = [
   ['changes', '变更记录'],
@@ -15,6 +15,7 @@ const CHANGE_KINDS = [
   ['account_disabled', '停用账号'],
   ['account_enabled', '启用账号'],
   ['password_reset', '重置密码'],
+  ['sessions_revoked', '强制退出会话'],
 ];
 
 const LOGIN_KINDS = [
@@ -34,6 +35,7 @@ const EVENT_META = {
   account_disabled: { label: '账号已停用', tone: 'danger' },
   account_enabled: { label: '账号已启用', tone: 'success' },
   password_reset: { label: '已重置密码', tone: 'warning' },
+  sessions_revoked: { label: '已强制退出全部会话', tone: 'warning' },
   login_success: { label: '登录成功', tone: 'success' },
   login_failed: { label: '登录失败', tone: 'danger' },
 };
@@ -309,9 +311,12 @@ function createDrawerActions({ state, chrome, filtersUi, loader, getCurrentAccou
     const loginFmt = formatBeijingTimestamp(state.user.lastLoginAt);
     const loginSmall = el('small', `最近登录：${loginFmt.text}`, 'history-drawer-login');
     if (loginFmt.tooltip) loginSmall.title = loginFmt.tooltip;
+    const presence = buildPresenceSummary(state.user);
     chrome.metaRow.append(
       el('span', roleText(state.user.role), state.user.role === 'admin' ? 'user-role is-admin' : 'user-role'),
       buildStatusTag(state.user.status),
+      presence.badge,
+      presence.sessions,
       loginSmall,
     );
   };

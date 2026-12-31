@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, fp, json, makeServer, makeTools, mountAdmin, stubDialogs, tick,
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, fp, json, makeServer, makeTools, mountAdmin, stubDialogs, tick,
 } from './mcp-helpers.mjs';
+
+const mcpList = servers => json({
+  servers, defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+  oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+});
 
 test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权与空态，且不请求知识库接口', async t => {
   const seen = [];
@@ -20,7 +26,7 @@ test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权
         if (attempt === 3) return json({ servers: [], defaults: DEFAULTS });
         if (attempt === 4) return json({ message: 'MCP 服务列表暂不可用' }, 503);
         if (attempt === 5) return json({ message: '需要当前管理员权限。' }, 403);
-        return json({ servers: [], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+        return mcpList([]);
       }
       return json({ message: 'unexpected ' + url }, 404);
     },
@@ -33,7 +39,7 @@ test('MCP 导航位于模型设置旁，覆盖加载、错误重试、403 无权
   assert.match(document.querySelector('#view').textContent, /正在加载 MCP 服务列表/);
   assert.equal(seen.some(u => u.includes('/api/knowledge')), false);
 
-  pending.resolve(json({ servers: [], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS }));
+  pending.resolve(mcpList([]));
   await tick();
   assert.match(document.querySelector('#view').textContent, /还没有配置 MCP 服务/);
   assert.ok(document.querySelector('#view button.primary'));
@@ -76,7 +82,7 @@ test('MCP 创建流程支持认证/额外参数/定时计划、测试草稿审�
     fetchImpl: async (url, init) => {
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: savedServer ? [savedServer] : [], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList(savedServer ? [savedServer] : []);
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
       if (url === '/api/mcp/test' && init?.method === 'POST') {
         const body = JSON.parse(init.body);
@@ -84,6 +90,7 @@ test('MCP 创建流程支持认证/额外参数/定时计划、测试草稿审�
         return json({
           status: 'ok', checkedAt: '2026-12-17T10:00:00Z', latencyMs: 64,
           draftId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', expiresAt: '2026-12-17T10:10:00Z',
+          oauthHours: body.oauthHours ?? DEFAULT_OAUTH_HOURS,
           tools: draftTools,
         });
       }
@@ -232,7 +239,7 @@ test('MCP 详情支持目录刷新/保存、手动健康检查、429 冷却、40
       requests.push({ url, method: init?.method || 'GET', body: init?.body ? JSON.parse(init.body) : null });
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: servers.map(s => ({ ...s })), defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList(servers.map(s => ({ ...s })));
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
       if (url === `/api/mcp/${s1.id}`) return json({ server: { ...servers.find(s => s.id === s1.id) } });
       if (url === `/api/mcp/${s1.id}/tools`) return json({ revision: servers[0].revision, tools: tools1 });
@@ -372,7 +379,7 @@ test('MCP 编辑区分仅元数据保存与连接/凭据/请求头变更重测�
       calls.push({ url, method: init?.method || 'GET', body });
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });
@@ -380,6 +387,7 @@ test('MCP 编辑区分仅元数据保存与连接/凭据/请求头变更重测�
         return json({
           status: 'ok', checkedAt: '2026-12-17T10:30:00Z', latencyMs: 40,
           draftId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', expiresAt: '2026-12-17T10:40:00Z',
+          oauthHours: body?.oauthHours ?? DEFAULT_OAUTH_HOURS,
           tools: [{
             name: 'geocode_location', description: '查坐标', schema: { type: 'object', properties: {} },
             selectable: true, fingerprint: fp('a'), readOnly: 'declared',
@@ -463,14 +471,15 @@ test('相同远端元信息下仅原连接保留审批与只读确认，替换�
     fetchImpl: async url => {
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') return mcpList([server]);
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
       if (url.endsWith('/tools')) return json({ revision: server.revision, tools: savedTools });
       if (url.endsWith('/metrics')) return json({ records: [] });
       if (url === '/api/mcp/test') {
         const reply = json({
           status: 'ok', checkedAt: '2026-12-17T10:30:00Z', latencyMs: 30,
-          draftId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', expiresAt: '2026-12-17T10:40:00Z', tools: remoteTools,
+          draftId: 'ffffffff-ffff-4fff-8fff-ffffffffffff', expiresAt: '2026-12-17T10:40:00Z',
+          oauthHours: DEFAULT_OAUTH_HOURS, tools: remoteTools,
         });
         return pendingTest ? pendingTest.promise.then(() => reply) : reply;
       }

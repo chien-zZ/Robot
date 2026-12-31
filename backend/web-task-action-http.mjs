@@ -18,6 +18,15 @@ function decisionInput(input) {
   return { actionId: actionId.toLowerCase(), expectedVersion, eventId: eventId.toLowerCase(), decision };
 }
 
+async function prepareAction(store, actor, id, input) {
+  if (!store.mcp?.reconcile && !store.mcp?.renewAction) return;
+  const row = await readWebAction(store.pool, actor.id, id);
+  if (!row || actionStatus(row) !== 'pending') return row;
+  if (input && (row.proposal.id !== input.actionId || row.proposal.version !== input.expectedVersion)) throw staleAction();
+  await store.mcp.renewAction?.(actor, row.proposal);
+  return row;
+}
+
 async function receiptProof(store, actor, current) {
   if (!current || actionStatus(current) !== 'reconciliation' || !externalNamePattern.test(current.proposal.tool)) return;
   const { agentPolicy } = await store.model();
@@ -51,7 +60,7 @@ export function webActionRoutes(store, requests, withAdmission, respond, modelSe
     async action(account, id, viewer, credentialVersion) {
       await requests.get(account, id);
       const actor = { id: account, version: credentialVersion, viewer };
-      const current = store.mcp?.reconcile && await readWebAction(pool, account, id);
+      const current = await prepareAction(store, actor, id);
       const proof = await receiptProof(store, actor, current);
       return transaction(account, async db => {
         viewer.assertLive();
@@ -76,6 +85,7 @@ export function webActionRoutes(store, requests, withAdmission, respond, modelSe
       const input = decisionInput(data);
       const check = admissionCheck(req, res, viewer, account, credentialVersion);
       const original = await requests.get(account, id);
+      await prepareAction(store, { id: account, version: credentialVersion, viewer }, id, input);
       const decide = async db => {
         await check(db);
         return acceptWebAction(db, account, id, input, verify(viewer, credentialVersion));

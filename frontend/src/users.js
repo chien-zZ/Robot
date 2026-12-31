@@ -1,6 +1,6 @@
 import { button, element as el } from './ui.js';
 import {
-  createAdminUser, fetchAdminUsers, patchAdminUser, resetAdminUserPassword,
+  createAdminUser, fetchAdminUsers, patchAdminUser, resetAdminUserPassword, signOutAdminUser,
 } from './admin-users-api.js';
 import {
   createCreateUserDialog, createResetPasswordDialog, createUserActionDialog,
@@ -10,6 +10,7 @@ import {
   createRowMenuController, hasActiveFilters, roleText,
 } from './users-table.js';
 import { createHistoryDrawer } from './users-drawer.js';
+import { createSessionPolicySection } from './users-session-policy.js';
 import { passesWorkspace } from './admin-passes.js';
 
 const LOADING_HTML = `
@@ -276,6 +277,29 @@ function openAccessMutation({
   });
 }
 
+function openSignOutMutation({ dialogs, drawer, loadList, setFeedback, user, opener }) {
+  dialogs.action.open({
+    opener,
+    focusSelector: `[data-action="more"][data-user-id="${user.id}"]`,
+    title: '强制退出此账号的全部会话？',
+    paragraphs: [
+      `目标账号：${user.email}`,
+      `当前共有 ${user.sessionCount} 个有效网页会话。确认后将立即使全部网页会话失效并结束进行中的对话流，该用户须重新登录。`,
+      '此操作不会断开该账号已授权的外部应用（个人 OAuth）连接。',
+    ],
+    confirmText: '确认强制退出',
+    busyText: '正在退出…',
+    tone: 'danger',
+    submit: () => signOutAdminUser(user.id),
+    done: async () => {
+      setFeedback('success', `已强制退出 ${user.email} 的全部网页会话。`);
+      drawer.syncUser({ ...user, sessionCount: 0, online: false, lastActiveAt: null });
+      await loadList({ keepFeedback: true, preserveScroll: true });
+    },
+    onDenied: err => setFeedback('error', err.message),
+  });
+}
+
 function createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList, setFeedback, currentAccountId }) {
   const selfNote = user => (currentAccountId && user.id === currentAccountId
     ? ['注意：这是你当前登录的账号，变更生效后当前会话将立即失效。'] : []);
@@ -334,6 +358,11 @@ function createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList, se
         successText: updated => (disabling ? `已停用账号 ${updated.email}。` : `已启用账号 ${updated.email}。`),
       });
     },
+    onSignOut(user, opener) {
+      if (state.status === 'loading') return;
+      if (currentAccountId && user.id === currentAccountId) return;
+      openSignOutMutation({ ...shared, user, opener });
+    },
     onReset(user, opener) {
       if (state.status === 'loading') return;
       dialogs.reset.open({
@@ -352,7 +381,7 @@ function createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList, se
   };
 }
 
-function createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList, setFeedback, render }) {
+function createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList, loadPolicy, setFeedback, render }) {
   let copyTimer = null;
   return {
     onHistory(user, opener) {
@@ -404,7 +433,10 @@ function createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList, setFe
       state.query = { ...state.query, pageSize, page: 1 };
       loadList();
     },
-    onRefresh() { loadList({ keepFeedback: false, preserveScroll: true }); },
+    onRefresh() {
+      loadList({ keepFeedback: false, preserveScroll: true });
+      loadPolicy?.({ preserveDraft: true });
+    },
     onResetFilters() {
       state.query = { ...state.query, q: '', role: '', status: '', login: '', from: '', to: '', page: 1 };
       loadList({ forceReset: true });
@@ -450,6 +482,7 @@ export async function users(ui, query = new URLSearchParams()) {
     reset: createResetPasswordDialog(ui),
   };
   const drawer = createHistoryDrawer(ui, { getCurrentAccountId: () => currentAccountId });
+  const policySection = createSessionPolicySection(ui);
   const shell = buildAccountsShell({ onCreate: opener => handlers.onCreate(opener) });
   const filterBar = createAccountsFilterBar(state.query, {
     onChange(patch) {
@@ -477,13 +510,15 @@ export async function users(ui, query = new URLSearchParams()) {
   const loader = createListLoader(ui, state, { render, filterBar });
   handlers = {
     ...createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList: loader.load, setFeedback, currentAccountId }),
-    ...createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList: loader.load, setFeedback, render }),
+    ...createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList: loader.load, loadPolicy: policySection.load, setFeedback, render }),
   };
   ui.dockRefresh?.(shell.headActions, { prepend: true, describedBy: shell.heading.id });
   ui.setRefreshHandler?.(handlers.onRefresh);
 
+  const pageWrap = el('div', null, 'accounts-page');
+  pageWrap.append(policySection.panel, shell.panel);
   ui.view.replaceChildren(
-    shell.panel, dialogs.create.dialog, dialogs.action.dialog, dialogs.reset.dialog, drawer.dialog,
+    pageWrap, dialogs.create.dialog, dialogs.action.dialog, dialogs.reset.dialog, drawer.dialog,
   );
-  await loader.load();
+  await Promise.all([loader.load(), policySection.load()]);
 }

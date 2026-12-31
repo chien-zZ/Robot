@@ -68,9 +68,9 @@ export async function settleMcp(db, server, id, outcome, failure, lease, dispatc
   if (failure?.localQueue) return true;
   if (server.personal && outcome === 'auth') {
     if (failure?.httpStatus === 401) {
-      await db.query(`UPDATE mcp_grants SET expires_at=clock_timestamp()
-        WHERE account_id=$1 AND server_id=$2 AND grant_id=$3 AND (expires_at IS NULL OR expires_at>clock_timestamp())`,
-      [server.account_id, server.id, server.grant_id]);
+      await db.query(`UPDATE mcp_grants SET expires_at=clock_timestamp(),refresh_secret=NULL
+        WHERE account_id=$1 AND server_id=$2 AND grant_id=$3 AND secret=$4 AND (expires_at IS NULL OR expires_at>clock_timestamp())`,
+      [server.account_id, server.id, server.grant_id, server.secret]);
     }
     return true;
   }

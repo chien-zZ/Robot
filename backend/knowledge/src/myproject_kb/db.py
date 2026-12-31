@@ -26,6 +26,8 @@ KNOWLEDGE_REVISIONS = {
     "0025_knowledge_history",
     "0026_mcp_account_profile",
     "0027_account_audit",
+    "0028_session_policy",
+    "0029_account_session_revocation",
 }
 WRITE_LOCK_SQL = "SELECT pg_advisory_xact_lock(4411084)"
 

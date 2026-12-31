@@ -371,6 +371,7 @@ export async function mcp(ui) {
   lastSelectedId = initialId;
   const state = {
     servers: loaded.servers, defaults: loaded.defaults, limitBounds: loaded.limitBounds,
+    oauthHourOptions: loaded.oauthHourOptions, defaultOAuthHours: loaded.defaultOAuthHours,
     globalPolicy: { status: initialId ? 'loading' : 'idle', policy: null, error: '' },
     selectedId: initialId,
     mode: 'detail', editingServer: null, busyStatus: false, busyHealth: false,
@@ -385,7 +386,9 @@ function createServerEditor({ ui, state, loaders, policyLoader, updateServer, re
   const existingTools = state.mode === 'edit' && state.tools.status === 'ready' ? state.tools.tools : null;
   return createMcpForm({
     ui, server: state.mode === 'edit' ? state.editingServer : null,
-    defaults: state.defaults, limitBounds: state.limitBounds, globalPolicy: state.globalPolicy,
+    defaults: state.defaults, limitBounds: state.limitBounds,
+    oauthHourOptions: state.oauthHourOptions, defaultOAuthHours: state.defaultOAuthHours,
+    globalPolicy: state.globalPolicy,
     onReloadGlobalPolicy: () => policyLoader.load(),
     existingTools,
     onCancel() {

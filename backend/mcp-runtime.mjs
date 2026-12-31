@@ -4,8 +4,8 @@ import { toolFailure } from './tool-result.mjs';
 import { diagnose, record, registerTraceSecrets } from './agent-trace.mjs';
 import { withProgress } from './web-progress.mjs';
 import { externalDisplayHint } from './web-progress-display.mjs';
-import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, offerRevision, reconcileAction } from './mcp-actions.mjs';
-import { connectionGaps, mcpConnections } from './mcp-connections.mjs';
+import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, offerRevision, reconcileAction, renewActionGrants } from './mcp-actions.mjs';
+import { connectionGaps, mcpConnections, renewGrants } from './mcp-connections.mjs';
 import { describeAccess, readDenial } from './mcp-outcome.mjs';
 import { mcpAdmin } from './mcp-admin.mjs';
 import { canonical, externalName, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
@@ -51,7 +51,7 @@ async function liveDispatchOffer(db, state, destination, validateEvidence) {
   return current;
 }
 
-function authorizeSend(pool, offer, state, revision, { signal, metrics, take, markDispatched, guard, verification }) {
+function authorizeSend(pool, offer, state, target, { signal, metrics, take, markDispatched, guard, verification }) {
   return (method, send, assertReady) => {
     const started = performance.now();
     let measured = false;
@@ -62,7 +62,7 @@ function authorizeSend(pool, offer, state, revision, { signal, metrics, take, ma
     return withTransaction(pool, async db => {
       if (state.authorize) await state.authorize(db, signal);
       const current = await liveDispatchOffer(db, state, offer, method === 'tools/call' && Boolean(guard || verification));
-      if (current.revision !== revision) throw new McpError('unavailable');
+      if (current.revision !== target.revision || current.secret !== target.secret) throw new McpError('unavailable');
       signal.throwIfAborted();
       assertReady?.();
       if (method === 'tools/call') {
@@ -106,6 +106,7 @@ function validateResult(response, target, offer, operationId) {
 
 async function executeAttempt(pool, key, transport, state, offer, args, context) {
   const { callKey, attempt, signal, take, metrics, guard, reserveAction, members } = context;
+  if (offer.personal) await renewGrants(pool, key, state.actor, { grantId: offer.grant_id });
   let operationId;
   const pending = await timed(metrics, 'permissionMs', () =>
     reserveMcp(pool, state.actor, state.turnId, offer, callKey, attempt, signal, state.loop.policy, state.authorize));
@@ -118,7 +119,7 @@ async function executeAttempt(pool, key, transport, state, offer, args, context)
     const target = resolveServer(key, pending.server);
     registerTraceSecrets([target.credential, target.credential && encodeURIComponent(target.credential)]);
     unwatch = periodicRevocation(pool, offer, state.actor, cancel);
-    const beforeSend = authorizeSend(pool, offer, state, target.revision, {
+    const beforeSend = authorizeSend(pool, offer, state, target, {
       signal: combined, metrics, take, guard, verification: context.verification, markDispatched: () => { dispatched = true; },
     });
     const response = await state.connection.call(target, offer.remote_name, args, {
@@ -354,6 +355,7 @@ async function runAttempts(offer, loop, run, retrySafe, signal, { progress, onRe
 export function mcpRuntime(pool, key, transport) {
   const health = healthRunner(pool, key, transport);
   return {
+    renewAction: (actor, proposal) => renewActionGrants(pool, key, actor, proposal),
     reconcile(actor, proposal, policy) {
       return reconcileAction({ pool, turn: this.turn }, actor, proposal, toolLoop(policy));
     },
@@ -362,6 +364,7 @@ export function mcpRuntime(pool, key, transport) {
     health,
     async turn(actor, requestId, signal, loop = toolLoop(), assertAccess, { guidance } = {}) {
       if (!actor?.viewer?.live()) return;
+      await renewGrants(pool, key, actor, { allowPartial: true });
       const offers = await approvedOffers(pool, actor);
       const gaps = guidance ? await connectionGaps(pool, actor) : new Map();
       if (offers.length || gaps.size) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps);

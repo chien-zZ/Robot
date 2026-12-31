@@ -12,7 +12,7 @@ function requestDevice(req) {
   return { device, ip: isIP(address) ? address : null };
 }
 
-async function redeem(db, lookup, req, sessionSeconds) {
+async function redeem(db, lookup, req, sessionSeconds, admit) {
   const pass = await first(db, 'SELECT * FROM temporary_passes WHERE lookup=$1 FOR UPDATE', [lookup]);
   if (!pass) return;
   const now = await dbNow(db);
@@ -29,6 +29,7 @@ async function redeem(db, lookup, req, sessionSeconds) {
   const account = await first(db, `SELECT id,email,role,status,credential_version,must_change_password
     FROM console_accounts WHERE id=$1 AND is_temporary AND status='active'`, [pass.account_id]);
   if (!account) return;
+  await admit?.(db);
   const sessionId = randomUUID();
   const { device, ip } = requestDevice(req);
   const sessionDeadline = new Date(+now + sessionSeconds * 1000);
@@ -56,7 +57,7 @@ async function touch(db, passId, sessionId, recordActivity) {
 
 export function temporaryAccessSessions(pool) {
   return {
-    redeem: (lookup, req, seconds) => withTransaction(pool, db => redeem(db, lookup, req, seconds)),
+    redeem: (lookup, req, seconds, admit) => withTransaction(pool, db => redeem(db, lookup, req, seconds, admit)),
     touch: (passId, sessionId, recordActivity = true) => touch(pool, passId, sessionId, recordActivity),
     end: (passId, sessionId, reason) => endAccessSessions(pool, passId, new Date(), reason, sessionId),
     recover: () => withTransaction(pool, async db => {

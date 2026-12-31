@@ -39,7 +39,7 @@ export function publicServer(row, health = {}) {
   return {
     id: row.id, name: row.name, notes: row.notes, endpoint: row.endpoint, enabled: row.enabled, revision: row.revision,
     auth: { mode: row.auth_mode, name: row.auth_name, configured: Boolean(row.secret) },
-    oauth: row.oauth ?? null,
+    oauth: row.oauth ?? null, oauthHours: row.oauth_hours,
     queryParams: row.query_params, extraHeaders: row.extra_headers,
     limits: storedMcpLimits(row),
     discoveredAt: row.discovered_at, health: { status: health.status ?? 'unchecked', checkedAt: health.checked_at ?? null,
@@ -70,7 +70,7 @@ export function configValues(key, config, previous) {
   return [
     name, notes, endpoint, auth.mode, auth.name, secret, queryParams, limits.connectMs, limits.executionMs,
     limits.callsPerTurn, limits.resultBytes, limits.dailyLimit, limits.monthlyLimit, limits.healthIntervalSeconds,
-    limits.healthDailyLimit, extraHeaders, limits.consecutiveFailures, config.oauth, hardChange,
+    limits.healthDailyLimit, extraHeaders, limits.consecutiveFailures, config.oauth, config.oauthHours, hardChange,
   ];
 }
 
@@ -85,13 +85,14 @@ export async function keepServer(db, values, previous) {
   if (!previous) {
     return first(db, `INSERT INTO mcp_servers(name,notes,endpoint,auth_mode,auth_name,secret,query_params,connect_ms,
       execution_ms,calls_per_turn,result_bytes,daily_limit,monthly_limit,health_interval_seconds,health_daily_limit,extra_headers,
-      consecutive_failures,oauth) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *`, values.slice(0, -1));
+      consecutive_failures,oauth,oauth_hours) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+      RETURNING *`, values.slice(0, -1));
   }
   return first(db, `UPDATE mcp_servers SET name=$1,notes=$2,endpoint=$3,auth_mode=$4,auth_name=$5,secret=$6,query_params=$7,
     connect_ms=$8,execution_ms=$9,calls_per_turn=$10,result_bytes=$11,daily_limit=$12,monthly_limit=$13,health_interval_seconds=$14,
     health_daily_limit=$15,extra_headers=$16,consecutive_failures=$17,revision=revision+1,
-    oauth=$18,execution_revision=execution_revision+$19::boolean::int,
-    enabled=enabled AND NOT $19,discovered_at=CASE WHEN $19 THEN NULL ELSE discovered_at END WHERE id=$20 RETURNING *`,
+    oauth=$18,oauth_hours=$19,execution_revision=execution_revision+$20::boolean::int,
+    enabled=enabled AND NOT $20,discovered_at=CASE WHEN $20 THEN NULL ELSE discovered_at END WHERE id=$21 RETURNING *`,
   [...values, previous.id]);
 }
 

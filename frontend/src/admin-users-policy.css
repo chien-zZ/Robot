@@ -1,0 +1,191 @@
+/* Global Web Session Policy Strip & Presence Column */
+.accounts-page {
+  display: grid;
+  gap: var(--space-md);
+  min-width: 0;
+}
+
+.accounts-policy-panel {
+  padding-block: clamp(.875rem, 1.8vw, 1.125rem);
+}
+
+.session-policy-layout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-sm) var(--space-lg);
+}
+
+.session-policy-copy {
+  display: grid;
+  gap: .15rem;
+  min-width: 0;
+  flex: 1 1 18rem;
+}
+
+.session-policy-copy h2 {
+  margin: 0;
+  font-size: .95rem;
+}
+
+.session-policy-body {
+  display: grid;
+  justify-items: end;
+  gap: var(--space-xs);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.session-policy-status {
+  margin: 0;
+  font-size: .84rem;
+  color: var(--text-secondary);
+}
+
+.session-policy-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
+.session-policy-state .admin-state-error {
+  margin: 0;
+  font-size: .84rem;
+  color: var(--danger);
+}
+
+.session-policy-form {
+  display: grid;
+  justify-items: end;
+  gap: var(--space-xs);
+}
+
+.session-policy-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--space-sm);
+}
+
+.session-policy-controls .select-box {
+  min-width: 11rem;
+}
+
+.session-policy-feedback {
+  margin: 0;
+  font-size: .82rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.session-policy-feedback[data-tone="success"] {
+  color: var(--success);
+}
+
+.session-policy-feedback[data-tone="error"] {
+  color: var(--danger);
+}
+
+.accounts-presence-cell {
+  white-space: nowrap;
+}
+
+.accounts-presence-top {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+.presence-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  padding: .15rem .55rem;
+  border-radius: 999px;
+  font-size: .76rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.presence-tag::before {
+  content: "";
+  inline-size: .425rem;
+  block-size: .425rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.presence-tag.is-online {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.presence-tag.is-offline {
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+}
+
+.presence-tag.is-offline::before {
+  opacity: .55;
+}
+
+.presence-sessions {
+  font-size: .8125rem;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.presence-sessions.has-sessions {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.user-last-active {
+  display: block;
+  margin-block-start: .15rem;
+  font-size: .75rem;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse), (max-width: 48rem) {
+  .session-policy-controls button,
+  .session-policy-state button {
+    min-height: max(2.75rem, 44px);
+  }
+}
+
+@media (max-width: 52rem) {
+  .session-policy-layout {
+    align-items: stretch;
+  }
+
+  .session-policy-body,
+  .session-policy-form {
+    width: 100%;
+    justify-items: stretch;
+  }
+
+  .session-policy-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    width: 100%;
+  }
+
+  .session-policy-controls .select-box {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .accounts-presence-cell {
+    grid-column: 1 / -1;
+    white-space: normal;
+  }
+
+  .accounts-presence-top {
+    flex-wrap: wrap;
+  }
+}

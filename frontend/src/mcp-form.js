@@ -1,5 +1,5 @@
 import { button, element as el } from './ui.js';
-import { formatMcpTime, saveMcpServer, setMcpStatus, testMcpServer } from './mcp-api.js';
+import { formatMcpTime, formatOAuthHours, saveMcpServer, setMcpStatus, testMcpServer } from './mcp-api.js';
 import { observeStickyFormHeader } from './model-header.js';
 import {
   ADVANCED_FIELDS, buildAdvancedFields, buildBaseFields, readFormPayload,
@@ -46,7 +46,8 @@ function hasHardTargetChange(server, inputs, headersEditor, paramsEditor) {
 
 function clearFieldInvalid(form, fieldName) {
   for (const node of form.querySelectorAll('[aria-invalid="true"]')) {
-    const owner = node.dataset.field || node.parentElement?.querySelector('select')?.dataset.overrideMode;
+    const select = node.parentElement?.querySelector('select');
+    const owner = node.dataset.field || select?.dataset.field || select?.dataset.overrideMode;
     if (!fieldName || owner === fieldName) {
       node.removeAttribute('aria-invalid');
       node.parentElement?.querySelector('.select-trigger')?.removeAttribute('aria-invalid');
@@ -117,12 +118,15 @@ function renderDraftSection(ctx) {
     return;
   }
   draftPanel.hidden = false;
-  const { tools, selectionMap, latencyMs, checkedAt, expiresAt } = state.draft;
+  const { tools, selectionMap, latencyMs, checkedAt, expiresAt, oauthHours } = state.draft;
   const counts = countSelectedTools(tools, selectionMap);
   const header = el('div', null, 'mcp-draft-head');
   const formatSummary = c => `已发现 ${tools.length} 个工具 · 已选批准 ${c.selected} 个`
     + (c.incomplete ? `（还有 ${c.incomplete} 个需选择权限或确认只读）` : '');
-  const metaText = `连接正常（${latencyMs} ms）· 检查时间 ${formatMcpTime(checkedAt)} · 草稿有效至 ${formatMcpTime(expiresAt)}`;
+  const oauthNote = Number.isInteger(oauthHours)
+    ? ` · OAuth 有效期 ${formatOAuthHours(oauthHours, ctx.oauthHourOptions)}`
+    : '';
+  const metaText = `连接正常（${latencyMs} ms）· 检查时间 ${formatMcpTime(checkedAt)} · 草稿有效至 ${formatMcpTime(expiresAt)}${oauthNote}`;
   header.append(el('h3', '测试目录与工具审批草稿'), el('small', metaText, 'mcp-draft-meta'), el('p', formatSummary(counts), 'mcp-draft-summary'));
   const nodes = [header];
   if (state.draftStale) {
@@ -179,12 +183,12 @@ function syncFormButtons(ctx) {
 async function handleTestConnection(ctx) {
   const {
     ui, form, details, server, existingTools, inputs, limitInputs, overrideControls,
-    limitBounds, headersEditor, paramsEditor, state, setFeedback, testBtn,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, testBtn,
   } = ctx;
   if (state.busy) return;
   clearFieldInvalid(form);
   const parsed = readFormPayload({
-    server, inputs, limitInputs, overrideControls, limitBounds, headersEditor, paramsEditor,
+    server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
   });
   if (parsed.error) {
     setFeedback('error', parsed.error);
@@ -209,6 +213,7 @@ async function handleTestConnection(ctx) {
       checkedAt: result.checkedAt,
       latencyMs: result.latencyMs,
       expiresAt: result.expiresAt,
+      oauthHours: Number.isInteger(result.oauthHours) ? result.oauthHours : null,
       tools,
       selectionMap: createToolSelectionState(tools, preserveTools),
       bindingSignature: testedSignature,
@@ -247,12 +252,12 @@ async function handleTestConnection(ctx) {
 async function handleSaveSubmit(ctx) {
   const {
     ui, form, details, server, inputs, limitInputs, overrideControls,
-    limitBounds, headersEditor, paramsEditor, state, setFeedback, onSaved,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor, state, setFeedback, onSaved,
   } = ctx;
   if (state.busy) return;
   clearFieldInvalid(form);
   const parsed = readFormPayload({
-    server, inputs, limitInputs, overrideControls, limitBounds, headersEditor, paramsEditor,
+    server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
   });
   if (parsed.error) {
     setFeedback('error', parsed.error);
@@ -323,7 +328,8 @@ async function handleSaveSubmit(ctx) {
 }
 
 export function createMcpForm({
-  ui, server, defaults, limitBounds, globalPolicy, onReloadGlobalPolicy, existingTools, onCancel, onSaved,
+  ui, server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours,
+  globalPolicy, onReloadGlobalPolicy, existingTools, onCancel, onSaved,
 }) {
   const isEdit = Boolean(server);
   const state = { busy: false, draft: null, draftStale: false, enableAfterSave: false };
@@ -337,7 +343,7 @@ export function createMcpForm({
   headCopy.append(title);
 
   const subtitle = el('p', isEdit
-    ? '仅修改名称、备注或限额可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
+    ? '仅修改名称、备注、限额或 OAuth 有效期可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
     : '测试连接后，逐项核对工具的用途、参数和风险。写入仅限个人授权，并由用户逐次确认。', 'mcp-form-desc');
 
   const feedback = el('p', '', 'mcp-feedback');
@@ -371,7 +377,9 @@ export function createMcpForm({
     syncAll();
   };
 
-  const { grid, inputs, wraps } = buildBaseFields(server, defaults, limitBounds, onAnyEdit, onConnEdit);
+  const { grid, inputs, wraps } = buildBaseFields(
+    server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit,
+  );
   const { details, headersEditor, paramsEditor, limitInputs, overrideControls, syncGlobalPolicy } = buildAdvancedFields(
     server, defaults, limitBounds, globalPolicy, onAnyEdit, onConnEdit, onReloadGlobalPolicy,
   );
@@ -409,7 +417,7 @@ export function createMcpForm({
 
   ctx = {
     ui, form, details, server, existingTools, inputs, wraps, limitInputs, overrideControls,
-    limitBounds, headersEditor, paramsEditor,
+    limitBounds, oauthHourOptions, headersEditor, paramsEditor,
     state, draftPanel, enableWrap, enableBox, testBtn, saveBtn, cancelBtn, setFeedback, onSaved,
     syncMetrics: sticky.syncMetrics,
   };

@@ -76,7 +76,7 @@ npm --prefix frontend run dev -- --app chat
 
 管理台和网页聊天使用同一套页头。未登录时，两个入口都可浏览「功能介绍」和精选的「对话测试案例」。登录后，可通过页头右上角的账号菜单编辑个人资料、更换头像、修改密码或退出登录。
 
-使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8888](http://127.0.0.1:8888/)。如果 `.echo-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。浏览器会话有效期八小时，退出或进程重启后需重新登录。
+使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8888](http://127.0.0.1:8888/)。如果 `.echo-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。正式账号的网页登录默认有效 168 小时（7 天），重启后可继续使用。主动退出、管理员强制退出或到期后需重新登录。
 
 在运行管理台的终端按 Ctrl+C。需要同时停止 数据库容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
 
@@ -177,7 +177,7 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 
 授权员工登录后，通过同源 `POST /api/chat` 提交 `lifecycle: "durable"`、新的 UUID `requestId`、`mode: "travel_draft"` 和明确的报销办理问题 `question`。员工确认后，原授权中指定的另一账号可通过网页审批接口提交沙箱工单。草稿权限来自服务器侧登记。注册、管理台管理员角色、审批人身份及请求字段均不会授予草稿权限。
 
-管理库迁移 `0013_travel_tasks` 增加任务进度记录。员工可用 `GET /api/chat/requests/{requestId}/travel` 只读查询本人请求，服务重启后重新登录即可查询。接口核对原授权编号、工作区和草稿归属。请求不属于本人、授权失效或重新授予时，旧任务返回 `404`。
+管理库迁移 `0013_travel_tasks` 增加任务进度记录。员工可用 `GET /api/chat/requests/{requestId}/travel` 只读查询本人请求，服务重启后原登录仍有效时可直接查询。接口核对原授权编号、工作区和草稿归属。请求不属于本人、授权失效或重新授予时，旧任务返回 `404`。
 
 `status` 为任务状态，等候时统一返回 `waiting`，`waiting_reason` 对应 `input`（补充信息）、`confirmation`（员工确认）、`approval`（待审批）或 `reconciliation`（核对写入结果）。其他任务状态的 `waiting_reason` 为 `null`。`steps[].status` 表示已派发步骤的生命周期，`steps[].outcome` 表示已保存的业务结果，结果未知时为 `null`。`draft_status` 读取差旅草稿表的当前状态，`draft_version` 对应任务记录的草稿版本。快照只提供状态、版本、预算和草稿编号等元数据。
 
@@ -480,6 +480,8 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | --- | --- | --- |
 | `POST /api/login`、`GET /api/me` | 登录公开，账号信息需登录 | 返回 `{ id, email, role, mustChangePassword }`，其中 `mustChangePassword` 表示必须先更改临时密码。 |
 | `GET /api/admin/users` | 正式管理员 | 无参数时按邮箱返回全部正式账号 `{ users }`。带查询参数时返回 `{ users, total, page, pageSize }`，其中 `total` 为符合条件的总数。 |
+| `GET /api/admin/session-policy`、`POST /api/admin/session-policy` | 正式管理员 | 返回 `{ hours, options: [{ hours, label }] }`。同源 JSON 提交 `{ hours: 168 }` 可修改全局网页登录时长。 |
+| `POST /api/admin/users/:id/sign-out` | 正式管理员 | 同源 JSON 提交 `{ confirmed: true }`，使该账号的全部普通网页会话失效，返回 `{ ok: true }`。禁止操作自己的账号，返回 `403`。 |
 | `POST /api/admin/users` | 正式管理员 | 同源 JSON `{ email, temporaryPassword, role? }`。成功返回 200 和 `{ user }`，默认角色为 `user`。 |
 | `GET /api/admin/users/:id/events` | 正式管理员 | `{ events: [{ id, kind, occurredAt, actorEmail, fromRole, toRole }], nextCursor }`，从新到旧。用 `limit` 指定每页 1–50 条，默认 20 条。保留筛选条件，把 `nextCursor` 原样传给下一页的 `before`，末页返回 `null`。 |
 | `PATCH /api/admin/users/:id` | 管理员 | 同源 JSON，只提交 `{ role }`（`admin` 或 `user`）或 `{ status }`（`active` 或 `disabled`），返回 `{ user }`。降级或停用最后一位启用的管理员返回 `409`。 |
@@ -494,11 +496,15 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `POST /api/me/password` | 已登录账号 | 提交 `{ currentPassword, newPassword }`。使用临时密码登录时，`currentPassword` 填写临时密码，`newPassword` 须与临时密码不同。成功后返回 `{ ok: true }`，当前和其他登录会话均失效，请使用新密码登录。 |
 | `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。 |
 
-账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效；重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出；业务接口返回 `403`。
+账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效。迁移 `0029_account_session_revocation` 后，数据库在账号启停时同步清除该账号的普通网页会话，重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出，业务接口返回 `403`。
 
 **创建正式账号**。先按已授权的数据库更新流程完成迁移 `0027_account_audit`。核对邮箱与角色，按[新密码规则](#预置首位管理员)设置临时密码。创建后账号立即启用，不发验证邮件，响应和历史记录均不含密码。请通过私密渠道将临时密码单独交给本人。邮箱去除首尾空白并转为小写，已占用返回 `409 ACCOUNT_EMAIL_EXISTS`。未登录返回 `401`，非正式管理员、尚未改密或跨源写入返回 `403`，字段或查询条件无效返回 `422`。
 
-**筛选正式账号**。每项为 `{ id, email, role, status, lastLoginAt }`。最近一次成功登录时间 `lastLoginAt` 使用 ISO 8601，无记录时为 `null`。分页请求示例为 `GET /api/admin/users?page=1&pageSize=20&q=team&role=user&status=active&login=30d`。省略不需要的条件，以下条件同时生效。
+**网页登录管理**。迁移 `0028_session_policy` 后，服务端只保存会话凭据的摘要。首次从旧版升级需重新登录。可选 24 小时（1 天）、72 小时（3 天）、168 小时（7 天）、336 小时（14 天）、720 小时（30 天）。只接受选项中的整数，其他值返回 `422`，原设置不变。更改后仅新登录使用新时长。使用期间不会延长截止时间。面试临时通行证仍按原规则处理。
+
+账号列表的 `sessionCount` 是有效网页会话数。同一浏览器的多个标签页可共用同一个会话。`lastActiveAt` 是有效会话中最近的活动时间，无有效会话时为 `null`。最近五分钟内登录或使用受保护接口时，`online` 为 `true`。后台核验 `GET /api/me` 和轮询提醒不计入活动。离线账号仍可能有有效会话。强制退出会断开这些会话的订阅，并在账号变更历史中记录一条 `sessions_revoked` 及操作人邮箱。再次提交时若已无会话，不重复记账。退出网页不会撤销个人 MCP 授权。
+
+**筛选正式账号**。每项为 `{ id, email, role, status, lastLoginAt, sessionCount, lastActiveAt, online }`。最近一次成功登录时间 `lastLoginAt` 使用 ISO 8601，无记录时为 `null`。分页请求示例为 `GET /api/admin/users?page=1&pageSize=20&q=team&role=user&status=active&login=30d`。省略不需要的条件，以下条件同时生效。
 
 - `q` 按邮箱片段匹配，忽略大小写，`%` 和 `_` 按字面匹配。`role` 取 `user` 或 `admin`，`status` 取 `active` 或 `disabled`。
 - `login` 取 `today`、`7d`、`30d`、`90d`、`older30d`、`older90d`、`never` 或 `custom`。最近若干天包含今天，按北京时间自然日计算。较早登录指在对应范围之前成功登录过，不含从未成功登录的账号。自定义范围同时提交 `from`、`to`，如 `login=custom&from=2026-01-01&to=2026-01-31`，包含首尾两天。
@@ -658,7 +664,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 #### 继续普通网页任务
 
-普通网页聊天执行复杂任务时，可能会先询问缺少的信息。可以先聊别的，再回到原会话，发送一条新消息指出要继续的任务并补充信息。例如「继续核对实验样本，样本编号是 17」。刷新页面或后端重启后，用同一账号重新登录即可继续。若几项任务都符合描述，系统会请你说明是哪一项。原来只要求方案的任务仍只补全方案。
+普通网页聊天执行复杂任务时，可能会先询问缺少的信息。可以先聊别的，再回到原会话，发送一条新消息指出要继续的任务并补充信息。例如「继续核对实验样本，样本编号是 17」。刷新页面或后端重启后，会话仍有效时可直接继续。若几项任务都符合描述，系统会请你说明是哪一项。原来只要求方案的任务仍只补全方案。
 
 后端通过迁移 `0022_web_tasks` 保存任务进度和剩余额度。等待用户补充的时间不计入处理时限。续办会校验账号、会话、工具版本、实参和依赖，按工具的服务端声明处理已有尝试。
 
@@ -832,11 +838,11 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 | 接口 | 请求及响应 |
 | --- | --- |
-| `GET /api/mcp` | 返回 `{ servers, defaults, limitBounds }`。空列表时 `servers` 为 `[]`。`limitBounds` 以字段为键，每项为 `[最小值, 最大值]`。 |
+| `GET /api/mcp` | 返回 `{ servers, defaults, limitBounds, oauthHourOptions, defaultOAuthHours }`。空列表时 `servers` 为 `[]`。`limitBounds` 以字段为键，每项为 `[最小值, 最大值]`。 |
 | `GET /api/mcp/:id` | 返回 `{ server }`。 |
 | `GET /api/mcp/:id/tools` | 返回 `{ revision, tools }`。工具项含 `id, name, state, modelName, description, schema, selectable, fingerprint, readOnly, readOnlyAttested`。状态为 `off`、`approved`、`held` 或 `missing`。 |
 | `GET /api/mcp/:id/metrics` | 返回 `{ records }`，按 `kind` 与 `outcome` 汇总今日和本月次数 `daily, monthly`。业务尝试、手动检查及定时检查分别为 `tool`、`manual`、`scheduled`。 |
-| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, notes?, endpoint, auth?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
+| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, notes?, endpoint, auth?, oauth?, oauthHours?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools, oauthHours }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
 | `POST /api/mcp/save` | 提交与测试一致的连接字段。确认目录时同时提交 `draftId` 和完整的 `selections`。保存直接使用测试快照，无需再次请求上游。只保存配置时省略这两个字段。返回 `{ server }`。 |
 | `POST /api/mcp/:id/refresh` | 提交 `{ revision }`，返回 `{ revision, discoveredAt, tools }`。 |
 | `POST /api/mcp/:id/tools/save` | 提交 `{ revision, selections }`，其中 `selections` 为当前目录的完整批准列表。返回 `{ revision, tools }`。 |
@@ -852,7 +858,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 变更必须允许写入并提交 `access: "write"` 及 `risk: "R1"` 或 `"R2"`。变更强制使用个人连接。显式破坏性工具和更高风险级别不可用。只读确认不会授权变更。若工具声明了 `helpers`，还须在同一服务中逐项批准其中的预览、回执工具为个人读取。上游账号必须有对应权限。
 
-`server` 包含 `id, revision, name, notes, endpoint, enabled, auth, oauth, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
+`server` 包含 `id, revision, name, notes, endpoint, enabled, auth, oauth, oauthHours, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
 
 高级选项的缺省值为 `connectMs: 10000`、`executionMs: 30000`、`callsPerTurn: null`、`consecutiveFailures: null`、`resultBytes: 32768`、`dailyLimit: null`、`monthlyLimit: null`、`healthIntervalSeconds: null`、`healthDailyLimit: 24`。连接时限范围为 100–30000 毫秒，执行时限为 100–120000 毫秒，结果上限为 1024–32768 字节。非空检查间隔为 900–604800 秒，检查每日限额为 1–96 次。
 
@@ -888,7 +894,13 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 网页聊天仅在当前标签页的 `sessionStorage` 中暂存账号编号、关联编号、五分钟有效期、对话编号和允许恢复的查询参数。不要写入令牌、OAuth 原始 `state`、授权码、完整网址或聊天内容。返回时先核对账号、关联编号和有效期，只恢复一次本人仍可访问的对话，再打开个人授权列表。记录无效、存储不可用或只有旧版结果标记时，按常规方式选择对话。页面清除 `mcp` 和 `mcpReturn` 标记，保留其他安全参数。
 
-服务可在测试和保存时提供 `oauth: { authorizationEndpoint, tokenEndpoint, clientId, redirectUri, scope? }`，清空时传 `null`。使用已登记的公开客户端、授权码及 S256 PKCE。回调地址为聊天站点的 `/api/me/mcp/oauth/callback`。一次性状态在五分钟后失效。令牌响应须包含 Bearer 类型及有效秒数。个人令牌到期后请重新连接。更改连接目标或认证配置后须重新核对目录，用户重新授权。请勿在聊天消息中输入令牌。
+服务可在测试和保存时提供 `oauth: { authorizationEndpoint, tokenEndpoint, clientId, redirectUri, scope? }`，清空时传 `null`。使用已登记的公开客户端、授权码及 S256 PKCE。回调地址为聊天站点的 `/api/me/mcp/oauth/callback`。一次性状态在五分钟后失效。令牌响应须包含 Bearer 类型及有效秒数。更改连接目标或认证配置后须重新核对目录，用户重新授权。请勿在聊天消息中输入令牌。
+
+每项 `server.oauthHours` 独立设置新个人 OAuth 授权的最长有效时间。新服务使用 `defaultOAuthHours`，默认 720 小时（30 天）。从 `oauthHourOptions` 读取按时长排列的 `{ hours, label }`，测试和保存时在顶层提交整数 `oauthHours`，无效值返回 `422`。编辑已有服务时省略该字段会保留原值。单独修改时长不影响现有授权、目录或启用状态。旧授权和手动令牌保留原截止时间。
+
+服务端加密保存访问令牌和可选的刷新令牌。查询授权列表、核对待确认操作或使用工具时，若访问令牌已过期，服务端可在应用授权截止前向服务方申请新令牌。同一授权的刷新串行处理，不延长原截止时间。授权到期、服务方未提供刷新令牌且访问令牌到期，或服务方拒绝刷新时，请重新授权。
+
+刷新时遇到网络中断、服务方限流或暂时不可用，授权列表和待确认操作接口返回 `503`，含 `code: "MCP_OAUTH_RETRY"` 和 `retryable: true`。原授权保留，请稍后重新加载列表或刷新确认单。刷新令牌不会自动批准操作，提交决定时仍会核对原授权和工具版本。
 
 标准服务可直接提供普通工具。先读取唯一目标，再通过上文的操作确认接口核对服务、工具、影响和完整实参。每次派发前均按实际凭据核对上游工具指纹。批准后服务端重读当前操作依赖的查询，版本或内容变化会停止变更。标准工具的影响说明来自已批准定义，具体业务版本约束需要由上游接口校验。若没有可验证回执且结果未知，保留 `reconciliation` 并到上游核对，切勿重复提交。
 

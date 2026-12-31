@@ -54,7 +54,7 @@ function bindMenuListeners(doc, win, trigger, menu, items, close) {
   };
 }
 
-function buildMenuItems(user, trigger, handlers, { full = false, close, isFresh }) {
+function buildMenuItems(user, trigger, handlers, { full = false, isSelf = false, close, isFresh }) {
   const makeItem = (label, action, fn, cls = 'accounts-menu-item') => {
     const btn = button(label, () => {
       close();
@@ -73,8 +73,11 @@ function buildMenuItems(user, trigger, handlers, { full = false, close, isFresh 
       makeItem(user.role === 'admin' ? '改为普通用户' : '设为管理员', 'role', handlers.onRole),
     );
   }
+  items.push(makeItem('重置密码', 'reset-password', handlers.onReset));
+  if (!isSelf && user.sessionCount > 0 && handlers.onSignOut) {
+    items.push(makeItem('强制退出会话', 'sign-out', handlers.onSignOut, 'accounts-menu-item is-danger'));
+  }
   items.push(
-    makeItem('重置密码', 'reset-password', handlers.onReset),
     makeItem(
       disabling ? '停用账号' : '启用账号',
       'status',
@@ -97,7 +100,7 @@ export function createRowMenuController(ui) {
     trigger.setAttribute('aria-expanded', 'false');
     if (restoreFocus && trigger.isConnected && !trigger.disabled) trigger.focus();
   }
-  function open(trigger, user, handlers, { full = false } = {}) {
+  function open(trigger, user, handlers, { full = false, isSelf = false } = {}) {
     if (!isFresh() || trigger.disabled) return close();
     if (openState?.trigger === trigger) return close({ restoreFocus: true });
     close();
@@ -109,7 +112,7 @@ export function createRowMenuController(ui) {
     menu.dataset.userId = user.id;
     menu.dataset.menuMode = full ? 'full' : 'overflow';
 
-    const items = buildMenuItems(user, trigger, handlers, { full, close, isFresh });
+    const items = buildMenuItems(user, trigger, handlers, { full, isSelf, close, isFresh });
     menu.append(...items);
     doc.body.append(menu);
     trigger.setAttribute('aria-expanded', 'true');
