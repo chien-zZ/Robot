@@ -1,17 +1,31 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { first, rows, withTransaction } from './storage-query.mjs';
 import { McpError } from './mcp-transport.mjs';
-import { getServer, requireAccess } from './mcp-store.mjs';
+import { getServer, requireAccess, resolveServer } from './mcp-store.mjs';
+import { redactText } from './mcp-catalog.mjs';
 import { windowUsage } from './mcp-health.mjs';
 import { liveGrant } from './mcp-connections.mjs';
 import { mcpOperationalFailures } from './tool-loop.mjs';
 
-export async function approvedOffers(pool, actor) {
-  return rows(pool, `SELECT t.id,t.remote_name,t.definition,t.execution_revision AS tool_revision,t.fingerprint,t.personal,t.risk,
+function bindServices(offers, key) {
+  const services = new Map();
+  for (const [id, group] of Map.groupBy(offers, offer => offer.server_id)) {
+    const { server_name, responsibility, secret } = group[0];
+    const credential = resolveServer(key, { secret }).credential;
+    const personal = resolveServer(key, { secret: group.find(row => row.personal)?.personal_secret }).credential;
+    const clean = value => redactText(value, credential, personal);
+    services.set(id, { id, name: clean(server_name), responsibility: clean(responsibility) });
+  }
+  return offers.map(({ secret, personal_secret, responsibility, ...offer }) => ({ ...offer, service: services.get(offer.server_id) }));
+}
+
+export async function approvedOffers(pool, actor, { key, forModel = false } = {}) {
+  const offers = await rows(pool, `SELECT t.id,t.remote_name,t.definition,t.execution_revision AS tool_revision,t.fingerprint,t.personal,t.risk,
     EXISTS (SELECT 1 FROM mcp_tools parent WHERE parent.server_id=t.server_id
       AND parent.state='approved' AND parent.risk IS NOT NULL AND t.remote_name IN
       (parent.definition->'helpers'->>'preview',parent.definition->'helpers'->>'receipt')) AS helper,
     g.grant_id,s.revision AS config_revision,s.name AS server_name,
+    ${key ? 's.responsibility,s.secret,g.secret AS personal_secret,' : ''}
     t.dispatch_revision AS tool_dispatch_revision,s.id AS server_id,s.execution_revision AS server_revision,s.dispatch_revision,
     s.calls_per_turn,s.consecutive_failures
     FROM mcp_servers s JOIN mcp_tools t ON t.server_id=s.id
@@ -19,8 +33,10 @@ export async function approvedOffers(pool, actor) {
     LEFT JOIN mcp_grants g ON t.personal AND g.server_id=s.id AND g.account_id=$1
       AND ${liveGrant}
     WHERE (NOT t.personal OR g.grant_id IS NOT NULL) AND s.enabled AND s.deleted_at IS NULL AND t.state='approved' AND h.auth_blocked_at IS NULL
+      ${forModel ? 'AND (h.cooldown_until IS NULL OR h.cooldown_until<=clock_timestamp())' : ''}
       AND t.definition->'schema'->>'type'='object'
     ORDER BY s.id,t.id`, [actor?.id ?? null]);
+  return key ? bindServices(offers, key) : offers;
 }
 
 export async function liveOffer(db, offer, actor, { lock = false, dispatched = false, reuse = false } = {}) {

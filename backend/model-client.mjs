@@ -68,7 +68,8 @@ export async function runPlainCompletion(client, system, messages, purpose, { tu
         turn?.block?.();
         throw Error('模型回复被安全策略拦截');
       }
-      if ((protocol || repair) && (result.parsed.invalidDecision || !validToolSummary(result.parsed))) {
+      if ((protocol || repair || purpose === 'mcp_responsibility') && (result.parsed.invalidDecision || !validToolSummary(result.parsed))) {
+        if (purpose === 'mcp_responsibility') throw Error('服务职责格式无效');
         throw Error(protocol ? '知识库模型回复格式无效' : '修正稿格式无效');
       }
       if (result.parsed.protocol === 'responses' && result.parsed.finishReason !== 'completed') {

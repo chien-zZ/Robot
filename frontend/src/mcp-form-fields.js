@@ -1,5 +1,9 @@
 import { button, element as el } from './ui.js';
-import { AUTH_MODES, HEALTH_PRESETS, healthPresetFor, resolveMcpOverrideInfo } from './mcp-api.js';
+import {
+  AUTH_MODES, HEALTH_PRESETS, MAX_RESPONSIBILITY_CHARS, countResponsibilityChars,
+  healthPresetFor, resolveMcpOverrideInfo,
+} from './mcp-api.js';
+import { createResponsibilityField } from './mcp-responsibility.js';
 import { enhanceSelect } from './select.js';
 
 export const MAX_EXTRA_ENTRIES = 12;
@@ -244,10 +248,18 @@ export function buildBaseFields(server, defaults, limitBounds, oauthHourOptions,
 
   const health = buildHealthScheduleFields(limits, defaults, limitBounds, onAnyEdit);
   const oauth = oauthFields(server, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit);
-  grid.append(nameWrap, authModeWrap, endpointWrap, authNameWrap, authSecretWrap, oauth.panel, ...health.nodes, notesWrap);
+  const responsibilityField = createResponsibilityField(server, onAnyEdit);
+  grid.append(
+    nameWrap, authModeWrap, responsibilityField.wrap, endpointWrap,
+    authNameWrap, authSecretWrap, oauth.panel, ...health.nodes, notesWrap,
+  );
   return {
     grid,
-    inputs: { name, endpoint, authMode, authName, authSecret, oauth, oauthHours: oauth.hoursInput, ...health.inputs, notes },
+    responsibilityField,
+    inputs: {
+      name, responsibility: responsibilityField.input, endpoint, authMode,
+      authName, authSecret, oauth, oauthHours: oauth.hoursInput, ...health.inputs, notes,
+    },
     wraps: { authNameWrap, authNameLabelText, authSecretWrap, authSecretHint, customIntervalWrap: health.customIntervalWrap },
   };
 }
@@ -484,6 +496,17 @@ export function buildAdvancedFields(
   };
 }
 
+function validateResponsibility(responsibility) {
+  if ((typeof responsibility.isWellFormed === 'function' && !responsibility.isWellFormed())
+    || responsibility.includes('\0')) {
+    return { error: '主要职责包含无效字符，请检查后重试。', field: 'responsibility' };
+  }
+  if (countResponsibilityChars(responsibility) > MAX_RESPONSIBILITY_CHARS) {
+    return { error: `主要职责不能超过 ${MAX_RESPONSIBILITY_CHARS} 个字符。`, field: 'responsibility' };
+  }
+  return null;
+}
+
 function readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds }) {
   let healthIntervalSeconds = null;
   if (inputs.healthPreset.value === 'custom') {
@@ -496,12 +519,10 @@ function readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds 
   } else if (inputs.healthPreset.value !== 'manual') {
     healthIntervalSeconds = Number(inputs.healthPreset.value);
   }
-
   const callsRes = overrideControls.callsPerTurn.read();
   if (callsRes.error) return callsRes;
   const failsRes = overrideControls.consecutiveFailures.read();
   if (failsRes.error) return failsRes;
-
   const specs = [
     ['connectMs', limitInputs.connectMs.value, '建连超时', false],
     ['executionMs', limitInputs.executionMs.value, '执行超时', false],
@@ -510,11 +531,7 @@ function readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds 
     ['monthlyLimit', limitInputs.monthlyLimit.value, '每月调用上限', true],
     ['healthDailyLimit', inputs.healthCap.value, '每日健康检查上限', false],
   ];
-  const limits = {
-    healthIntervalSeconds,
-    callsPerTurn: callsRes.value,
-    consecutiveFailures: failsRes.value,
-  };
+  const limits = { healthIntervalSeconds, callsPerTurn: callsRes.value, consecutiveFailures: failsRes.value };
   for (const [field, raw, label, allowEmpty] of specs) {
     const [min, max] = limitBounds[field];
     const parsed = parseIntField(raw, { label, field, min, max, allowEmpty, fallback: null });
@@ -526,10 +543,14 @@ function readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds 
 
 export function readFormPayload({
   server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
+  skipResponsibility = false, omitEditorial = false,
 }) {
   const name = inputs.name.value.trim();
   const endpoint = inputs.endpoint.value.trim();
+  const responsibility = inputs.responsibility.value;
   if (!name) return { error: '请填写服务名称。', field: 'name' };
+  const respError = skipResponsibility ? null : validateResponsibility(responsibility);
+  if (respError) return respError;
   if (!endpoint) return { error: '请填写服务地址。', field: 'endpoint' };
   const oauth = inputs.oauth.read();
   const missing = oauth && Object.keys(oauth).find(key => key !== 'scope' && !oauth[key]);
@@ -561,7 +582,7 @@ export function readFormPayload({
     payload: {
       ...(server ? { id: server.id, revision: server.revision } : {}),
       name,
-      notes: inputs.notes.value,
+      ...(omitEditorial ? {} : { responsibility, notes: inputs.notes.value }),
       endpoint,
       auth,
       oauth,

@@ -3,7 +3,8 @@ import { first, rows, withTransaction } from './storage-query.mjs';
 import { defaultOAuthHours, mcpConfig, mcpDefaults, mcpInvalid, mcpLimitBounds } from './mcp-config.mjs';
 import { hourOptions } from './session-policy.mjs';
 import { normalizeCatalog } from './mcp-catalog.mjs';
-import { consumeDraft, draftBinding, saveDraft } from './mcp-drafts.mjs';
+import { boundDraft, draftBinding, saveDraft } from './mcp-drafts.mjs';
+import { generateResponsibility } from './mcp-responsibility.mjs';
 import { discoverMcp, McpError } from './mcp-transport.mjs';
 import {
   adminUpstream, catalogSnapshot, checkedServer, configValues, draftServer, enforceMcpOfferLimit, getServer, getTools,
@@ -62,6 +63,7 @@ export function mcpAdmin(pool, key, health, transport) {
         limitBounds: mcpLimitBounds, oauthHourOptions: hourOptions, defaultOAuthHours };
     },
     detail,
+    generate: (actor, data, signal, store) => generateResponsibility(store, actor, data, signal),
     async tools(id) {
       const { server } = await detail(id);
       return { revision: server.revision, tools: publicTools(await getTools(pool, server.id)) };
@@ -100,8 +102,7 @@ function serverChanges({ pool, key, health, edit, detail, discovery }) {
           const previous = data.id === undefined ? undefined : await checkedServer(db, mcpId(data.id), revisionOf(data), true);
           const config = mcpConfig(data, previous);
           if (data.draftId === undefined && data.selections !== undefined) throw mcpInvalid('draftId');
-          const draft = data.draftId === undefined ? null : await consumeDraft(db, actor,
-            draftBinding(key, actor, previous, draftServer(key, config, previous)), data.draftId);
+          const draft = data.draftId === undefined ? null : await boundDraft(db, actor, key, previous, config, data.draftId, true);
           const server = await keepServer(db, configValues(key, config, previous), previous);
           if (config.hardChange && previous) {
             await clearGrants(db, server.id);
@@ -109,7 +110,7 @@ function serverChanges({ pool, key, health, edit, detail, discovery }) {
               WHERE server_id=$1`, [server.id]);
           }
           if (draft) {
-            await catalogSnapshot(db, server.id, draft.tools);
+            await catalogSnapshot(db, server.id, draft.tools, previous?.responsibility === config.responsibility && config.responsibility);
             await selectCatalog(db, server.id, data.selections);
             await clearGrants(db, server.id, true);
             await db.query('UPDATE mcp_servers SET discovered_at=$2 WHERE id=$1', [server.id, draft.discovered_at]);
@@ -131,10 +132,11 @@ function serverChanges({ pool, key, health, edit, detail, discovery }) {
       const server = await checkedServer(pool, mcpId(id), revisionOf(data));
       const tools = await discovery(actor, resolveServer(key, server), server, signal, true);
       return edit(actor, id, data, async db => {
-        await catalogSnapshot(db, server.id, tools);
+        await catalogSnapshot(db, server.id, tools, server.responsibility);
         await clearGrants(db, server.id, true);
         const next = await first(db, 'UPDATE mcp_servers SET discovered_at=now(),revision=revision+1 WHERE id=$1 RETURNING *', [server.id]);
-        return { revision: next.revision, discoveredAt: next.discovered_at, tools: publicTools(await getTools(db, server.id)) };
+        return { revision: next.revision, discoveredAt: next.discovered_at, responsibilityStale: next.responsibility_stale,
+          tools: publicTools(await getTools(db, server.id)) };
       });
     },
     select: (actor, id, data) => edit(actor, id, data, async (db, server) => {

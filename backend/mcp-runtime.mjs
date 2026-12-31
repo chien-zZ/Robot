@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { problem } from './http-errors.mjs';
 import { withTransaction } from './storage-query.mjs';
 import { toolFailure } from './tool-result.mjs';
@@ -201,6 +202,17 @@ function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, 
   return bindOffers(pool, key, transport, state, signal, offers, assertAccess);
 }
 
+async function modelOffers(pool, actor, snapshots, lookup) {
+  if (!await requireAccess(pool, actor)) throw revoked();
+  const current = await approvedOffers(pool, actor, { forModel: true });
+  const retained = current.filter(row => {
+    const original = snapshots.get(externalName(row.id));
+    return original && (!row.personal || original.config_revision === row.config_revision)
+      && isDeepStrictEqual(offerRevision(original), offerRevision(row));
+  });
+  return new Set(retained.filter(row => !row.helper && (!row.risk || actionMembers(row, retained))).map(lookup).filter(Boolean));
+}
+
 async function checkDelivery(pool, state, db) {
   const ordered = [...allEvidence(state).values()].sort((a, b) => a.server_id.localeCompare(b.server_id));
   if (state.gaps.size) {
@@ -230,6 +242,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
     const displayHint = externalDisplayHint(offer.remote_name);
     const definition = { type: 'function', name, description: `${offer.remote_name}: ${description}`, parameters: schema, strict: false };
     const bound = {
+      service: offer.service,
       effect: members ? 'staged_write' : 'read', external: true, personal: offer.personal, managesAttempts: true, definition, displayHint,
       taskRevision: offerRevision(offer),
       resultSchema: modelOutput(offer),
@@ -272,7 +285,8 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
   };
   return {
     offers: exposed, loop, assertDelivery,
-    describeAccess: actions => describeAccess(exposed, actions, snapshots, state.gaps),
+    modelOffers: () => modelOffers(pool, actor, snapshots, lookup),
+    describeAccess: (actions, visible = exposed) => describeAccess(visible, actions, snapshots, state.gaps),
     close() {
       state.plainAcks = undefined;
       connection.close();
@@ -365,7 +379,7 @@ export function mcpRuntime(pool, key, transport) {
     async turn(actor, requestId, signal, loop = toolLoop(), assertAccess, { guidance } = {}) {
       if (!actor?.viewer?.live()) return;
       await renewGrants(pool, key, actor, { allowPartial: true });
-      const offers = await approvedOffers(pool, actor);
+      const offers = await approvedOffers(pool, actor, { key });
       const gaps = guidance ? await connectionGaps(pool, actor) : new Map();
       if (offers.length || gaps.size) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps);
     },

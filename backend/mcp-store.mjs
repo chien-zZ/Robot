@@ -38,6 +38,7 @@ export const getTools = (db, id) => rows(db, 'SELECT * FROM mcp_tools WHERE serv
 export function publicServer(row, health = {}) {
   return {
     id: row.id, name: row.name, notes: row.notes, endpoint: row.endpoint, enabled: row.enabled, revision: row.revision,
+    responsibility: row.responsibility, responsibilityStale: row.responsibility_stale,
     auth: { mode: row.auth_mode, name: row.auth_name, configured: Boolean(row.secret) },
     oauth: row.oauth ?? null, oauthHours: row.oauth_hours,
     queryParams: row.query_params, extraHeaders: row.extra_headers,
@@ -70,7 +71,7 @@ export function configValues(key, config, previous) {
   return [
     name, notes, endpoint, auth.mode, auth.name, secret, queryParams, limits.connectMs, limits.executionMs,
     limits.callsPerTurn, limits.resultBytes, limits.dailyLimit, limits.monthlyLimit, limits.healthIntervalSeconds,
-    limits.healthDailyLimit, extraHeaders, limits.consecutiveFailures, config.oauth, config.oauthHours, hardChange,
+    limits.healthDailyLimit, extraHeaders, limits.consecutiveFailures, config.oauth, config.responsibility, config.oauthHours, hardChange,
   ];
 }
 
@@ -85,18 +86,27 @@ export async function keepServer(db, values, previous) {
   if (!previous) {
     return first(db, `INSERT INTO mcp_servers(name,notes,endpoint,auth_mode,auth_name,secret,query_params,connect_ms,
       execution_ms,calls_per_turn,result_bytes,daily_limit,monthly_limit,health_interval_seconds,health_daily_limit,extra_headers,
-      consecutive_failures,oauth,oauth_hours) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+      consecutive_failures,oauth,responsibility,oauth_hours)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
       RETURNING *`, values.slice(0, -1));
   }
   return first(db, `UPDATE mcp_servers SET name=$1,notes=$2,endpoint=$3,auth_mode=$4,auth_name=$5,secret=$6,query_params=$7,
     connect_ms=$8,execution_ms=$9,calls_per_turn=$10,result_bytes=$11,daily_limit=$12,monthly_limit=$13,health_interval_seconds=$14,
     health_daily_limit=$15,extra_headers=$16,consecutive_failures=$17,revision=revision+1,
-    oauth=$18,oauth_hours=$19,execution_revision=execution_revision+$20::boolean::int,
-    enabled=enabled AND NOT $20,discovered_at=CASE WHEN $20 THEN NULL ELSE discovered_at END WHERE id=$21 RETURNING *`,
+    oauth=$18,responsibility=$19,oauth_hours=$20,responsibility_stale=($19<>'' AND responsibility=$19 AND (responsibility_stale OR $21)),
+    execution_revision=execution_revision+$21::boolean::int,
+    enabled=enabled AND NOT $21,discovered_at=CASE WHEN $21 THEN NULL ELSE discovered_at END WHERE id=$22 RETURNING *`,
   [...values, previous.id]);
 }
 
-export async function catalogSnapshot(db, id, tools) {
+export async function catalogSnapshot(db, id, tools, priorResponsibility) {
+  if (priorResponsibility) {
+    const previous = (await getTools(db, id)).filter(tool => tool.state !== 'missing');
+    const current = new Map(tools.map(tool => [tool.name, tool.fingerprint]));
+    if (previous.length !== tools.length || previous.some(tool => current.get(tool.remote_name) !== tool.fingerprint)) {
+      await db.query('UPDATE mcp_servers SET responsibility_stale=true WHERE id=$1', [id]);
+    }
+  }
   const unchanged = "mcp_tools.fingerprint=excluded.fingerprint AND excluded.definition->'schema'->>'type'='object'";
   await db.query(`INSERT INTO mcp_tools(server_id, remote_name, definition, fingerprint)
     SELECT $1, name, definition, fingerprint

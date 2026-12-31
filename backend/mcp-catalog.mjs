@@ -11,12 +11,13 @@ const numeric = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMax
 export { externalName, externalNamePattern } from './mcp-tool-name.mjs';
 export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-function redactText(value, secret) {
-  if (secret) {
+export function redactText(value, ...secrets) {
+  value = value.replace(/\p{Cf}|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/gu, '');
+  for (const secret of secrets) {
+    if (!secret) continue;
     value = value.replaceAll(secret, '[已隐藏]').replaceAll(encodeURIComponent(secret), '[已隐藏]');
   }
-  return value.replace(/\p{Cf}|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/gu, '')
-    .replace(/https?:\/\/[^\s"'<>\\]+/giu, link => link.replace(/\/\/[^/@]+@/u, '//').replace(/[?#].*$/u, ''))
+  return value.replace(/https?:\/\/[^\s"'<>\\]+/giu, link => link.replace(/\/\/[^/@]+@/u, '//').replace(/[?#].*$/u, ''))
     .replace(/\bBearer\s+[^\s"']+/giu, 'Bearer [已隐藏]');
 }
 

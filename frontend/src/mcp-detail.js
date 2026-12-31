@@ -77,13 +77,32 @@ function buildGlobalPolicyBanner(globalPolicy, onReloadGlobalPolicy) {
   return bar;
 }
 
-function buildServerOverview(server, globalPolicy, onReloadGlobalPolicy, oauthHourOptions) {
+function buildStaleResponsibilityBanner(server, onReviewResponsibility) {
+  if (!server.responsibilityStale) return null;
+  const bar = el('div', null, 'mcp-stale-banner');
+  bar.setAttribute('role', 'status');
+  bar.append(el('span', '工具目录已更新，建议核对现有主要职责；修改或清空并保存后提醒清除。'));
+  if (onReviewResponsibility) {
+    const btn = button('去核对职责', onReviewResponsibility, 'secondary');
+    btn.dataset.action = 'review-responsibility';
+    bar.append(btn);
+  }
+  return bar;
+}
+
+function buildServerOverview(server, globalPolicy, handlers, oauthHourOptions) {
   const health = healthMeta(server.health);
   const callsInfo = resolveMcpOverrideInfo('callsPerTurn', server.limits?.callsPerTurn ?? null, globalPolicy);
   const failsInfo = resolveMcpOverrideInfo('consecutiveFailures', server.limits?.consecutiveFailures ?? null, globalPolicy);
   const oauthLifetime = formatOAuthHours(server.oauthHours, oauthHourOptions);
   const dl = el('dl', null, 'mcp-meta-grid');
+  const respText = typeof server.responsibility === 'string' && server.responsibility.trim()
+    ? server.responsibility
+    : '';
+  const respItem = buildMetaItem('主要职责', respText || '未填写', 'mcp-meta-wide mcp-meta-responsibility');
+  if (!respText) respItem.querySelector('dd')?.classList.add('is-empty');
   dl.append(
+    respItem,
     buildMetaItem('认证与凭据', formatAuthSummary(server.auth)),
     buildMetaItem('个人 OAuth 有效期', server.oauth ? oauthLifetime : `未配置 OAuth（预设 ${oauthLifetime}）`),
     buildMetaItem('健康检查计划', formatHealthSchedule(server.limits)),
@@ -108,10 +127,13 @@ function buildServerOverview(server, globalPolicy, onReloadGlobalPolicy, oauthHo
   const paramsText = formatPairs(server.queryParams);
   if (paramsText) dl.append(buildMetaItem('额外查询参数', paramsText, 'mcp-meta-wide mono'));
   if (server.notes) dl.append(buildMetaItem('备注说明', server.notes, 'mcp-meta-wide'));
-  const banner = buildGlobalPolicyBanner(globalPolicy, onReloadGlobalPolicy);
-  if (!banner) return dl;
+  const staleBanner = buildStaleResponsibilityBanner(server, handlers.onReviewResponsibility);
+  const policyBanner = buildGlobalPolicyBanner(globalPolicy, handlers.onReloadGlobalPolicy);
+  if (!staleBanner && !policyBanner) return dl;
   const wrap = el('div', null, 'mcp-overview-stack');
-  wrap.append(banner, dl);
+  if (staleBanner) wrap.append(staleBanner);
+  if (policyBanner) wrap.append(policyBanner);
+  wrap.append(dl);
   return wrap;
 }
 
@@ -257,7 +279,7 @@ export function buildDetailView(server, state, handlers) {
   }
 
   panel.append(
-    buildServerOverview(server, state.globalPolicy, handlers.onReloadGlobalPolicy, state.oauthHourOptions),
+    buildServerOverview(server, state.globalPolicy, handlers, state.oauthHourOptions),
     buildToolsSection(server, state.tools, handlers),
     buildMetricsSection(state.metrics, handlers.onReloadMetrics),
   );
