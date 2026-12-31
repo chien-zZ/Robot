@@ -168,3 +168,10 @@
     inset-block-end: calc(100% - .75rem);
   }
 }
+
+@media (min-width: 48.01rem) {
+  .history-date span {
+    display: block;
+    text-align: center;
+  }
+}

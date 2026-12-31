@@ -1,4 +1,6 @@
 import { problem } from './http-errors.mjs';
+import { accountQuery, eventQuery } from './account-query.mjs';
+import { hourOptions, policyHours } from './session-policy.mjs';
 
 const publicAccounts = `
   SELECT a.id, a.email, a.role, a.status, (
@@ -14,7 +16,7 @@ export async function withAccountWriteLock(pool, run) {
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
     await client.query("SET LOCAL lock_timeout = '5s'");
-    // Use the same lock for bootstrap, role/status changes, and password resets.
+    // Serialize administrator writes with bootstrap and credential changes.
     await client.query('LOCK TABLE console_accounts IN SHARE ROW EXCLUSIVE MODE');
     const result = await run(client);
     await client.query('COMMIT');
@@ -37,19 +39,37 @@ async function requireTarget(db, id) {
   return target;
 }
 
-async function withAdminMutation(pool, actor, version, id, run) {
+async function withAdminMutation(pool, actor, version, id, viewer, run) {
   return withAccountWriteLock(pool, async db => {
     const { rows: [admin] } = await db.query(`
       SELECT email FROM console_accounts
-      WHERE id = $1 AND credential_version = $2 AND role = 'admin' AND status = 'active' AND NOT must_change_password
+      WHERE id = $1 AND credential_version = $2 AND role = 'admin' AND status = 'active'
+        AND NOT must_change_password AND NOT is_temporary
     `, [actor, version]);
     if (!admin) throw problem(403, '需要有效的管理员会话。');
-    return run(db, await requireTarget(db, id), admin.email);
+    await viewer.check(db);
+    return run(db, id === null ? null : await requireTarget(db, id), admin.email);
   });
 }
 
-async function audit(db, id, kind, actorEmail) {
-  await db.query('INSERT INTO console_account_events (account_id, kind, actor_email) VALUES ($1, $2, $3)', [id, kind, actorEmail]);
+async function audit(db, id, kind, actorEmail, fromRole = null, toRole = null) {
+  await db.query(`
+    INSERT INTO console_account_events (account_id, kind, actor_email, from_role, to_role)
+    VALUES ($1, $2, $3, $4, $5)
+  `, [id, kind, actorEmail, fromRole, toRole]);
+}
+
+async function createAccount(db, actorEmail, { email, role, hash }, session) {
+  session.assertLive();
+  const { rows: [account] } = await db.query(`
+    INSERT INTO console_accounts (email, role, password_hash, must_change_password)
+    VALUES ($1, $2, $3, true) ON CONFLICT (email) DO NOTHING RETURNING id
+  `, [email, role, hash]);
+  if (!account) throw problem(409, '此邮箱已注册。', { code: 'ACCOUNT_EMAIL_EXISTS' });
+  await audit(db, account.id, 'account_created', actorEmail, null, role);
+  const user = await requireTarget(db, account.id);
+  session.assertLive();
+  return user;
 }
 
 async function changeAccess(db, target, actorEmail, change) {
@@ -66,7 +86,8 @@ async function changeAccess(db, target, actorEmail, change) {
     WHERE id = $1 RETURNING credential_version
   `, [id, nextRole, nextStatus]);
   const kind = nextRole !== role ? 'role_changed' : nextStatus === 'active' ? 'account_enabled' : 'account_disabled';
-  await audit(db, id, kind, actorEmail);
+  if (nextRole !== role) await audit(db, id, kind, actorEmail, role, nextRole);
+  else await audit(db, id, kind, actorEmail);
   return { user: await requireTarget(db, id), version: credential_version };
 }
 
@@ -81,30 +102,84 @@ async function resetPassword(db, { id }, actorEmail, expectedVersion, hash) {
   return credential_version;
 }
 
-async function events(db, id, before, limit) {
+// Both filters include the last calendar day, including sub-millisecond timestamps.
+const inRange = (column, start, end) => `
+  (${start}::date IS NULL OR ${column} >= (${start}::date::timestamp AT TIME ZONE 'Asia/Shanghai'))
+  AND (${end}::date IS NULL OR ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai'))
+`;
+
+async function list(db, query, time) {
+  const { q, role, status, page, pageSize, sort, order, never, from, to } = accountQuery(query);
+  // Only the two allowlisted tokens from accountQuery are interpolated.
+  const ordering = query.size ? `"${sort}" ${order} NULLS LAST, email ASC, id ASC` : 'email ASC';
+  const { rows } = await db.query(`
+    WITH candidates AS MATERIALIZED (
+      ${publicAccounts}
+      WHERE NOT a.is_temporary AND strpos(a.email, $1) > 0
+        AND ($2::text IS NULL OR a.role = $2) AND ($3::text IS NULL OR a.status = $3)
+    ), filtered AS (
+      SELECT * FROM candidates
+      WHERE (NOT $4::boolean OR "lastLoginAt" IS NULL) AND ${inRange('"lastLoginAt"', '$5', '$6')}
+    )
+    SELECT totals.total, results.*, presence.*
+    FROM (SELECT count(*)::int AS total FROM filtered) totals
+    LEFT JOIN (SELECT * FROM filtered ORDER BY ${ordering} LIMIT $7 OFFSET $8) results ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS "sessionCount", max(s.last_active_at) AS "lastActiveAt",
+        coalesce(max(s.last_active_at)>$9::timestamptz-interval '5 minutes', false) AS online
+      FROM console_sessions s JOIN console_accounts a ON a.id=s.account_id AND a.credential_version=s.credential_version
+      WHERE a.id=results.id AND a.status='active' AND s.expires_at>$9
+    ) presence
+    ORDER BY ${ordering}
+  `, [q, role, status, Boolean(never), from, to, query.size ? pageSize : null, (page - 1) * pageSize, time]);
+  const users = rows.filter(row => row.id).map(({ total, ...user }) => user);
+  return query.size ? { users, total: rows[0].total, page, pageSize } : users;
+}
+
+async function events(db, id, before, limit, query) {
+  const { kinds, from, to } = eventQuery(query);
   await requireTarget(db, id);
   if (before) {
     const { rowCount } = await db.query('SELECT 1 FROM console_account_events WHERE account_id = $1 AND id = $2', [id, before]);
     if (!rowCount) throw problem(422, '账号事件游标无效。');
   }
   const { rows } = await db.query(`
-    SELECT id, kind, occurred_at AS "occurredAt", actor_email AS "actorEmail"
+    SELECT id, kind, occurred_at AS "occurredAt", actor_email AS "actorEmail",
+      from_role AS "fromRole", to_role AS "toRole"
     FROM console_account_events
-    WHERE account_id = $1 AND ($2::uuid IS NULL OR (occurred_at, id) < (
+    WHERE account_id = $1 AND kind = ANY($4::text[]) AND ${inRange('occurred_at', '$5', '$6')}
+    AND ($2::uuid IS NULL OR (occurred_at, id) < (
       SELECT occurred_at, id FROM console_account_events WHERE id = $2
     ))
     ORDER BY occurred_at DESC, id DESC LIMIT $3
-  `, [id, before, limit + 1]);
+  `, [id, before, limit + 1, kinds, from, to]);
   return rows;
 }
 
 export function accountManagement(pool) {
   return {
-    list: async () => (await pool.query(publicAccounts + ' WHERE NOT a.is_temporary ORDER BY a.email')).rows,
-    events: (id, before, limit) => events(pool, id, before, limit),
-    changeAccess: (actor, version, id, change) =>
-      withAdminMutation(pool, actor, version, id, (db, target, email) => changeAccess(db, target, email, change)),
-    resetPassword: (actor, version, id, expectedVersion, hash) =>
-      withAdminMutation(pool, actor, version, id, (db, target, email) => resetPassword(db, target, email, expectedVersion, hash)),
+    create: (actor, version, data, session) =>
+      withAdminMutation(pool, actor, version, null, session, (db, _, email) => createAccount(db, email, data, session)),
+    list: (query = new URLSearchParams(), time = new Date()) => list(pool, query, time),
+    setSessionPolicy: (actor, version, hours, viewer) =>
+      withAdminMutation(pool, actor, version, null, viewer, async db => {
+        await db.query('UPDATE console_session_policy SET hours=$1', [policyHours(hours, 'hours')]);
+        viewer.assertLive();
+        return { hours, options: hourOptions };
+      }),
+    revokeSessions: (actor, version, id, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, async (db, target, email) => {
+        if (target.id === actor) throw problem(403, '不能强制退出自己的账号。');
+        await db.query('SELECT id FROM console_accounts WHERE id=$1 FOR UPDATE', [id]);
+        const { rows } = await db.query('DELETE FROM console_sessions WHERE account_id=$1 RETURNING token_hash', [id]);
+        if (rows.length) await audit(db, id, 'sessions_revoked', email);
+        viewer.assertLive();
+        return rows;
+      }),
+    events: (id, before, limit, query = new URLSearchParams()) => events(pool, id, before, limit, query),
+    changeAccess: (actor, version, id, change, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, (db, target, email) => changeAccess(db, target, email, change)),
+    resetPassword: (actor, version, id, expectedVersion, hash, viewer) =>
+      withAdminMutation(pool, actor, version, id, viewer, (db, target, email) => resetPassword(db, target, email, expectedVersion, hash)),
   };
 }

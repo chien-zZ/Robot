@@ -13,7 +13,7 @@ function review(protocol, text, observed) {
   } };
   const action = { effect: 'staged_write', definition: { name: 'w', parameters: { type: 'object' } }, execute: assert.fail };
   const state = { protocol, candidate: { model: 'local' }, offered: new Map([['w', action]]), observed };
-  const options = { workSignal: new AbortController().signal, tasks: { actions: true }, generationBudget: { canReview: () => true } };
+  const options = { workSignal: new AbortController().signal, tasks: { actions: true }, generationBudget: { remainingGeneration: () => 3 } };
   return { client, state, options, inspect(goal) {
     assert.equal(requests.length, 1);
     const [{ body, purpose }] = requests;

@@ -300,6 +300,38 @@ export function formatLimitsSummary(limits, globalPolicy = null) {
   ].join(' · ');
 }
 
+function parseOAuthHourOptions(rawOptions, rawDefault) {
+  if (!Array.isArray(rawOptions) || !rawOptions.length) {
+    throw Error('MCP OAuth 有效期选项缺失或格式异常，请稍后重试。');
+  }
+  const seen = new Set();
+  const options = [];
+  for (const item of rawOptions) {
+    if (!item || typeof item !== 'object') {
+      throw Error('MCP OAuth 有效期选项缺失或格式异常，请稍后重试。');
+    }
+    const hours = item.hours;
+    const label = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!Number.isInteger(hours) || hours < 1 || !label || seen.has(hours)) {
+      throw Error('MCP OAuth 有效期选项缺失或格式异常，请稍后重试。');
+    }
+    seen.add(hours);
+    options.push({ hours, label });
+  }
+  if (!Number.isInteger(rawDefault) || !seen.has(rawDefault)) {
+    throw Error('MCP OAuth 默认有效期缺失或格式异常，请稍后重试。');
+  }
+  return { oauthHourOptions: options, defaultOAuthHours: rawDefault };
+}
+
+export function formatOAuthHours(hours, oauthHourOptions = []) {
+  const match = Array.isArray(oauthHourOptions)
+    ? oauthHourOptions.find(opt => opt.hours === hours)
+    : null;
+  if (match?.label) return match.label;
+  return Number.isInteger(hours) ? `${hours} 小时` : '—';
+}
+
 export async function listMcpServers(signal) {
   const data = await requestJson('/api/mcp', { signal });
   if (!Array.isArray(data?.servers)) {
@@ -309,6 +341,7 @@ export async function listMcpServers(signal) {
     servers: data.servers,
     defaults: parseServerDefaults(data.defaults),
     limitBounds: parseLimitBounds(data.limitBounds),
+    ...parseOAuthHourOptions(data.oauthHourOptions, data.defaultOAuthHours),
   };
 }
 

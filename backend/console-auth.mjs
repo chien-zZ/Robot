@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { hashPassword, passwordRule, validNewPassword, verifyPassword } from './account-password.mjs';
 import { validateDisplayName } from './account-profile.mjs';
 import { normalizeAccountEmail } from './console-accounts.mjs';
@@ -8,9 +8,11 @@ import { normalizeTemporaryCode } from './temporary-access.mjs';
 import { temporarySessionError } from './temporary-access-state.mjs';
 
 const minute = 60000;
-const sessionSeconds = 28800;
+const temporarySeconds = 28800;
 const unusedHash = `scrypt$v1$${'0'.repeat(32)}$${'0'.repeat(64)}`;
 const token = req => req.headers.cookie?.match(/(?:^|;\s*)robot_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+const digestToken = key => key && createHash('sha256').update(key).digest();
+const lookup = req => digestToken(token(req))?.toString('hex');
 export const credentialVersion = Symbol('credentialVersion');
 export const accountSession = Symbol('accountSession');
 const identity = ({ id, email, role }) => ({ id, email, role });
@@ -30,21 +32,37 @@ function cookie(req, res, value, seconds) {
 
 function sessionLiveness(now, sessionDeadline, temporary, remove) {
   const observers = new Set();
-  let timeout, reason;
+  let timeout, reason, watcher;
   const deadline = () => Math.min(sessionDeadline, temporary ? +temporary.expiresAt : Infinity);
   const expire = () => revoke(temporary && +temporary.expiresAt <= sessionDeadline ? 'expired' : 'session_expired');
   function schedule() {
     clearTimeout(timeout);
-    timeout = setTimeout(expire, Math.max(0, deadline() - now())).unref();
+    const remaining = Math.max(0, deadline() - now());
+    timeout = setTimeout(() => {
+      if (live()) schedule();
+    }, Math.min(remaining, 2147483647)).unref();
   }
   schedule();
+
+  // One passive database check per observed cookie, even with multiple subscribers.
+  function watch() {
+    if (temporary || watcher || !observers.size || reason) return;
+    const timer = watcher = setTimeout(async () => {
+      try { await viewer.check(); }
+      catch { revoke('revoked'); }
+      if (watcher !== timer) return;
+      watcher = undefined;
+      watch();
+    }, 250).unref();
+  }
 
   function revoke(why = 'logout') {
     if (reason) return;
     reason = why;
     clearTimeout(timeout);
+    clearTimeout(watcher);
     const ended = remove(reason);
-    for (const observer of observers) observer();
+    for (const observer of observers) observer(reason);
     observers.clear();
     return ended;
   }
@@ -61,9 +79,17 @@ function sessionLiveness(now, sessionDeadline, temporary, remove) {
       if (!live()) throw viewer.failure();
     },
     observe(observer) {
-      if (live()) observers.add(observer);
-      else observer();
-      return () => observers.delete(observer);
+      if (live()) {
+        observers.add(observer);
+        watch();
+      } else observer(reason);
+      return () => {
+        observers.delete(observer);
+        if (!observers.size) {
+          clearTimeout(watcher);
+          watcher = undefined;
+        }
+      };
     },
   };
   return { viewer, revoke, extend(expiresAt) {
@@ -74,49 +100,69 @@ function sessionLiveness(now, sessionDeadline, temporary, remove) {
   } };
 }
 
+function prepareSession(req, sessions, now) {
+  const value = randomBytes(32).toString('hex');
+  const previous = digestToken(token(req));
+  const previousTemporary = sessions.get(previous?.toString('hex'))?.temporary?.sessionId;
+  return { value, hash: digestToken(value), previous, previousTemporary, now };
+}
+
+async function revokeMissingSession(accounts, entry, db) {
+  // Transactional write checks already validated the account and hold its lock.
+  if (db) return entry.revoke('revoked');
+  const owner = await accounts.account(entry.id);
+  const active = owner?.status === 'active' && owner.credential_version === entry.version && !owner.is_temporary;
+  entry.revoke(active ? 'revoked' : 'account_revoked');
+}
+
 function sessionStore(accounts, now, temporaryAccess) {
   const sessions = new Map();
   const endedTemporary = new Map();
 
-  function capacity(req) {
-    for (const entry of sessions.values()) entry.viewer.live();
-    if (sessions.size >= 10000 && !sessions.has(token(req))) throw problem(503, '登录会话已满，请稍后重试');
-  }
-
-  function issue(req, res, account) {
-    capacity(req);
-    sessions.get(token(req))?.revoke('replaced');
-    const key = randomBytes(32).toString('hex');
-    const temporary = account.temporary;
-    const sessionDeadline = now() + sessionSeconds * 1000;
-    const liveness = sessionLiveness(now, sessionDeadline, temporary, reason => {
+  function track(key, account) {
+    const { temporary, id, credential_version: version } = account;
+    const deadline = temporary ? now() + temporarySeconds * 1000 : +account.deadline;
+    const entry = sessionLiveness(now, deadline, temporary, reason => {
       sessions.delete(key);
       if (!temporary) return;
-      endedTemporary.set(key, { reason, sessionDeadline });
+      endedTemporary.set(key, { reason, deadline });
       if (endedTemporary.size > 10000) endedTemporary.delete(endedTemporary.keys().next().value);
       const recorded = temporaryAccess.end(temporary.id, temporary.sessionId, reason);
       recorded.catch(() => {});
       return recorded;
     });
-    sessions.set(key, { id: account.id, version: account.credential_version ?? 0, temporary, ...liveness });
-    cookie(req, res, key, sessionSeconds);
-    return sessionIdentity(account, temporary);
+    if (!temporary) entry.viewer.check = async db => {
+      if (!await accounts.webSession(Buffer.from(key, 'hex'), now, false, db)) await revokeMissingSession(accounts, entry, db);
+      entry.viewer.assertLive();
+    };
+    Object.assign(entry, { id, version, temporary });
+    sessions.set(key, entry);
+    return entry;
+  }
+
+  async function issue(req, res, account, next) {
+    await sessions.get(next.previous?.toString('hex'))?.revoke('replaced');
+    track(next.hash.toString('hex'), account);
+    const seconds = account.temporary ? temporarySeconds : Math.ceil((+account.deadline - now()) / 1000);
+    cookie(req, res, next.value, seconds);
+    return sessionIdentity(account, account.temporary);
   }
 
   async function require(req, admin, recordActivity = true) {
-    const key = token(req);
-    const entry = sessions.get(key);
-    if (!entry) {
-      const ended = endedTemporary.get(key);
-      if (ended && ended.sessionDeadline >= now()) throw temporarySessionError(ended.reason);
-      endedTemporary.delete(key);
+    const key = lookup(req);
+    const ended = endedTemporary.get(key);
+    if (ended && ended.deadline >= now()) throw temporarySessionError(ended.reason);
+    endedTemporary.delete(key);
+    const current = sessions.get(key);
+    current?.viewer.assertLive();
+    const account = current?.temporary
+      ? await temporaryAccount(accounts, temporaryAccess, current, recordActivity)
+      : key && await accounts.webSession(Buffer.from(key, 'hex'), now, recordActivity);
+    if (!account) {
+      if (current) await revokeMissingSession(accounts, current);
       throw problem(401, '请登录账号');
     }
-    entry.viewer.assertLive();
-    const account = await accounts.account(entry.id);
-    await refreshTemporary(entry, recordActivity);
-    if (account?.status !== 'active' || Boolean(account.is_temporary) !== Boolean(entry.temporary) ||
-        entry.version !== (account.credential_version ?? 0)) await entry.revoke('revoked');
+    const entry = current ?? sessions.get(key) ?? track(key, account);
     entry.viewer.assertLive();
     if (admin && account.role !== 'admin') throw problem(403, '需要管理员权限');
     return Object.defineProperties(sessionIdentity(account, entry.temporary), {
@@ -125,26 +171,39 @@ function sessionStore(accounts, now, temporaryAccess) {
     });
   }
 
-  async function refreshTemporary(entry, recordActivity) {
-    if (!entry.temporary) return;
-    const state = await temporaryAccess.touch(entry.temporary.id, entry.temporary.sessionId, recordActivity);
-    if (!state || state.reason) await entry.revoke(state?.reason ?? 'revoked');
-    else entry.extend(state.expiresAt);
-  }
-
   function revokeOlder(id, version, reason) {
     for (const entry of sessions.values()) if (entry.id === id && entry.version < version) entry.revoke(reason);
   }
 
-  function updateTemporary({ accountId, version, reason, deadline }) {
-    if (version !== undefined) revokeOlder(accountId, version, reason);
-    if (deadline) for (const entry of sessions.values()) if (entry.id === accountId) entry.extend(deadline);
-  }
+  return { prepare: req => prepareSession(req, sessions, now), issue, require, revokeOlder,
+    updateTemporary({ accountId, version, reason, deadline }) {
+      if (version !== undefined) revokeOlder(accountId, version, reason);
+      if (deadline) for (const entry of sessions.values()) if (entry.id === accountId) entry.extend(deadline);
+    },
+    async signOut(actor, id) {
+      const rows = await accounts.revokeSessions(actor.id, actor[credentialVersion], id, actor[accountSession]);
+      for (const row of rows) sessions.get(row.token_hash.toString('hex'))?.revoke('revoked');
+      return { ok: true };
+    },
+    async logout(req, res) {
+      const key = lookup(req);
+      if (key && !sessions.get(key)?.temporary) await accounts.logout(Buffer.from(key, 'hex'));
+      await sessions.get(key)?.revoke();
+      cookie(req, res, '', 0);
+    },
+  };
+}
 
-  return { capacity, issue, require, revokeOlder, updateTemporary, async logout(req, res) {
-    await sessions.get(token(req))?.revoke();
-    cookie(req, res, '', 0);
-  } };
+async function temporaryAccount(accounts, temporaryAccess, entry, recordActivity) {
+  const account = await accounts.account(entry.id);
+  const state = await temporaryAccess.touch(entry.temporary.id, entry.temporary.sessionId, recordActivity);
+  if (!state || state.reason) await entry.revoke(state?.reason ?? 'revoked');
+  else entry.extend(state.expiresAt);
+  if (account?.status !== 'active' || !account.is_temporary || entry.version !== account.credential_version) {
+    await entry.revoke('revoked');
+  }
+  entry.viewer.assertLive();
+  return account;
 }
 
 function rateLimit(now, window, limits) {
@@ -165,14 +224,6 @@ function rateLimit(now, window, limits) {
 
 export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAccess } = {}) {
   const session = sessionStore(accounts, now, temporaryAccess);
-  const registration = registrationProof(now);
-  const issueProofLimit = rateLimit(now, minute, [120, 30]);
-  const verifyProofLimit = rateLimit(now, minute, [120, 30]);
-  const challenges = new Map();
-  const secret = randomBytes(32);
-  const digest = (email, code) => createHmac('sha256', secret).update(`${email}\0${code}`).digest();
-  const sendLimit = rateLimit(now, 10 * minute, [60, 12, 5]);
-  const verifyLimit = rateLimit(now, 10 * minute, [200, 30, 15]);
   const loginLimit = rateLimit(now, minute, [40, 10, 5]);
   const changeLimit = rateLimit(now, minute, [40, 10, 5]);
   let passwordWork = 0;
@@ -187,15 +238,17 @@ export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAcces
   return {
     require: session.require,
     logout: session.logout,
+    signOut: session.signOut,
+    sessionTime: () => new Date(now()),
     updateTemporary: session.updateTemporary,
     redeemTemporary: temporaryAccess && (async (req, res, data) => {
       const code = normalizeTemporaryCode(data.code);
       const lookup = code ? temporaryAccess.lookup(code) : null;
       loginLimit(req, lookup?.toString('hex') ?? 'invalid-pass');
-      session.capacity(req);
-      const account = lookup && await temporaryAccess.redeem(lookup, req, sessionSeconds);
+      const next = session.prepare(req);
+      const account = lookup && await temporaryAccess.redeem(lookup, req, temporarySeconds, db => accounts.admitTemporary(db, next));
       if (!account) throw problem(401, '通行证无效或已失效。', { code: 'TEMPORARY_ACCESS_INVALID' });
-      try { return session.issue(req, res, account); }
+      try { return await session.issue(req, res, account, next); }
       catch (error) {
         await temporaryAccess.end(account.temporary.id, account.temporary.sessionId, 'session_rejected');
         throw error;
@@ -205,8 +258,37 @@ export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAcces
     setDisplayName: accounts.setDisplayName,
     avatar: accounts.avatar,
     setAvatar: accounts.setAvatar,
+    async login(req, res, data) {
+      const email = normalizeAccountEmail(data.email);
+      loginLimit(req, email);
+      if (!email) throw problem(401, '邮箱或密码错误');
+      const next = session.prepare(req);
+      const account = await passwordJob(async () => {
+        const record = await accounts.credentials(email);
+        const matches = await verifyPassword(data.password, record?.password_hash ?? unusedHash);
+        return record && accounts.recordLogin(record.id, record.credential_version, matches, next);
+      });
+      if (!account) throw problem(401, '邮箱或密码错误');
+      return session.issue(req, res, account, next);
+    },
+    ...accountChanges(accounts, session, passwordJob, changeLimit),
+    ...registrationMethods(accounts, now, sendCode, passwordJob),
+  };
+}
+
+function accountChanges(accounts, session, passwordJob, changeLimit) {
+  return {
+    async createAccount(actor, { email, role = 'user', temporaryPassword, ...extra }) {
+      if (Object.keys(extra).length) throw problem(422, '仅可提交邮箱、角色和临时密码。');
+      const address = normalizeAccountEmail(email);
+      if (!address) throw problem(422, '请输入有效的电子邮箱地址。', { field: 'email' });
+      if (!['user', 'admin'].includes(role)) throw problem(422, '请选择有效的角色。', { field: 'role' });
+      if (!validNewPassword(temporaryPassword)) throw problem(422, passwordRule, { field: 'temporaryPassword' });
+      const hash = await passwordJob(() => hashPassword(temporaryPassword));
+      return accounts.create(actor.id, actor[credentialVersion], { email: address, role, hash }, actor[accountSession]);
+    },
     async changeAccess(actor, id, change) {
-      const { user, version } = await accounts.changeAccess(actor.id, actor[credentialVersion], id, change);
+      const { user, version } = await accounts.changeAccess(actor.id, actor[credentialVersion], id, change, actor[accountSession]);
       if (version !== undefined) session.revokeOlder(id, version);
       return user;
     },
@@ -216,7 +298,7 @@ export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAcces
         const record = await accounts.password(id);
         if (!record) throw problem(404, '账号不存在。');
         const hash = await hashPassword(temporaryPassword);
-        const version = await accounts.resetPassword(actor.id, actor[credentialVersion], id, record.credential_version, hash);
+        const version = await accounts.resetPassword(actor.id, actor[credentialVersion], id, record.credential_version, hash, actor[accountSession]);
         session.revokeOlder(id, version);
       });
     },
@@ -234,25 +316,27 @@ export function accountAuth(accounts, sendCode, { now = Date.now, temporaryAcces
           throw problem(422, '新密码不能与临时密码相同。', { field: 'newPassword' });
         }
         const hash = await hashPassword(data.newPassword);
-        const updated = await accounts.updatePassword(account.id, record.credential_version, hash);
+        const updated = await accounts.updatePassword(account.id, record.credential_version, hash, account[accountSession]);
         if (!updated) throw problem(409, '密码已更改，请重新登录。');
         return updated;
       });
       session.revokeOlder(account.id, updated.credential_version);
-      session.logout(req, res);
+      await session.logout(req, res);
     },
-    async login(req, res, data) {
-      const email = normalizeAccountEmail(data.email);
-      loginLimit(req, email);
-      if (!email) throw problem(401, '邮箱或密码错误');
-      const account = await passwordJob(async () => {
-        const record = await accounts.credentials(email);
-        const matches = await verifyPassword(data.password, record?.password_hash ?? unusedHash);
-        return record && accounts.recordLogin(record.id, record.credential_version, matches);
-      });
-      if (!account) throw problem(401, '邮箱或密码错误');
-      return session.issue(req, res, account);
-    },
+  };
+}
+
+function registrationMethods(accounts, now, sendCode, passwordJob) {
+  const registration = registrationProof(now);
+  const issueProofLimit = rateLimit(now, minute, [120, 30]);
+  const verifyProofLimit = rateLimit(now, minute, [120, 30]);
+  const challenges = new Map();
+  const secret = randomBytes(32);
+  const digest = (email, code) => createHmac('sha256', secret).update(`${email}\0${code}`).digest();
+  const sendLimit = rateLimit(now, 10 * minute, [60, 12, 5]);
+  const verifyLimit = rateLimit(now, 10 * minute, [200, 30, 15]);
+
+  return {
     registrationChallenge(req) {
       issueProofLimit(req);
       return registration.issue();

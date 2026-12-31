@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, fp, json, makeServer, makeTools, mountAdmin, tick,
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, fp, json, makeServer, makeTools, mountAdmin, tick,
 } from './mcp-helpers.mjs';
 
 function makeGuardFetch(server, custom, onSave) {
@@ -14,7 +15,12 @@ function makeGuardFetch(server, custom, onSave) {
       if (handled) return handled;
       if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
-      if (url === '/api/mcp') return json({ servers: [current], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+      if (url === '/api/mcp') {
+        return json({
+          servers: [current], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+          oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+        });
+      }
       if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
       if (url.endsWith('/tools')) return json({ revision: current.revision, tools: makeTools() });
       if (url.endsWith('/metrics')) return json({ records: [] });

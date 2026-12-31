@@ -3108,6 +3108,171 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 检查：提交前两项静态检查按 HEAD 比较，报告经单独批准的两处旧迁移改写。未调整检查器或质量基线。
 - 回退：仅还原清理可先核对第二笔提交的反向差异。包含本地规划和归档的完整工作区差异见 tmp/web-only-1925/implementation.patch，先用 git apply -R --check 核对。勿同时应用两种回退。
 
+## 首页公开展示更新准备
+- 时间：2026-12-30 13:45 +08:00
+- 分支：feature/showcase-refresh
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68
+- 目标：更新功能介绍、对话测试案例、截图和修复历史。
+- 关键决策：独立工作区保留原有改动，沿用三视图，内部编号仅供关联。
+- 结果：已形成计划草案，等待实施确认。
+- 改动文件：_bmad-output/forge-showcase-refresh/、_bmad-output/plan-showcase-refresh.md、handoff.md
+- 证据：git log、现有展示数据与测试、近期交接记录。
+- 影响：仅规划，未改变公开页面。
+- 遗留：前端委派、截图审核、构建与测试。
+
+## 公开首页更新与对话案例验收
+- 时间：2026-12-30 14:17 +08:00
+- 分支：feature/showcase-refresh
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68
+- 目标：公开展示近期功能、详细对话和有时间依据的修复历史。
+- 关键决策：Antigravity 额度耗尽后，用户明确授权本次由编排端接手前端。复用原有组件与放大预览，区分演示和实测。
+- 结果：24 项功能、22 组案例、41 条历史。新增 6 张演示图，修正评审发现的时间归属、授权前提与复测限制。
+- 改动文件：frontend/src/showcase-{assets.json,cases-extra.js,cases.css,data.js,history.css,history.jsx,recent.js,ui.jsx,updates.js}、frontend/src/showcase.css
+- 改动文件：frontend/tests/{public-header,showcase,showcase-media}.test.mjs、_bmad-output/plan-showcase-refresh.md、handoff.md
+- 证据：PowerShell 7，cd frontend && npm run build && npm test，退出码 0。日志 tmp/build.log、tmp/test-final.log，末十行如下。
+✔ 旧审核保留已知判定，缺项不推断派发、修正次数或操作结果 (19.2583ms)
+✔ 仅显示已知审核元数据，未知键值、正文入口、引用、候选编号及密钥不进入 DOM (35.0982ms)
+ℹ tests 263
+ℹ suites 0
+ℹ pass 263
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 66710.782
+- 证据：node tmp/showcase-refresh/check.mjs 退出码 0。截图 tmp/showcase-refresh/evidence/view-*.png。宽度 320、375、768、1366，检查入口、文字、弹图和返回。
+- 证据：python scripts/check_quality.py 退出码 0，696 个源文件，0 个问题。git diff --check 退出码 0。
+- 影响：仅公开前端展示，无真实业务模型调用。可用 git apply -R tmp/showcase-refresh/frontend.patch 撤销前端变更。
+- 遗留：早期无具体时刻的记录按日期展示。未提交、未推送。
+
+## 2026-12-30 通用权限与答复审核
+- 时间：2026-12-30 20:40
+- 分支：feature/permission-aware-review（独立工作目录）
+- 基线：4dc5ec65a14f871ea4fc756d43798e1db3399f68，账号管理
+- 目标：当外部服务只能查询时正常解释未保存原因，保留安全拒绝和操作确认。
+- 关键决策：按服务、授权和真实回执区分能力与执行结果，最多一次无工具修正，结果不明先核对。未扩展公开接口。
+- 结果：两次真实模型测试均说明未保存，模拟客户版本不变。最终后端 27 项、前端构建和 264 项通过。独立审查 11 项已处理。
+- 改动文件：backend/ 下 MCP、审核、问答与完成核对模块，backend/tests/ 定向用例及调度，docs/local-console.md。
+- 改动文件：frontend/src/ 下聊天、操作卡和授权列表及样式，frontend/tests/mcp-guidance.test.mjs，_bmad-output/ 本轮计划及报告，handoff.md。
+- 证据：tmp/delegate/permission-final-host-backend.log、20261230-203849-911767-host-frontend.log，frontend/tmp/permission-review-*.png。
+- 证据：_bmad-output/forge-permission-review/live-replay.md。测试中知识库启动曾超时，另一次触及总限时，已调整调度及无用登录，未放宽时限。
+- 影响：仅临时库执行迁移，按授权用已配置模型和虚构资料复测。日常服务未切换，未提交或推送。
+- 回退：独立目录核对 git apply --check -R tmp/delegate/permission-final.patch 后按需反向应用，保留测试证据。
+- 遗留：历史草稿未采集，无法复原原审核逐字内容。真实模型输出有随机性。
+
+## 通用权限审核分支交付
+- 时间：2026-12-30 20:43
+- 分支：feature/permission-aware-review
+- 基线：4dc5ec6，目标 main，合入上游 4bc4fdd
+- 目标：按用户要求提交、推送本轮改造并向 main 提交合并请求。
+- 关键决策：保留两边的交接记录，运行日志和本地复测资料不发布。
+- 结果：分开提交测试调度、审核及回归、前端引导，准备推送评审。
+- 改动文件：沿用上一条记录所列源码、测试和说明，本次追加 handoff.md。
+- 证据：提交 c552259、f315493、94d2c62 及上一轮测试记录。
+- 影响：只推送功能分支，不直接修改 main 或部署服务。
+- 遗留：合并请求以远端状态为准。
+
+### 最终交付审核开关
+- 时间：2026-12-30 21:41
+- 分支：feature/review-toggle（独立工作树）
+- 基线：origin/main 4bc4fdd63e9c1c1e05fd7f9545bbd4a0a1139ec3
+- 目标：允许管理员关闭成稿审核与复审，保留回复、历史、追踪和程序校验。
+- 关键决策：默认开启。两种状态均由生成模型负责意图、清单、自检、修复及改写。关闭显示“按配置跳过”。
+- 〔已否决〕直接移除审核回调会丢失证据和交付校验。保留共同链路，只跳过审核派发，绑定本轮最终正文。
+- 结果：主机后端 27 项通过，含 Node 2500 项通过、3 项外部服务跳过。前端构建和 279 项测试通过。独立评审 10 项已处理。
+- 改动文件：backend/ 模型设置、路由、额度、任务、审核、证据、评测与测试，frontend/src/、frontend/tests/、docs/local-console.md、_bmad-output/ 审核开关记录、handoff.md。全量路径见 tmp/review-toggle-paths.txt。
+- 证据：tmp/delegate/20261230-212737-048243-host-backend.log、tmp/delegate/20261230-213945-707450-host-frontend.log、tmp/review-toggle-screenshots/、tmp/review-toggle-screenshots-r2/。命令和末尾输出见 _bmad-output/plan-review-toggle.md。
+- 影响：管理台保存后新回合生效。意图和清单占生成额度，原模型池与历史记录保留。可在本工作树用 git apply -R tmp/review-toggle-final.patch 回退。
+- 遗留：仅使用合成数据和本地模型替身。未改实际部署开关、未提交、未推送。
+
+### 审核开关分支交付
+- 时间：2026-12-30 21:56
+- 分支：feature/review-toggle
+- 基线：功能提交 d8c38f8，同步 origin/main eeddb6da400af56353205236589146086814c253
+- 目标：提交审核开关并向主线发起合并请求。
+- 关键决策：保留主线的权限审核逻辑与双方交接记录，本机工作记录不随代码发布。
+- 结果：主线合并后串行验收，后端 27 项通过，含 Node 2507 项通过、3 项跳过。前端构建成功，282 项通过。
+- 改动文件：handoff.md，其他合并内容来自主线。
+- 证据：tmp/delegate/pr-serial-host-backend.log、tmp/delegate/pr-serial-host-frontend.log，均退出 0。
+- 影响：推送功能分支并申请合入 main，保持部署设置不变。
+- 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。
+
+## 统一登录后的聊天入口
+- 时间：2026-12-31 09:39
+- 分支：feature/chat-first（独立工作树）
+- 基线：本地 main 5a1b8369cd7d2d2db4c7501e8eef85772436cc5a
+- 目标：所有角色完成登录后进入聊天页，按权限提供后台入口。
+- 关键决策：〔已否决〕按角色自动跳转会让新角色重复配置落点。复用会话与菜单，保留已登录 /admin 直达和受限演示入口。
+- 结果：正式管理员菜单可进后台，普通用户直达被拒，保留强制改密。未配置聊天地址时显示提示。
+- 改动文件：frontend/src/{app.js,auth-form.js,auth.js,chat.js,site-header.jsx,temporary-access.js}
+- 改动文件：frontend/tests/{auth,card-preview,chat-first-signin,chat-travel-isolation,model,public-header}.test.mjs
+- 改动文件：README.md、docs/local-console.md、_bmad-output/{forge-chat-first/,plan-chat-first.md}、handoff.md
+- 证据：tmp/delegate/20261231-093321-522990-host-frontend.log，构建及 261 项测试通过。命令及接口结果见计划。
+- 证据：frontend/tmp/chat-first-verify/ 共 12 张，桌面与窄屏已目检，未见新增换行、硬边框或内滚动框。
+- 影响：未修改后端及数据库。使用内存账号数据验证真实 HTTP 登录与管理接口，撤权后返回 403。
+- 回退：在本工作树执行 git apply -R --check tmp/delegate/chat-first-final.patch，核对后去掉 --check 执行。
+- 遗留：未跑真实数据库集成，未部署、提交或推送。
+
+## 同步主分支并提交聊天入口变更
+- 时间：2026-12-31 11:39
+- 分支：feature/chat-first
+- 基线：功能提交 a1d2a43，同步 origin/main 43384f1
+- 目标：按用户要求提交、推送功能分支并向 main 提交 PR。
+- 关键决策：合并远端 main，按时间保留双方交接记录。
+- 结果：合并后前端构建成功，285 项测试全部通过。
+- 改动文件：handoff.md 手动解决追加冲突，其余由 Git 自动合并。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/chat-first-pr-test.log。
+- 影响：仅推送功能分支。回退建议在合入后使用平台回退 PR。
+- 遗留：合入状态以 Gitee 为准。
+
+## 2026-12-31 09:09 登录鉴权统一需求
+- 时间：2026-12-31 09:09
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b（origin/main）
+- 目标：网页会话持久化、在线管理、按应用设置 OAuth 期限。
+- 关键决策：独立工作树，复用现有账号校验与审计，网页登录全局统一，应用分别配置。
+- 结果：完成需求记录和开发计划，等待计划与临时测试库升级授权。
+- 改动文件：_bmad-output/forge-auth-session-policy/{forge-auth-session-policy.md,forge-report.html}、_bmad-output/plan-auth-session-policy.md、handoff.md
+- 证据：git rev-parse HEAD 对应基线，backend/mcp-connections.mjs 第 132 行直接使用提供方期限。
+- 影响：仅规划文件，未改动原工作树业务文件或数据库。
+- 遗留：实现和测试尚未开始，主线不含原工作树的授权续期改动。
+
+## 登录鉴权与个人应用授权
+- 时间：2026-12-31 10:51
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：持久登录、在线状态、强制下线、每个应用的 OAuth 有效期与续期。
+- 关键决策：网页登录默认 168 小时，应用授权默认 720 小时，改动仅影响后续签发。临时通行证保持原样。
+- 结果：后端 27 项、知识库 271 项、前端 289 项通过。修复停用后恢复旧登录、跨进程流、密码修改并发与授权续期。
+- 改动文件：backend/ 会话、账号、MCP、迁移 0028 和 0029、知识库版本及测试，frontend/src/ 与 tests/，docs/local-console.md，计划和本记录。
+- 证据：tmp/delegate/ 下 103911 后端、095357 知识库、105001 前端主机日志，tmp/auth-session-policy-ui/ 截图，tmp/auth-session-policy.diff 完整改动。
+- 影响：首次升级需重新登录。仅在一次性数据库测试迁移。未修改部署环境、全局指纹脚本或审批配置，未提交或推送。
+- 遗留：真实 CRM 续期取决于服务方。浏览器验收使用模拟数据。跨进程活动订阅每 250 毫秒核对一次。回退代码前保留新增数据库记录。
+
+## 登录鉴权分支发布前验收
+- 时间：2026-12-31 11:46
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：同步最新主线，验收后提交并推送功能分支，申请合入 main。
+- 关键决策：远端主线与开发基线一致，无冲突。仅发布功能分支，保留原工作区。
+- 结果：主机串行复验后端 27 项、知识库 271 项、前端构建和 289 项测试均通过。
+- 改动文件：本轮追加 handoff.md，提交范围为前述鉴权实现、测试、迁移、文档与需求记录。
+- 证据：tmp/delegate/pr-20261231-113638-host-{backend,knowledge,frontend}.log 均退出 0。
+- 影响：仅测试库运行迁移，未操作部署库。首次升级需重新登录。
+- 遗留：合并与部署由后续流程处理。
+
+## 同步聊天优先登录与会话管理
+- 时间：2026-12-31 12:18
+- 分支：feature/auth-session-policy
+- 基线：8836b61 合并 origin/main 74e13cf
+- 目标：消除 PR !7 与主线的登录入口冲突。
+- 关键决策：保留主线聊天优先与按角色显示后台入口，同时接回普通账号和临时通行证的会话监测。
+- 结果：前端构建和 293 项测试通过，含身份切换、强制改密和撤权回归。保留双方交接记录。
+- 改动文件：frontend/src/app.js、frontend/src/chat.js、frontend/tests/auth-session-policy.test.mjs、docs/local-console.md、handoff.md，其余来自主线。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/20261231-121555-717359-host-frontend.log 与 tmp/auth-session-policy-ui/merge-*.png。
+- 影响：仅更新 PR !7 的源分支，后端与 8836b61 相同，沿用此前主机结果。
+- 遗留：未执行合入主线或部署。
+
 ## 2026-12-31 10:34 MCP 服务主要职责
 - 时间：2026-12-31 10:34
 - 分支：feature/mcp-responsibilities（独立工作树）
@@ -3131,3 +3296,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：逐题结果见上述计划，tmp/delegate/20261231-114940-472371-host-backend.log，tmp/mcp-prompt-combined.patch 可反向应用。
 - 影响：现有职责未批量重写，无数据库变更。模型请求携带更详细的选工具指引。
 - 遗留：小样本单次运行，可能多调或误用关联单号。未操作实际业务系统。
+
+## 2026-12-31 13:16 同步主分支并解决 MCP 职责合并冲突
+- 时间：2026-12-31 13:16
+- 分支：feature/mcp-responsibilities
+- 基线：d82019070ef1cb152b87f07885ca1406c7d8d75a 合入 origin/main 8bfa40c0b927415a65fdafa176c2d9e191e33f51
+- 目标：消除 PR !8 的 17 个文件冲突并保留两侧功能。
+- 关键决策：新增 0030_mcp_and_sessions 汇合两条迁移路径，不重写旧脚本。保留职责目录、授权续期、权限提示、个人授权时长及生成池分工。
+- 结果：按原有调度复测，后端 29 项、知识库 271 项、前端构建和 300 项测试通过。临时调度改动已撤回。
+- 改动文件：后端 MCP、模型路由、迁移图与测试，前端 MCP 表单、详情、测试，docs/local-console.md 和 handoff.md。完整清单见本次合并提交。
+- 证据：tmp/delegate/20261231-130940-465051-host-{backend,knowledge}.log，tmp/mcp-merge-verify/recheck-host-frontend-final.log 和同目录桌面及窄屏截图。
+- 影响：仅同步功能分支。迁移验证使用隔离库，未修改部署数据库。
+- 遗留：PR 等待审核和合入。

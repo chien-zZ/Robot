@@ -13,13 +13,13 @@ import {
 import { createActionController } from './chat-action.js';
 import { createStreamController } from './chat-stream-controller.js';
 import {
-  createInitialUiState, pollChatReminders, preferredThreadId, writeHashThreadId,
+  createChatSessionMonitors, createInitialUiState, pollChatReminders, preferredThreadId, writeHashThreadId,
 } from './chat-session-helpers.js';
 import { consumeMcpReturn } from './mcp-return.js';
 import { CHAT_GLYPHS, renderDurableHistory } from './chat-transcript.js';
 import { createTravelDemoProxy } from './chat-travel-host.js';
 import {
-  authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isTemporaryAccount, isTemporaryAuthError,
+  adminConsoleCrossEntry, authErrorReason, isTemporaryAccount, isTemporaryAuthError,
 } from './temporary-access.js';
 
 const POLL_INTERVAL_MS = 1500;
@@ -76,7 +76,7 @@ const leaveUnauthorized = err => leaveChat({
   error: authErrorReason(err),
 });
 
-const tempMonitor = createTemporarySessionMonitor({
+const sessionMonitors = createChatSessionMonitors({
   getAccount: () => currentAccount,
   fetchSession,
   onRefresh: fresh => {
@@ -252,7 +252,7 @@ function resetSessionState() {
   threadsController?.abort();
   threadsController = null;
   stopPollTimer();
-  tempMonitor.stop();
+  sessionMonitors.stop();
   accountCtrl.abort();
   citationCtrl.abort();
   shownReminders.clear();
@@ -533,12 +533,12 @@ function enterChat(account, config = {}) {
   const epoch = sessionEpoch;
   authGate?.showApp();
   const isTemp = isTemporaryAccount(account);
-  const crossEntry = isDemoAdmin(account) && config?.adminUrl ? { label: '打开演示管理台', href: config.adminUrl } : null;
+  const crossEntry = adminConsoleCrossEntry(account, config);
   const travelDemo = !isTemp && config?.travelDemo === true;
   const { threadId, ...callback } = consumeMcpReturn(isTemp ? null : account.id);
   syncUi({ account, travelDemo, travelExt: null, tempNowMs: Date.now(), crossEntry, pendingThreadId: threadId, ...callback });
   if (travelDemo) travelCtrl.activate(epoch);
-  if (isTemp) tempMonitor.start();
+  sessionMonitors.start(account);
   accountCtrl.loadProfile(epoch);
   const citationReq = parseCitationLocation(location.search);
   syncWorkspaceSurface(Boolean(citationReq));
@@ -550,18 +550,16 @@ function enterChat(account, config = {}) {
   if (!reminderTimer) reminderTimer = setInterval(checkReminders, 2000);
 }
 
+const handleAuthenticatedSession = (account, config) => (
+  account?.mustChangePassword ? requirePasswordChange(account) : enterChat(account, config)
+);
+
 const authGate = loginHost ? createSessionGate({
   loginEl: loginHost,
   appEl: chatShell || chatMain,
   confirmSession: () => new URLSearchParams(location.search).has('mcpReturn'),
-  onSession: (account, config) => (account?.mustChangePassword ? requirePasswordChange(account) : enterChat(account, config)),
-  onAuthenticated: (account, config) => {
-    if (account?.mustChangePassword) return requirePasswordChange(account);
-    if (account.role === 'admin' && config.adminUrl && !parseCitationLocation(location.search)) {
-      return navigateExternal(config.adminUrl);
-    }
-    enterChat(account, config);
-  },
+  onSession: handleAuthenticatedSession,
+  onAuthenticated: handleAuthenticatedSession,
   onUnauthenticated: (notice, _cfg, reason) => leaveChat(
     isTemporaryAuthError(reason) ? { mode: 'pass', error: reason.message } : { notice },
   ),

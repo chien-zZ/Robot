@@ -107,8 +107,8 @@ function correctionAvailable(state, options, kind, reason = kind) {
   record('task.plan', 'rejected', { attempt: state.attempt, reason });
   if (!options.tasks?.actions || !state.decisionOffers.has(changeProposalName) || state.calculations ||
       state.revoked || state.uncertainWrite || state.writeFailure || workSignal.aborted || loop.exhausted() ||
-      state.round + 1 >= loop.policy.toolBatches || generationBudget?.canGenerateWithFollowup() === false ||
-      generationBudget?.canReview(3) === false || loop.policy.invalidArgumentsPerTool < 2) return false;
+      state.round + 1 >= loop.policy.toolBatches || generationBudget?.canGenerateWithFollowup(2) === false ||
+      loop.policy.invalidArgumentsPerTool < 2) return false;
   const sent = state.corrections ??= new Set();
   if (sent.has(kind) || sent.size >= loop.policy.invalidArgumentsPerTool) return false;
   sent.add(kind);

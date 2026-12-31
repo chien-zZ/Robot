@@ -1,5 +1,7 @@
-import { button } from './ui.js';
-import { createSessionGate, fetchSession, isAdminPath, logoutSession, navigateExternal } from './auth.js';
+import { button, renderRefreshLabel } from './ui.js';
+import {
+  createSessionGate, createSessionMonitor, fetchSession, isAdminPath, logoutSession, navigateExternal,
+} from './auth.js';
 import { createAccountController, EMPTY_PROFILE } from './account-controller.js';
 import { mountAdminChrome } from './admin-chrome.jsx';
 import { knowledge } from './knowledge.js';
@@ -11,7 +13,7 @@ import { smtp } from './smtp.js';
 import { traces } from './traces.js';
 import { demoOverview, renderDemoForbidden } from './demo-overview.js';
 import {
-  authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isRegularAdmin,
+  adminConsoleCrossEntry, authErrorReason, createTemporarySessionMonitor, isDemoAdmin, isRegularAdmin,
   isSameSessionIdentity, isTemporaryAccount, isTemporaryAuthError,
 } from './temporary-access.js';
 
@@ -71,6 +73,7 @@ function setNavOpen(open, { restoreFocus = false } = {}) {
 
 function resetGate() {
   generation++;
+  restoreRefreshButton();
   setNavOpen(false);
 }
 
@@ -84,6 +87,13 @@ const tempMonitor = createTemporarySessionMonitor({
   onIdentityChange: fresh => routeForAccount(fresh),
   onTick: nowMs => syncChrome({ tempNowMs: nowMs }),
   onExpired: err => login(authErrorReason(err), '', { mode: 'pass' }),
+});
+
+const sessionMonitor = createSessionMonitor({
+  getAccount: () => currentAccount,
+  fetchSession,
+  onIdentityChange: fresh => routeForAccount(fresh),
+  onExpired: err => login(authErrorReason(err), '', { mode: isTemporaryAuthError(err) ? 'pass' : 'login' }),
 });
 
 const accountCtrl = createAccountController({
@@ -135,6 +145,7 @@ function clearAccountSession() {
   sessionEpoch += 1;
   clearLibraryClipboard();
   tempMonitor.stop();
+  sessionMonitor.stop();
   accountCtrl.abort();
   currentAccount = null;
   syncChrome({
@@ -159,36 +170,75 @@ function login(message = '', notice = '', { keepHash = true, email = '', focus =
   authGate.showLogin({ error: message, notice, email, focus, mode });
 }
 
-async function routeForAccount(account, config = authGate.getConfig()) {
-  if (account?.mustChangePassword) {
-    resetGate();
+function showPasswordChangeGate(account) {
+  resetGate();
+  clearAccountSession();
+  currentAccount = account;
+  return authGate.showPasswordChange({
+    account,
+    onSuccess: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
+    onExpired: message => login(message),
+  });
+}
+
+function resetAccountViewState() {
+  resetGate();
+  sessionEpoch += 1;
+  clearLibraryClipboard();
+  tempMonitor.stop();
+  sessionMonitor.stop();
+  accountCtrl.abort();
+  $('#view')?.replaceChildren();
+  const notice = $('#notice');
+  if (notice) {
+    notice.textContent = '';
+    delete notice.dataset.tone;
+  }
+}
+
+function syncSignedInNoticeChrome(account, sameAccount, crossEntry) {
+  syncChrome({
+    sessionKey: sessionEpoch,
+    account,
+    ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
+    activeModal: null,
+    loggingOut: false,
+    showNavToggle: false,
+    brandTag: '',
+    tempNowMs: Date.now(),
+    crossEntry,
+  });
+  if (isTemporaryAccount(account)) tempMonitor.start();
+  else sessionMonitor.start();
+  if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
+}
+
+function landInChatOrNotice(account, config = authGate.getConfig()) {
+  if (account?.mustChangePassword) return showPasswordChangeGate(account);
+  resetGate();
+  if (config.chatUrl) {
     clearAccountSession();
-    currentAccount = account;
-    return authGate.showPasswordChange({
-      account,
-      onSuccess: email => login('', '密码已修改，请使用新密码重新登录。', { keepHash: false, email, focus: 'password' }),
-      onExpired: message => login(message),
-    });
+    return navigateExternal(config.chatUrl);
   }
   const sameAccount = isSameSessionIdentity(currentAccount, account);
-  if (!sameAccount) {
-    resetGate();
-    sessionEpoch += 1;
-    clearLibraryClipboard();
-    tempMonitor.stop();
-    accountCtrl.abort();
-    $('#view')?.replaceChildren();
-    const notice = $('#notice');
-    if (notice) {
-      notice.textContent = '';
-      delete notice.dataset.tone;
-    }
-  }
+  if (!sameAccount) resetAccountViewState();
+  currentAccount = account;
+  syncSignedInNoticeChrome(account, sameAccount, adminConsoleCrossEntry(account, config));
+  return authGate.showNotice({
+    eyebrow: '已登录', heading: '当前账号已登录', account,
+    subtitle: '当前站点未提供网页对话跳转地址，请直接打开网页对话地址，或退出后切换账号。',
+  });
+}
+
+async function routeForAccount(account, config = authGate.getConfig()) {
+  if (account?.mustChangePassword) return showPasswordChangeGate(account);
+  if (!isAdminPath()) return landInChatOrNotice(account, config);
+  const sameAccount = isSameSessionIdentity(currentAccount, account);
+  if (!sameAccount) resetAccountViewState();
   currentAccount = account;
   if (canUseAdminConsole(account)) {
     const demo = isDemoAdmin(account);
     syncNavForAccount(account);
-    if (!isAdminPath()) window.history?.pushState(null, '', '/admin' + location.hash);
     syncChrome({
       sessionKey: sessionEpoch,
       account,
@@ -201,36 +251,15 @@ async function routeForAccount(account, config = authGate.getConfig()) {
       crossEntry: demo && config.chatUrl ? { label: '前往网页对话', href: config.chatUrl } : null,
     });
     if (demo) tempMonitor.start();
+    else sessionMonitor.start();
     if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
     return load();
   }
   resetGate();
-  if (!isAdminPath() && config.chatUrl) {
-    clearAccountSession();
-    return navigateExternal(config.chatUrl);
-  }
-  syncChrome({
-    sessionKey: sessionEpoch,
-    account,
-    ...(sameAccount ? {} : { profile: { ...EMPTY_PROFILE }, profileState: 'idle', profileError: '' }),
-    activeModal: null,
-    loggingOut: false,
-    showNavToggle: false,
-    brandTag: '',
-    tempNowMs: Date.now(),
-    crossEntry: null,
-  });
-  if (isTemporaryAccount(account)) tempMonitor.start();
-  if (!sameAccount || chromeState.profileState === 'idle') accountCtrl.loadProfile(sessionEpoch);
-  if (isAdminPath()) {
-    return authGate.showNotice({
-      eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
-      subtitle: '管理台仅限管理员账号或演示管理员通行证访问。你可以前往网页对话，或退出后切换身份登录。',
-    });
-  }
-  authGate.showNotice({
-    eyebrow: '已登录', heading: '当前账号已登录', account,
-    subtitle: '普通账号与访客通行证可使用网页对话。当前站点未提供对话跳转地址，请直接打开网页对话地址或退出切换账号。',
+  syncSignedInNoticeChrome(account, sameAccount, null);
+  return authGate.showNotice({
+    eyebrow: '权限受限', heading: '无权访问管理台', account, chatUrl: config.chatUrl, allowRecheck: true,
+    subtitle: '管理台仅限管理员账号或演示管理员通行证访问。你可以前往网页对话，或退出后切换身份登录。',
   });
 }
 
@@ -244,10 +273,10 @@ const authGate = createSessionGate({
   loginEl: $('#login'),
   appEl: $('#shell'),
   onSession: routeForAccount,
-  onAuthenticated: routeForAccount,
+  onAuthenticated: landInChatOrNotice,
   onUnauthenticated: (notice, _cfg, reason) => {
     if (isTemporaryAuthError(reason)) return login(reason.message, '', { mode: 'pass' });
-    return login('', notice || (isAdminPath() ? '请先登录管理员账号以访问管理台。' : ''));
+    return login('', notice || (isAdminPath() ? '请先登录；管理员登录后可从右上角个人菜单进入管理后台。' : ''));
   },
   onLogout: handleLogout,
 });
@@ -283,10 +312,74 @@ async function fail(error, token = generation) {
   notice.append(' ', button('重试', load));
 }
 
-function pageContext({ view, pageActions, fresh, token, demo }) {
+const refreshBtn = $('#refresh');
+renderRefreshLabel(refreshBtn);
+let activeRefreshHandler = null;
+
+function setRefreshDescribedBy(id) {
+  if (!refreshBtn) return;
+  if (id) refreshBtn.setAttribute('aria-describedby', id);
+  else refreshBtn.removeAttribute('aria-describedby');
+}
+
+function restoreRefreshButton() {
+  const bar = $('#page-bar');
+  const tools = $('#page-bar-tools');
+  activeRefreshHandler = null;
+  document.documentElement?.style.removeProperty('--model-sticky-clearance');
+  if (refreshBtn && tools) {
+    refreshBtn.hidden = false;
+    refreshBtn.disabled = false;
+    refreshBtn.type = 'button';
+    refreshBtn.classList.remove('is-docked');
+    setRefreshDescribedBy('title');
+    if (refreshBtn.parentElement !== tools) tools.prepend(refreshBtn);
+  }
+  if (bar) delete bar.dataset.refreshDocked;
+}
+
+function pageContext({ view, pageActions, pageNav, fresh, token, demo }) {
   const failForToken = error => fail(error, token);
+  const dockRefresh = (target, { prepend = false, describedBy = '' } = {}) => {
+    if (!fresh() || !refreshBtn || !target) return;
+    const bar = $('#page-bar');
+    refreshBtn.hidden = false;
+    refreshBtn.type = 'button';
+    refreshBtn.classList.add('is-docked');
+    setRefreshDescribedBy(describedBy);
+    if (prepend) target.prepend(refreshBtn);
+    else target.append(refreshBtn);
+    if (bar) bar.dataset.refreshDocked = 'true';
+  };
+  const setRefreshHidden = hidden => {
+    if (!fresh() || !refreshBtn) return;
+    refreshBtn.hidden = Boolean(hidden);
+  };
+  const setRefreshHandler = handler => {
+    if (!fresh()) return;
+    activeRefreshHandler = typeof handler === 'function' ? handler : null;
+  };
+  const setRefreshBusy = busy => {
+    if (!fresh() || !refreshBtn) return;
+    refreshBtn.disabled = Boolean(busy);
+  };
+  const undockRefresh = ({ hidden = false } = {}) => {
+    if (!fresh()) return;
+    const tools = $('#page-bar-tools');
+    const bar = $('#page-bar');
+    if (refreshBtn && tools) {
+      refreshBtn.hidden = hidden;
+      refreshBtn.disabled = false;
+      refreshBtn.classList.remove('is-docked');
+      setRefreshDescribedBy('title');
+      if (refreshBtn.parentElement !== tools) tools.prepend(refreshBtn);
+    }
+    if (bar) delete bar.dataset.refreshDocked;
+  };
   return {
-    view, pageActions, fresh, reload: load, fail: failForToken,
+    view, pageActions, pageNav, fresh, reload: load, fail: failForToken,
+    dockRefresh, setRefreshHidden, setRefreshHandler, setRefreshBusy, undockRefresh,
+    account: currentAccount,
     isDemoAdmin: demo,
     chatUrl: authGate.getConfig().chatUrl || '',
     adminUrl: authGate.getConfig().adminUrl || '',
@@ -307,12 +400,17 @@ async function load() {
   const notice = $('#notice');
   notice.textContent = '';
   delete notice.dataset.tone;
+  const pageNav = $('#page-subnav');
+  pageNav?.replaceChildren();
   const pageActions = $('#context-actions');
   pageActions.replaceChildren();
+  restoreRefreshButton();
   const view = $('#view');
   if (demo && !demoPages.has(page)) {
     authGate.showApp();
     $('#title').textContent = pages[page];
+    document.title = `${pages[page]} · 回声管理台`;
+    if (refreshBtn) refreshBtn.hidden = true;
     for (const link of document.querySelectorAll('#masthead-drawer nav a')) link.removeAttribute('aria-current');
     renderDemoForbidden({ view }, pages[page]);
     return fresh();
@@ -323,11 +421,12 @@ async function load() {
     if (!fresh()) return;
     authGate.showApp();
     $('#title').textContent = pages[page];
+    document.title = `${pages[page]} · 回声管理台`;
     for (const link of document.querySelectorAll('#masthead-drawer nav a')) {
       if (link.hash === '#' + page) link.setAttribute('aria-current', 'page');
       else link.removeAttribute('aria-current');
     }
-    const ui = pageContext({ view, pageActions, fresh, token, demo });
+    const ui = pageContext({ view, pageActions, pageNav, fresh, token, demo });
     view.replaceChildren();
     if (page === 'demo') await demoOverview(ui);
     else if (page === 'knowledge') await knowledge(ui, new URLSearchParams(query));
@@ -339,6 +438,11 @@ async function load() {
     return fresh();
   } catch (error) {
     if (fresh()) {
+      const keepInlineRefresh = error.status === 403 && page === 'model' && pageNav?.contains(refreshBtn);
+      if (!keepInlineRefresh) {
+        restoreRefreshButton();
+        if (refreshBtn) refreshBtn.hidden = true;
+      }
       if (view.textContent === '正在加载…') view.replaceChildren();
       if ($('#shell').hidden && error.status !== 401 && error.status !== 403) {
         authGate.showApp();
@@ -348,7 +452,11 @@ async function load() {
   }
 }
 
-$('#refresh').onclick = load;
+$('#refresh').onclick = () => {
+  if (refreshBtn?.disabled) return;
+  if (activeRefreshHandler) return activeRefreshHandler();
+  return load();
+};
 $('#nav-close')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 $('#nav-backdrop')?.addEventListener('click', () => setNavOpen(false, { restoreFocus: true }));
 for (const link of document.querySelectorAll('#masthead-drawer nav a')) {

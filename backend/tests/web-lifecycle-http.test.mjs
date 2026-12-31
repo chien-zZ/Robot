@@ -5,7 +5,10 @@ import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { webChannel } from '../web-channel.mjs';
 import { traceDetail, traceList } from '../trace-query.mjs';
-import { adminLogin, loginCookie } from './account-fixtures.mjs';
+import { accountClient, adminLogin, loginCookie } from './account-fixtures.mjs';
+import { consoleServer } from '../console-api.mjs';
+import { consoleAccounts } from '../console-accounts.mjs';
+import { accountAuth } from '../console-auth.mjs';
 
 const root = '/api/chat';
 const threadList = `${root}/threads?lifecycle=durable`;
@@ -518,6 +521,25 @@ test('legacy disconnect holds the thread and fourth slot through abort cleanup',
   for (const item of [...active, replacement]) await f.http(`${resource(item)}/stop`, { method: 'POST' });
 });
 
+test('a separate admin instance disconnects an idle durable subscriber', { timeout: 15000 }, async t => {
+  const f = await fixture(t, undefined, { tracing: false, databaseAuth: true });
+  const accounts = consoleAccounts(f.pool);
+  const admin = await accountClient(t, consoleServer({ accounts, auth: accountAuth(accounts) }));
+  const { id } = await (await f.http('/api/me', { foreign: true })).json();
+  const body = input();
+  const next = await stream(await f.http(root, { body, foreign: true, ndjson: true, signal: AbortSignal.timeout(9000) }));
+  assert.equal((await next()).type, 'start');
+  await f.connected();
+  assert.equal((await admin.post('/api/admin/users/' + id + '/sign-out', { confirmed: true }, f.cookies[0])).status, 200);
+  assert.equal(await next(), undefined);
+  assert.equal((await f.http(resource(body), { foreign: true })).status, 401);
+  const cookie = await loginCookie(f.origin, { ...adminLogin, email: 'bob@example.test' });
+  const resumed = await stream(await f.http(resource(body) + '/resume', { ndjson: true, cookie }));
+  assert.equal((await resumed()).type, 'start');
+  f.finish();
+  assert.equal((await resumed()).type, 'done');
+});
+
 for (const expiry of [false, true]) {
   test(`durable viewers lose private frames on ${expiry ? 'session expiry' : 'logout'}`, { timeout: 15000 }, async t => {
     captureTerminal(t);
@@ -526,7 +548,7 @@ for (const expiry of [false, true]) {
     const path = resource(body), next = await stream(await f.http(root, { body, ndjson: true }));
     assert.equal((await next()).type, 'start');
     await f.connected();
-    if (expiry) now += 8 * 60 * 60 * 1000 - 1000;
+    if (expiry) now += 168 * 60 * 60 * 1000 - 1000;
     const cookie = await loginCookie(f.origin);
     const valid = await stream(await f.http(`${path}/resume`, { cookie, ndjson: true }));
     assert.equal((await valid()).type, 'start');
@@ -569,7 +591,7 @@ test('expiry during pending retry leaves the earlier attempt untouched', { timeo
   const { entered, resume } = pauseModel(t, f);
   const pending = f.http(`${path}/retry`, options);
   await entered;
-  now += 8 * 60 * 60 * 1000;
+  now += 168 * 60 * 60 * 1000;
   resume();
   assert.equal((await pending).status, 401);
   assert.deepEqual(await (await f.http(path, { cookie: await loginCookie(f.origin) })).json(), stopped);

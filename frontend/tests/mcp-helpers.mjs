@@ -14,6 +14,13 @@ export const DEFAULTS = {
   dailyLimit: null, monthlyLimit: null, healthIntervalSeconds: null, healthDailyLimit: 24,
 };
 
+export const OAUTH_HOUR_OPTIONS = [24, 72, 168, 336, 720].map(hours => ({
+  hours,
+  label: `${hours} 小时（${hours / 24} 天）`,
+}));
+
+export const DEFAULT_OAUTH_HOURS = 720;
+
 export const LIMIT_BOUNDS = {
   connectMs: [100, 30000],
   executionMs: [100, 120000],
@@ -86,6 +93,8 @@ export function makeServer(overrides = {}) {
     endpoint: 'https://weather.chukai.io/mcp',
     enabled: true,
     auth: { mode: 'none', name: null, configured: false },
+    oauth: null,
+    oauthHours: DEFAULT_OAUTH_HOURS,
     queryParams: {},
     extraHeaders: {},
     limits: { ...DEFAULTS, healthIntervalSeconds: 3600, healthDailyLimit: 24 },

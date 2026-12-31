@@ -82,7 +82,26 @@ function addKnowledgeRows(rows, tree, prefix, subLabels, subFallback) {
   }
 }
 
-export function renderAccountingCards(execution) {
+function reviewVerdictCounts(purpose, verdicts, events) {
+  if (!verdicts || !Object.hasOwn(verdicts, 'skipped')) return verdicts;
+  const matches = Array.isArray(events)
+    ? events.filter(event => event?.stage === 'review.result'
+      && event.status === 'skipped' && event.detail?.purpose === purpose)
+    : [];
+  const isOff = event => event.detail?.reason === 'off'
+    || (event.detail?.reason == null && event.detail?.mode === 'off');
+  const hasOff = matches.some(isOff);
+  const hasOther = matches.some(event => !isOff(event));
+  const deliveryPurpose = purpose === 'audit' || purpose === 'reaudit';
+  if (!hasOff && (!deliveryPurpose || hasOther)) return verdicts;
+  const normalized = {};
+  for (const [key, count] of Object.entries(verdicts)) {
+    normalized[key === 'skipped' ? 'skipped_off' : key] = count;
+  }
+  return normalized;
+}
+
+export function renderAccountingCards(execution, events = []) {
   const cards = [];
   const localRows = el('dl', null, 'trace-acct-rows');
   const localAdm = countBadges(execution?.local?.admissions, LOCAL_ADMISSION_LABELS, accountingTone, '未知准入');
@@ -98,7 +117,8 @@ export function renderAccountingCards(execution) {
 
   const revRows = el('dl', null, 'trace-acct-rows');
   for (const [purpose, verdicts] of Object.entries(execution?.review || {})) {
-    const chips = countBadges(verdicts, AUDIT_VERDICT_LABELS, accountingTone, '未知判定');
+    const counts = reviewVerdictCounts(purpose, verdicts, events);
+    const chips = countBadges(counts, AUDIT_VERDICT_LABELS, accountingTone, '未知判定');
     if (chips.childElementCount) addAcctRow(revRows, knownLabel(PURPOSE_LABELS, purpose, '未标注用途'), chips);
   }
   if (revRows.childElementCount) cards.push(makeAcctCard('审核判定', revRows, 'accounting', 'review'));

@@ -88,14 +88,14 @@ for (const protocol of ['chat', 'responses']) {
       assert.match(result.request.answer, /暂无法核实/u);
     });
     await t.test('scope, budgets and no progress bound repair', async () => {
-      const budget = await submit({ ...domains[1], budget: 3 });
+      const budget = await submit({ ...domains[1], budget: 4 });
       assert.deepEqual(budget.modelCalls, ['first', 'draft', 'verify', 'audit']);
       assert.equal(budget.dispatches.length, 1);
       const empty = await submit({ ...domains[1], noProgress: true });
       assert.equal(empty.modelCalls.filter(purpose => purpose === 'repair').length, 1);
       assert.equal(empty.modelCalls.filter(purpose => purpose === 'verify').length, 1);
       assert.match(empty.request.answer, /尚未交付/u);
-      const fake = await submit({ ...domains[0], budget: 3, badProof: true });
+      const fake = await submit({ ...domains[0], budget: 4, badProof: true });
       assert.equal(fake.completion[0].status, 'unknown');
       assert.ok(!fake.request.answer.includes(fake.quotes[0]));
     });
@@ -139,8 +139,8 @@ for (const protocol of ['chat', 'responses']) {
     assert.match(dropped.request.answer, /暂无法核实「说明测量适用的日期」/u);
     const vetoed = await submit({ ...domains[1], markerFree: true, auditVeto: true });
     assert.equal(vetoed.terminal.type, 'error');
-    assert.deepEqual(vetoed.modelCalls, ['first', 'draft', 'audit']);
-    assert.equal(vetoed.dispatches.length, 1);
+    assert.deepEqual(vetoed.modelCalls, ['first', 'draft', 'verify', 'repair_intent', 'repair', 'verify', 'audit']);
+    assert.equal(vetoed.dispatches.length, 2);
     const write = await submit({ ...domains[1], markerFree: true, suggestWrite: true });
     assert.equal(write.dispatches.length, 1);
     assert.ok(write.request.answer.includes(write.quotes[0]));

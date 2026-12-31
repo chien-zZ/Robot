@@ -67,6 +67,7 @@ function buildWorkflowsPanel(config) {
 }
 
 export async function demoOverview(ui) {
+  ui.setRefreshHidden?.(true);
   ui.view.replaceChildren(renderAdminLoading('演示概览', '正在加载脱敏演示配置…'));
   let config;
   try {
@@ -83,17 +84,20 @@ export async function demoOverview(ui) {
   const summaryPanel = el('section', null, 'panel demo-summary-panel');
   const head = el('header', null, 'demo-panel-head');
   const copy = el('div', null, 'demo-panel-copy');
+  const summaryHeading = el('h2', '当前演示环境配置（已脱敏）');
+  summaryHeading.id = 'demo-summary-title';
   copy.append(
-    el('h2', '当前演示环境配置（已脱敏）'),
+    summaryHeading,
     el('p', '此处仅展示运行模式与已开放能力，不暴露上游地址、模型密钥、候选标识或其他用户数据。', 'demo-panel-sub'),
   );
   const headActions = el('div', null, 'actions');
+  ui.dockRefresh?.(headActions, { describedBy: summaryHeading.id });
+  headActions.append(button('查看本人请求追踪', () => { location.hash = 'traces'; }, 'secondary'));
   if (ui.chatUrl) {
     const chatLink = el('a', '前往网页对话', 'primary auth-link-btn');
     chatLink.href = ui.chatUrl;
     headActions.append(chatLink);
   }
-  headActions.append(button('查看本人请求追踪', () => { location.hash = 'traces'; }, 'secondary'));
   head.append(copy, headActions);
 
   const modeConfigured = Object.hasOwn(MODE_LABELS, config?.modelMode);

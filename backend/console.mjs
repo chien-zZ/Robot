@@ -52,8 +52,11 @@ await pool.query('SELECT revision, smtp_secret FROM console_model');
 await pool.query(`
   SELECT credential_version, display_name, avatar, avatar_version, status, must_change_password FROM console_accounts LIMIT 0
 `);
-await pool.query('SELECT id FROM console_account_events LIMIT 0');
-await pool.query('SELECT id FROM mcp_servers LIMIT 0');
+await pool.query('SELECT id, from_role, to_role FROM console_account_events LIMIT 0');
+await pool.query('SELECT token_hash, expires_at, last_active_at FROM console_sessions LIMIT 0');
+await pool.query('SELECT hours FROM console_session_policy LIMIT 0');
+await pool.query('SELECT id, oauth_hours FROM mcp_servers LIMIT 0');
+await pool.query('SELECT access_expires_at, refresh_secret FROM mcp_grants LIMIT 0');
 if (travelDemo) {
   await pool.query('SELECT employee_id FROM active_console_travel_bindings LIMIT 0');
   await pool.query('SELECT checkpoint_version FROM travel_tasks LIMIT 0');

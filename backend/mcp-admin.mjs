@@ -1,6 +1,7 @@
 import { problem } from './http-errors.mjs';
 import { first, rows, withTransaction } from './storage-query.mjs';
-import { mcpConfig, mcpDefaults, mcpInvalid, mcpLimitBounds } from './mcp-config.mjs';
+import { defaultOAuthHours, mcpConfig, mcpDefaults, mcpInvalid, mcpLimitBounds } from './mcp-config.mjs';
+import { hourOptions } from './session-policy.mjs';
 import { normalizeCatalog } from './mcp-catalog.mjs';
 import { boundDraft, draftBinding, saveDraft } from './mcp-drafts.mjs';
 import { generateResponsibility } from './mcp-responsibility.mjs';
@@ -58,7 +59,8 @@ export function mcpAdmin(pool, key, health, transport) {
     async list() {
       const servers = await rows(pool, `SELECT s.*,to_jsonb(h) AS health FROM mcp_servers s LEFT JOIN mcp_health h ON h.server_id=s.id
         WHERE s.deleted_at IS NULL ORDER BY s.name,s.id`);
-      return { servers: servers.map(server => publicServer(server, server.health ?? {})), defaults: mcpDefaults, limitBounds: mcpLimitBounds };
+      return { servers: servers.map(server => publicServer(server, server.health ?? {})), defaults: mcpDefaults,
+        limitBounds: mcpLimitBounds, oauthHourOptions: hourOptions, defaultOAuthHours };
     },
     detail,
     generate: (actor, data, signal, store) => generateResponsibility(store, actor, data, signal),
@@ -85,7 +87,7 @@ export function mcpAdmin(pool, key, health, transport) {
         return saveDraft(db, actor, draftBinding(key, actor, server, settings), tools, startedAt);
       });
       return { status: 'ok', checkedAt: draft.discovered_at, latencyMs: Math.round(performance.now() - start),
-        draftId: draft.id, expiresAt: draft.expires_at, tools: publicTools(tools) };
+        draftId: draft.id, expiresAt: draft.expires_at, tools: publicTools(tools), oauthHours: config.oauthHours };
     },
     ...serverChanges({ pool, key, health, edit, detail, discovery }),
   };

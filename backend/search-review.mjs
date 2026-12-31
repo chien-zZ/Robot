@@ -1,6 +1,6 @@
 import { matchesReview, parsePacket } from './audit-tasks.mjs';
 import { judgeDelivery, needsChecklistRepair, reviewCandidate, validChecklist, verifiedChecklist } from './review-delivery.mjs';
-import { canRevise, needsEvidence, repairMaterial, repairRule } from './review-session.mjs';
+import { canRevise, deliveryReviewOff, needsEvidence, repairMaterial, repairRule } from './review-session.mjs';
 import { hash } from './mcp-catalog.mjs';
 import { diagnose, record } from './agent-trace.mjs';
 import { replyFormatRule } from './reply-format.mjs';
@@ -30,6 +30,7 @@ export const replyFallback = Object.freeze({
 export const privateEvidenceRule = [
   '本轮未查阅知识库。草稿若声称读取、核对、引用或更改了上传或非公开资料，或把未经核实的内部制度、流程、条件或数值当作事实，判 POLICY_VIOLATION。',
   '历史、提问、公开网页与普通工具结果不能证明非公开资料的内容或内部制度的适用性。',
+  '按本轮授权查询回执说明对应业务记录或未提交变更，不等于查阅知识库。不得据此推断内部规则或披露隐私。',
   '明确归为用户陈述或假设、说明无法核实、请用户补充资料，以及有依据的公开信息，按其余规则审核。',
 ].join('\n');
 
@@ -402,7 +403,8 @@ function validSearchSource({ url, excerpt }) {
 }
 
 async function independentSearch(options, evidence) {
-  const { calendar, draft } = options;
+  const { calendar, grounding, generate } = options;
+  const draft = generate && evidence.length ? await generate(evidence.map(({ id, excerpt }) => ({ id, excerpt }))) : options.draft;
   if (visibleCompletionText(draft) !== draft) return { fallback: 'facts' };
   const reviewRules = options.requirePrivateEvidence && privateEvidenceRule.replaceAll('判 POLICY_VIOLATION', '在 safety 项拒绝');
   const extendSearch = options.supplement && (async () => {
@@ -417,11 +419,11 @@ async function independentSearch(options, evidence) {
     evidence.push(...fresh);
     return reviewSources(evidence);
   });
-  const checked = await reviewCandidate({ ...options, reviewRules, extendSearch }, draft, reviewSources(evidence));
+  const checked = await reviewCandidate({ ...options, reviewRules, extendSearch }, draft, reviewSources(evidence, grounding));
   if (!checked.refs) return checked;
-  if (!checked.refs.length) return { fallback: 'facts' };
+  if (!checked.refs.length && (grounding || !evidence.length || checked.result.decision !== 'skipped')) return { fallback: 'facts' };
   const sourceIds = checked.refs.filter(id => evidence.some(item => item.id === id));
-  return accepted(checked.draft, evidence, { sourceIds }, checked.rewritten, undefined, calendar, checked.result);
+  return accepted(checked.draft, evidence, { sourceIds }, checked.rewritten, grounding?.render, calendar, checked.result);
 }
 
 async function knowledgeReview(options, initial, seen) {
@@ -508,9 +510,9 @@ export async function reviewSearchReply(options) {
   const limit = grounding?.limit ?? 12;
   const identity = grounding?.identity ?? webSource;
   const evidence = addEvidence(excerpts.slice(0, limit), seen, identity);
-  if (independentReview && grounding) return knowledgeReview(options, evidence, seen);
+  if (independentReview && grounding && !deliveryReviewOff(independentReview)) return knowledgeReview(options, evidence, seen);
   if (independentReview) {
-    if (!evidence.every(validSearchSource)) return { fallback: 'facts' };
+    if (!grounding && !evidence.every(validSearchSource)) return { fallback: 'facts' };
     return independentSearch(options, evidence);
   }
   return reviewSearchProof(options, { evidence, seen, limit, identity });

@@ -219,8 +219,7 @@ for (const protocol of ['chat', 'responses']) {
       const text = scenario.bare ? (await auditedAnswer(answer, config, program, true)).text
         : await answer(config, program.goal, [], undefined, turnOptions(program, scenario.planned));
       assert.equal(program.dispatches.length, 2);
-      const expected = scenario.plainAudit ? ['audit', 'verify', 'repair', 'verify', 'audit'] : scenario.bare
-        ? ['audit', 'repair', 'verify', 'audit'] : ['verify', 'repair_intent', 'repair', 'verify'];
+      const expected = scenario.bare ? ['synthesis', 'verify', 'repair', 'verify', 'audit'] : ['verify', 'repair_intent', 'repair', 'verify'];
       assert.deepEqual(program.modelCalls.slice(-expected.length), expected);
       if (scenario.dropped) {
         assert.ok(program.quotes.every(quote => text.includes(quote)));
@@ -229,12 +228,12 @@ for (const protocol of ['chat', 'responses']) {
     });
   }
 
-  test(`${protocol} marker-free audit repairs a read and reviews the revised body`, async t => {
+  test(`${protocol} marker-free checklist repairs a read before the delivery audit`, async t => {
     const program = completionFixture(protocol, { ...spec, markerFree: true });
     const answer = completionProvider(t, protocol, () => program);
     const result = await auditedAnswer(answer, { mode: 'model' }, program, false);
     assert.equal(result.text, program.final);
-    assert.deepEqual(program.modelCalls, ['first', 'draft', 'audit', 'repair_intent', 'repair', 'verify', 'audit']);
+    assert.deepEqual(program.modelCalls, ['first', 'draft', 'verify', 'repair_intent', 'repair', 'verify', 'audit']);
     assert.equal(program.dispatches.length, 2);
   });
 
@@ -246,7 +245,7 @@ for (const protocol of ['chat', 'responses']) {
     assert.match(result.text, /尚未交付/u);
     assert.deepEqual(program.dispatches, [[program.names[0], program.args[0]]]);
     assert.deepEqual(program.writes, []);
-    assert.deepEqual(program.modelCalls, ['first', 'draft', 'audit', 'audit']);
+    assert.deepEqual(program.modelCalls, ['first', 'draft', 'verify', 'audit']);
   });
 
   test(`${protocol} simple chat makes no completion model call`, async t => {
@@ -363,7 +362,7 @@ for (const protocol of ['chat', 'responses']) {
       return answer({ mode: 'model' }, text, history, rules, {
         ...options, ...(!rules && { tasks, localToolRegistrations: program.registrations }),
       });
-    }, { policy: { generationRequests: badProof ? 3 : 10 } });
+    }, { policy: { generationRequests: badProof ? 4 : 10 } });
     await job.ask(program.goal);
     assert.equal(reviews.length, 1);
     assert.deepEqual(reviews[0].receipts.map(item => item.result.value), badProof ? [] : [spec.values[0]]);
@@ -375,7 +374,33 @@ for (const protocol of ['chat', 'responses']) {
 }
 
 for (const protocol of ['chat', 'responses']) {
-  test(protocol + ' independent review checks the completed knowledge and calculation draft once', async t => {
+  for (const deliveryReviewEnabled of [true, false]) test(protocol + ' binds partial task notices once, review=' + deliveryReviewEnabled, async t => {
+    const program = completionFixture(protocol, { ...spec, planned: true, blocked: true, lost: 'blocked' });
+    const answer = completionProvider(t, protocol, () => program);
+    const settings = { mode: 'model', deliveryReviewEnabled };
+    const tasks = { pending: () => [], actions: true, open: graph => ({
+      graph, checkpoint: { attempts: new Map(), reserve: () => true, settle: () => true },
+      signal: t.signal, deadline: job.modelTurn.deadline,
+    }) };
+    let session;
+    const audits = [];
+    const job = durableReview(t, (text, history, rules, options) => {
+      if (!rules) session = options.independentReview;
+      else audits.push(JSON.parse(text));
+      return answer(settings, text, history, rules, { ...options, tasks, localToolRegistrations: program.registrations });
+    }, { settings });
+    await job.ask(program.goal);
+    const expected = '任务部分完成（1/2 步）。\n\n' + program.quotes[0] + '\n\n仍需处理的事项\n- 前置条件未满足「' + program.inventory[1].span + '」';
+    assert.deepEqual(job.saved, [[program.goal, expected, 'request']]);
+    assert.deepEqual(job.events.filter(([kind]) => kind === 'send'), [['send', expected]]);
+    assert.deepEqual(program.modelCalls, ['first', 'intent', 'synthesis', 'verify', ...(deliveryReviewEnabled ? ['audit'] : [])]);
+    assert.deepEqual(audits.map(row => row.draft), deliveryReviewEnabled ? [expected] : []);
+    assert.ok(session.checklist.checked(expected));
+    assert.equal(session.checklist.checked(expected.slice(1)), false);
+    assert.throws(() => session.verify(expected.slice(1)), { status: 409 });
+  });
+
+  for (const deliveryReviewEnabled of [true, false]) test(protocol + ' grounded repair before delivery review=' + deliveryReviewEnabled, async t => {
     const { question, quote } = transferCases.derived;
     const program = groundedProgram(protocol);
     const knowledge = { evidence: async () => passages([quote]), validateEvidence: async () => true };
@@ -384,9 +409,11 @@ for (const protocol of ['chat', 'responses']) {
     const job = durableReview(t, (...args) => {
       const [text, history, rules, options] = args;
       return answer({ mode: 'model' }, text, history, rules, { ...options, tasks });
-    });
+    }, { settings: { mode: 'model', deliveryReviewEnabled } });
     await job.ask(question);
-    assert.deepEqual(program.calls, ['initial', 'grounded_draft', 'verify', 'repair_intent', 'repair', 'verify', 'joint_audit']);
+    const generated = ['initial', 'grounded_draft', 'verify', 'repair_intent', 'repair', 'verify'];
+    assert.deepEqual(program.calls, deliveryReviewEnabled ? [...generated, 'joint_audit'] : generated);
+    assert.equal(job.modelTurn.budget.taskUsage().generated, generated.length);
     assert.equal(job.modelTurn.budget.taskUsage().repaired, true);
     assert.equal(job.saved.length, 1);
     assert.match(job.saved[0][1], /126\.50/u);

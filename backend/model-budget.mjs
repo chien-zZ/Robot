@@ -3,14 +3,15 @@ import { modelPurposeStage } from './model-execution.mjs';
 
 export const generationLimit = 6;
 const reviewReserve = 5;
-const reviewPurposes = new Set(['audit', 'reaudit', 'task_intent', 'completion_check']);
+// Each approval card and the final response may need a delivery audit across task resumes.
+export const maxApprovalCards = reviewReserve - 1;
 
 export class ModelBudgetExceeded extends Error {
   constructor() { super('本轮模型请求次数已达上限'); }
 }
 
 export function taskModelBudgetAvailable(usage) {
-  return usage.generated < usage.limit && usage.reviewed < reviewReserve;
+  return usage.generated < usage.limit;
 }
 
 export function modelBudget(policy) {
@@ -19,13 +20,13 @@ export function modelBudget(policy) {
   let persist, reserve;
   const reserved = policy?.finalizeWithEvidence ? 1 : 0;
   const generationUsed = () => generated;
-  const remainingGeneration = () => Math.max(0, limit - reserved - generationUsed());
+  const generationCeiling = () => limit - (finalized ? 0 : reserved);
+  const remainingGeneration = () => Math.max(0, generationCeiling() - generationUsed());
   const canGenerate = () => remainingGeneration() > 0;
   const canRepair = () => canGenerate() && !repaired;
   const taskUsage = () => ({ generated, reviewed, finalized, limit, ...(repaired && { repaired }) });
   const hasFinalSlot = () => Boolean(reserved && !finalized && generated < limit);
-  const canGenerateWithFollowup = () => canGenerate() &&
-    (generationUsed() + 1 < limit - reserved || (hasFinalSlot() && generated + 1 < limit));
+  const canGenerateWithFollowup = (requests = 1) => remainingGeneration() >= requests && generated + requests < limit;
   function requireSlot(available, phase, purpose, used, ceiling) {
     if (!available) {
       record('model.budget', 'exhausted', { phase, purpose: modelPurposeStage(purpose) ? purpose : null, used, limit: ceiling });
@@ -33,7 +34,7 @@ export function modelBudget(policy) {
     }
   }
   function generation(purpose) {
-    requireSlot(canGenerate(), 'generation', purpose, generationUsed(), limit - reserved);
+    requireSlot(canGenerate(), 'generation', purpose, generationUsed(), generationCeiling());
     generated++;
   }
   function final(purpose) {
@@ -42,9 +43,7 @@ export function modelBudget(policy) {
     generated++;
   }
   function review(purpose) {
-    const used = reviewed;
-    const ceiling = reviewReserve - (purpose === 'task_intent' ? 1 : 0);
-    requireSlot(used < ceiling, 'review', purpose, used, ceiling);
+    requireSlot(reviewed < reviewReserve, 'review', purpose, reviewed, reviewReserve);
     reviewed++;
   }
   return {
@@ -66,7 +65,7 @@ export function modelBudget(policy) {
     generation, final, review,
     take(purpose) {
       if (purpose === 'completion_repair' || purpose === 'rewrite') {
-        requireSlot(canRepair(), 'generation', purpose, generationUsed(), limit - reserved);
+        requireSlot(canRepair(), 'generation', purpose, generationUsed(), generationCeiling());
         generation(purpose);
         repaired = true;
         // Task continuations already persist the marker with the versioned task budget.
@@ -76,7 +75,7 @@ export function modelBudget(policy) {
             throw new ModelBudgetExceeded();
           }
         });
-      } else if (reviewPurposes.has(purpose)) review(purpose);
+      } else if (modelPurposeStage(purpose) === 'review') review(purpose);
       else if (reserved && (purpose === 'tool_summary' && (!persist || hasFinalSlot()) ||
           (purpose === 'knowledge_answer' && !canGenerate()))) final(purpose);
       else generation(purpose);

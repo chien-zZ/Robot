@@ -43,6 +43,7 @@ function model(t, protocol, goal, services, scenario) {
     }
     const data = JSON.parse(messages.at(-1).content);
     if (data.executionRequest) return send('EXECUTE');
+    if (data.completionGoal) return send(JSON.stringify({ policy: 'pass', items: data.inventory.map(item => ({ ...item, status: 'unknown' })) }));
     if (data.reasons) return send('未核实的附加主张');
     if (data.draft) return send(deliveryPacket(data, data.taskExecution ? 'UNSUPPORTED_TOOL_CLAIM' : 'ALLOW'));
     if (data.taskExecution) return send('未核实的附加主张');

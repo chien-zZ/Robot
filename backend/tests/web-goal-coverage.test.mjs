@@ -142,8 +142,8 @@ for (const protocol of ['chat', 'responses']) {
       assert.deepEqual(f.cards, [['seal_formula', { formula: 'C-41' }]]);
       assert.deepEqual([...f.attempts.keys()], ['r1', 'r2']);
       assert.deepEqual(f.effects, []);
-      assert.equal(f.usage().generated, steps.length + 1);
-      assert.equal(f.usage().reviewed, 1);
+      assert.equal(f.usage().generated, steps.length + 2);
+      assert.equal(f.usage().reviewed, 0);
     });
   }
 

@@ -153,9 +153,10 @@ function buildHealthScheduleFields(limits, defaults, limitBounds, onAnyEdit) {
   };
 }
 
-function oauthFields(server, onConnEdit) {
+function oauthFields(server, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit) {
   const panel = el('details', null, 'mcp-oauth mcp-span-6');
-  panel.open = Boolean(server?.oauth);
+  const currentHours = Number.isInteger(server?.oauthHours) ? server.oauthHours : defaultOAuthHours;
+  panel.open = Boolean(server?.oauth || (server?.oauthHours != null && server.oauthHours !== defaultOAuthHours));
   const grid = el('div', null, 'mcp-advanced-body mcp-form-grid');
   const fields = [
     ['authorizationEndpoint', '授权地址', 'url'],
@@ -174,15 +175,27 @@ function oauthFields(server, onConnEdit) {
     grid.append(label);
     return [key, input];
   });
+  const oauthHours = makeSelect(
+    (oauthHourOptions || []).map(opt => [String(opt.hours), opt.label]),
+    String(currentHours),
+    '个人 OAuth 授权有效期',
+  );
+  oauthHours.name = 'oauthHours';
+  oauthHours.dataset.field = 'oauthHours';
+  oauthHours.onchange = () => onAnyEdit('oauthHours');
+  const hoursLabel = el('label', '个人 OAuth 授权有效期', 'mcp-span-3');
+  hoursLabel.append(oauthHours, el('small', '仅影响后续新授权的有效期，修改不会撤销已有个人连接。'));
+  enhanceSelect(oauthHours);
+  grid.append(hoursLabel);
   panel.append(el('summary', '个人 OAuth 授权（选填）'), grid,
-    el('small', '使用授权码与 PKCE，无需客户端密钥。清空所有字段可移除 OAuth。修改后需重新审批工具，用户需重新连接。'));
+    el('small', '使用授权码与 PKCE，无需客户端密钥。清空所有字段可移除 OAuth。修改授权端点或客户端信息后需重新审批工具，用户需重新连接。'));
   const read = () => inputs.some(([, input]) => input.value.trim())
     ? Object.fromEntries(inputs.map(([key, input]) => [key, input.value.trim()])) : null;
   const original = JSON.stringify(read());
-  return { panel, read, changed: () => JSON.stringify(read()) !== original };
+  return { panel, read, changed: () => JSON.stringify(read()) !== original, hoursInput: oauthHours };
 }
 
-export function buildBaseFields(server, defaults, limitBounds, onAnyEdit, onConnEdit) {
+export function buildBaseFields(server, defaults, limitBounds, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit) {
   const limits = { ...defaults, ...(server?.limits || {}) };
   const auth = server?.auth || { mode: 'none', name: '', configured: false };
   const grid = el('div', null, 'mcp-form-grid');
@@ -234,7 +247,7 @@ export function buildBaseFields(server, defaults, limitBounds, onAnyEdit, onConn
   notesWrap.append(notes);
 
   const health = buildHealthScheduleFields(limits, defaults, limitBounds, onAnyEdit);
-  const oauth = oauthFields(server, onConnEdit);
+  const oauth = oauthFields(server, oauthHourOptions, defaultOAuthHours, onAnyEdit, onConnEdit);
   const responsibilityField = createResponsibilityField(server, onAnyEdit);
   grid.append(
     nameWrap, authModeWrap, responsibilityField.wrap, endpointWrap,
@@ -245,7 +258,7 @@ export function buildBaseFields(server, defaults, limitBounds, onAnyEdit, onConn
     responsibilityField,
     inputs: {
       name, responsibility: responsibilityField.input, endpoint, authMode,
-      authName, authSecret, oauth, ...health.inputs, notes,
+      authName, authSecret, oauth, oauthHours: oauth.hoursInput, ...health.inputs, notes,
     },
     wraps: { authNameWrap, authNameLabelText, authSecretWrap, authSecretHint, customIntervalWrap: health.customIntervalWrap },
   };
@@ -494,7 +507,7 @@ function validateResponsibility(responsibility) {
   return null;
 }
 
-function readLimitsPayload(inputs, limitInputs, overrideControls, limitBounds) {
+function readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds }) {
   let healthIntervalSeconds = null;
   if (inputs.healthPreset.value === 'custom') {
     const [intMin, intMax] = limitBounds.healthIntervalSeconds;
@@ -525,11 +538,11 @@ function readLimitsPayload(inputs, limitInputs, overrideControls, limitBounds) {
     if (parsed.error) return parsed;
     limits[field] = parsed.value;
   }
-  return { value: limits };
+  return { limits };
 }
 
 export function readFormPayload({
-  server, inputs, limitInputs, overrideControls, limitBounds, headersEditor, paramsEditor,
+  server, inputs, limitInputs, overrideControls, limitBounds, oauthHourOptions, headersEditor, paramsEditor,
   skipResponsibility = false, omitEditorial = false,
 }) {
   const name = inputs.name.value.trim();
@@ -542,6 +555,10 @@ export function readFormPayload({
   const oauth = inputs.oauth.read();
   const missing = oauth && Object.keys(oauth).find(key => key !== 'scope' && !oauth[key]);
   if (missing) return { error: '请补齐个人 OAuth 配置，或清空全部字段。', field: 'oauth.' + missing };
+  const oauthHours = Number(inputs.oauthHours.value);
+  if (!Array.isArray(oauthHourOptions) || !oauthHourOptions.some(opt => opt.hours === oauthHours)) {
+    return { error: '请选择有效的个人 OAuth 授权有效期。', field: 'oauthHours' };
+  }
   const headersRes = headersEditor.read();
   if (headersRes.error) return headersRes;
   const paramsRes = paramsEditor.read();
@@ -558,7 +575,7 @@ export function readFormPayload({
     ...((mode === 'header' || mode === 'query') ? { name: authName } : {}),
     ...(mode !== 'none' && secret ? { secret } : {}),
   };
-  const limitsRes = readLimitsPayload(inputs, limitInputs, overrideControls, limitBounds);
+  const limitsRes = readLimitsPayload({ inputs, limitInputs, overrideControls, limitBounds });
   if (limitsRes.error) return limitsRes;
 
   return {
@@ -569,9 +586,10 @@ export function readFormPayload({
       endpoint,
       auth,
       oauth,
+      oauthHours,
       queryParams: paramsRes.value,
       extraHeaders: headersRes.value,
-      limits: limitsRes.value,
+      limits: limitsRes.limits,
     },
   };
 }

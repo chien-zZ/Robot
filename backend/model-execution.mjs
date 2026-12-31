@@ -9,8 +9,9 @@ export const amount = value => typeof value === 'number' && Number.isFinite(valu
 const purposeStages = new Map(Object.entries({
   answer: 'generation', knowledge_answer: 'generation', rewrite: 'generation', tool_summary: 'generation',
   search_supplement: 'search', audit: 'review', reaudit: 'review', preference: 'decision', travel_plan: 'decision',
-  web_intent: 'decision', task_intent: 'decision', connection_test: 'probe',
-  completion_check: 'review', completion_repair: 'generation', completion_verify: 'generation', mcp_responsibility: 'generation',
+  web_intent: 'decision', task_intent: 'generation', connection_test: 'probe',
+  completion_check: 'generation', completion_repair: 'generation', completion_verify: 'generation',
+  mcp_responsibility: 'generation',
 }));
 export const modelPurposeStage = purpose => purposeStages.get(purpose);
 

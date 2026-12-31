@@ -36,14 +36,15 @@ function mountPage(t, { html, bundle, url, fetchImpl }) {
   return { window, document: window.document, navigated };
 }
 
-test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin 与退出登录', async t => {
+test('管理端入口支持邮箱密码登录、401 报错重试、登录后进入对话，以及已登录 /admin 与退出登录', async t => {
   let loginCalls = 0;
   let logoutCalls = 0;
-  const { window, document } = mountPage(t, {
+  let knowledgeCalls = 0;
+  const { window, document, navigated } = mountPage(t, {
     html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/',
     fetchImpl: async (url, init) => {
       if (url === '/api/me') return json({ message: '请登录账号' }, 401);
-      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
+      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/', adminUrl: 'http://127.0.0.1:8080/admin' });
       if (url === '/api/login') {
         loginCalls++;
         const body = JSON.parse(init.body);
@@ -51,12 +52,11 @@ test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin
         assert.deepEqual(body, { email: 'admin@example.test', password: 'admin-password-15-chars' });
         return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
       }
-      if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
-      if (url === '/api/me/profile') return json({ displayName: 'admin@example.test', avatarUrl: null });
-      if (url === '/api/logout') {
-        logoutCalls++;
-        return json({ ok: true });
+      if (url === '/api/knowledge/library') {
+        knowledgeCalls++;
+        return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       }
+      if (url === '/api/me/profile') return json({ displayName: 'admin@example.test', avatarUrl: null });
       return json({}, 404);
     },
   });
@@ -78,20 +78,40 @@ test('管理端入口支持邮箱密码登录、401 报错重试、进入 /admin
   document.querySelector('#auth-password').value = 'admin-password-15-chars';
   document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
   await tick();
-  assert.equal(window.location.pathname, '/admin');
-  assert.equal(document.querySelector('#shell').hidden, false);
-  assert.equal(document.querySelector('.chat-account-name').textContent, 'admin@example.test');
+  assert.deepEqual(navigated, ['http://127.0.0.1:9090/']);
+  assert.equal(document.querySelector('#shell').hidden, true);
+  assert.equal(knowledgeCalls, 0);
 
-  document.querySelector('.chat-account-trigger').click();
+  // Authenticated regular admin opening /admin enters console and can log out
+  const consolePage = mountPage(t, {
+    html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/admin',
+    fetchImpl: async url => {
+      if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
+      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/', adminUrl: 'http://127.0.0.1:8080/admin' });
+      if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
+      if (url === '/api/me/profile') return json({ displayName: 'admin@example.test', avatarUrl: null });
+      if (url === '/api/logout') {
+        logoutCalls++;
+        return json({ ok: true });
+      }
+      return json({}, 404);
+    },
+  });
   await tick();
-  const logoutItem = [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录'));
+  assert.equal(consolePage.window.location.pathname, '/admin');
+  assert.equal(consolePage.document.querySelector('#shell').hidden, false);
+  assert.equal(consolePage.document.querySelector('.chat-account-name').textContent, 'admin@example.test');
+
+  consolePage.document.querySelector('.chat-account-trigger').click();
+  await tick();
+  const logoutItem = [...consolePage.document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('退出登录'));
   assert.ok(logoutItem, 'admin header account menu should include 退出登录');
   logoutItem.click();
   await tick();
   assert.equal(logoutCalls, 1);
-  assert.equal(window.location.pathname, '/');
-  assert.equal(document.querySelector('#shell').hidden, true);
-  assert.match(document.querySelector('#auth-status').textContent, /已退出登录/);
+  assert.equal(consolePage.window.location.pathname, '/');
+  assert.equal(consolePage.document.querySelector('#shell').hidden, true);
+  assert.match(consolePage.document.querySelector('#auth-status').textContent, /已退出登录/);
 });
 
 test('注册发送验证码、自动登录跳转对话，以及自动登录失败回退登录页预填邮箱', async t => {

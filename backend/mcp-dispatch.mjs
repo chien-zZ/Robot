@@ -4,6 +4,7 @@ import { McpError } from './mcp-transport.mjs';
 import { getServer, requireAccess, resolveServer } from './mcp-store.mjs';
 import { redactText } from './mcp-catalog.mjs';
 import { windowUsage } from './mcp-health.mjs';
+import { liveGrant } from './mcp-connections.mjs';
 import { mcpOperationalFailures } from './tool-loop.mjs';
 
 function bindServices(offers, key) {
@@ -30,7 +31,7 @@ export async function approvedOffers(pool, actor, { key, forModel = false } = {}
     FROM mcp_servers s JOIN mcp_tools t ON t.server_id=s.id
     LEFT JOIN mcp_health h ON h.server_id=s.id
     LEFT JOIN mcp_grants g ON t.personal AND g.server_id=s.id AND g.account_id=$1
-      AND (g.expires_at IS NULL OR g.expires_at>clock_timestamp())
+      AND ${liveGrant}
     WHERE (NOT t.personal OR g.grant_id IS NOT NULL) AND s.enabled AND s.deleted_at IS NULL AND t.state='approved' AND h.auth_blocked_at IS NULL
       ${forModel ? 'AND (h.cooldown_until IS NULL OR h.cooldown_until<=clock_timestamp())' : ''}
       AND t.definition->'schema'->>'type'='object'
@@ -47,8 +48,8 @@ export async function liveOffer(db, offer, actor, { lock = false, dispatched = f
     FROM mcp_tools t LEFT JOIN mcp_health h USING(server_id) WHERE t.id=$1`, [offer.id]);
   if (tool?.execution_revision !== offer.tool_revision || ['held', 'missing'].includes(tool.state)) throw new McpError('revoked');
   if (offer.personal) {
-    const grant = await first(db, `SELECT secret,account_id,grant_id FROM mcp_grants WHERE server_id=$1 AND account_id=$2 AND grant_id=$3
-      AND (expires_at IS NULL OR expires_at>clock_timestamp()) ${lock ? 'FOR SHARE' : ''}`, [server.id, actor.id, offer.grant_id]);
+    const grant = await first(db, `SELECT secret,account_id,grant_id FROM mcp_grants g WHERE server_id=$1 AND account_id=$2 AND grant_id=$3
+      AND ${liveGrant} ${lock ? 'FOR SHARE' : ''}`, [server.id, actor.id, offer.grant_id]);
     if (!grant || server.revision !== offer.config_revision) throw new McpError('revoked');
     Object.assign(server, grant, { auth_mode: 'bearer', auth_name: null, personal: true });
   }

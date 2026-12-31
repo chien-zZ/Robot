@@ -1,25 +1,17 @@
-import { button, element as el, scrollRegion } from './ui.js';
+import { button, element as el } from './ui.js';
 import {
-  fetchAdminUserEvents, fetchAdminUsers, patchAdminUser, resetAdminUserPassword,
+  createAdminUser, fetchAdminUsers, patchAdminUser, resetAdminUserPassword, signOutAdminUser,
 } from './admin-users-api.js';
-import { createResetPasswordDialog, createUserActionDialog } from './users-dialogs.js';
+import {
+  createCreateUserDialog, createResetPasswordDialog, createUserActionDialog,
+} from './users-dialogs.js';
+import {
+  buildAccountsPagination, buildAccountsTable, createAccountsFilterBar,
+  createRowMenuController, hasActiveFilters, roleText,
+} from './users-table.js';
+import { createHistoryDrawer } from './users-drawer.js';
+import { createSessionPolicySection } from './users-session-policy.js';
 import { passesWorkspace } from './admin-passes.js';
-
-const ROLE_LABELS = { admin: '管理员', user: '普通用户' };
-const STATUS_LABELS = { active: '已启用', disabled: '已停用' };
-const EVENT_META = {
-  login_success: { label: '登录成功', tone: 'success' },
-  login_failed: { label: '登录失败', tone: 'danger' },
-  role_changed: { label: '角色已变更', tone: 'info' },
-  account_disabled: { label: '账号已停用', tone: 'danger' },
-  account_enabled: { label: '账号已启用', tone: 'success' },
-  password_reset: { label: '已重置密码', tone: 'warning' },
-};
-const DATE_FMT = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-});
-
-let lastSelectedUserId = null;
 
 const LOADING_HTML = `
   <h2></h2>
@@ -30,15 +22,10 @@ const LOADING_HTML = `
     <div class="model-skeleton-card"></div>
   </div>`;
 
-const roleText = role => (Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role] : (role || '未知'));
-const statusText = status => (Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : (status || '未知'));
-
-function formatDateTime(iso, emptyText = '暂无登录记录') {
-  if (!iso) return emptyText;
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.valueOf())) return iso;
-  return DATE_FMT.format(parsed);
-}
+const DEFAULT_QUERY = () => ({
+  q: '', role: '', status: '', login: '', from: '', to: '',
+  page: 1, pageSize: 20, sort: 'lastLoginAt', order: 'desc',
+});
 
 export function renderAdminLoading(heading, message) {
   const panel = el('section', null, 'panel model-loading admin-state-panel');
@@ -58,6 +45,7 @@ export async function handleAdminLoadError(ui, error, { heading, forbiddenHeadin
     const notice = document.querySelector('#notice');
     if (notice) notice.textContent = '';
   }
+  ui.undockRefresh?.({ hidden: true });
   const panel = el('section', null, 'panel empty-state admin-state-panel');
   const detail = el('p', error.message, 'admin-state-error');
   detail.setAttribute('role', 'alert');
@@ -67,346 +55,6 @@ export async function handleAdminLoadError(ui, error, { heading, forbiddenHeadin
     button('重试', () => ui.reload(), 'primary'),
   );
   ui.view.replaceChildren(panel);
-}
-
-function buildStatusTag(status) {
-  return el('span', statusText(status), status === 'disabled' ? 'tag tag-disabled' : 'tag active');
-}
-
-function buildUsersSummary(list) {
-  const admins = list.filter(item => item.role === 'admin').length;
-  const disabled = list.filter(item => item.status === 'disabled').length;
-  const base = `管理员 ${admins} · 普通用户 ${list.length - admins}`;
-  return disabled ? `${base} · 已停用 ${disabled}` : base;
-}
-
-function buildUsersTable(list, selectedId, onSelect) {
-  const table = el('table', null, 'users-table');
-  table.setAttribute('aria-labelledby', 'users-list-title');
-  table.innerHTML = '<thead><tr><th scope="col">电子邮箱</th><th scope="col">角色</th>'
-    + '<th scope="col">状态</th><th scope="col">最近登录</th></tr></thead>';
-  const tbody = table.createTBody();
-  for (const item of list) {
-    const tr = tbody.insertRow();
-    tr.dataset.userId = item.id;
-    const choose = button('', () => onSelect(item.id), 'user-select');
-    choose.dataset.userId = item.id;
-    choose.setAttribute('aria-pressed', String(item.id === selectedId));
-    choose.append(el('strong', item.email || '—', 'user-email'));
-    const emailCell = el('td');
-    emailCell.append(choose);
-
-    const roleCell = el('td', roleText(item.role), item.role === 'admin' ? 'user-role is-admin' : 'user-role');
-    const statusCell = el('td');
-    statusCell.append(buildStatusTag(item.status));
-
-    const loginCell = el('td', null, 'user-login-cell');
-    const loginNode = item.lastLoginAt
-      ? el('time', formatDateTime(item.lastLoginAt), 'user-last-login')
-      : el('span', '暂无登录记录', 'user-last-login is-empty');
-    if (item.lastLoginAt) loginNode.dateTime = item.lastLoginAt;
-    loginCell.append(loginNode);
-    tr.append(emailCell, roleCell, statusCell, loginCell);
-  }
-  return table;
-}
-
-function buildEventRow(item) {
-  const meta = Object.hasOwn(EVENT_META, item.kind)
-    ? EVENT_META[item.kind]
-    : { label: item.kind || '账号事件', tone: 'info' };
-  const li = el('li', null, `user-event-item tone-${meta.tone}`);
-  const row = el('div', null, 'user-event-row');
-  const titleWrap = el('span', null, 'user-event-title');
-  const dot = el('span', null, 'user-event-dot');
-  dot.setAttribute('aria-hidden', 'true');
-  titleWrap.append(dot, el('strong', meta.label, 'user-event-kind'));
-  const timeEl = el('time', formatDateTime(item.occurredAt, '时间未知'), 'user-event-time');
-  if (item.occurredAt) timeEl.dateTime = item.occurredAt;
-  row.append(titleWrap, timeEl);
-  li.append(row);
-  if (item.actorEmail) li.append(el('small', `操作人：${item.actorEmail}`, 'user-event-actor'));
-  return li;
-}
-
-function renderEventsBody(container, state, { onRetry, onLoadMore, preserveScroll = false }) {
-  const { scrollTop, scrollLeft } = container;
-  const finish = (...nodes) => {
-    const focusInFooter = Boolean(container.querySelector('.user-events-footer')?.contains(document.activeElement));
-    container.replaceChildren(...nodes);
-    if (preserveScroll) {
-      container.scrollTop = scrollTop;
-      container.scrollLeft = scrollLeft;
-    } else if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: 0, left: 0, behavior: 'instant' });
-    } else {
-      container.scrollTop = 0;
-      container.scrollLeft = 0;
-    }
-    if (preserveScroll && focusInFooter) {
-      (container.querySelector('.user-events-footer button:not(:disabled)') || container).focus({ preventScroll: true });
-    }
-  };
-  if (state.status === 'loading') {
-    container.setAttribute('aria-busy', 'true');
-    const wrap = el('div', null, 'user-events-loading');
-    const status = el('p', '正在加载登录与变更记录…', 'user-events-status');
-    status.setAttribute('role', 'status');
-    const skel = el('div', null, 'model-loading-skeleton');
-    skel.setAttribute('aria-hidden', 'true');
-    skel.innerHTML = '<div class="model-skeleton-bar model-skeleton-input"></div>'
-      + '<div class="model-skeleton-bar model-skeleton-short"></div>';
-    wrap.append(status, skel);
-    return finish(wrap);
-  }
-  container.removeAttribute('aria-busy');
-  if (state.status === 'error' || state.status === 'forbidden') {
-    const box = el('div', null, `user-events-state is-${state.status}`);
-    const alert = el('p', state.error, 'admin-state-error');
-    alert.setAttribute('role', 'alert');
-    box.append(alert);
-    if (state.status === 'error') box.append(button('重试', onRetry, 'secondary'));
-    return finish(box);
-  }
-  if (!state.items.length) {
-    const empty = el('div', null, 'user-events-state is-empty');
-    empty.append(
-      el('p', '暂无登录或管理记录'),
-      el('small', '该账号产生登录尝试或管理员操作后，记录会按时间倒序显示在这里。'),
-    );
-    return finish(empty);
-  }
-  const listEl = el('ol', null, 'user-events-list');
-  for (const item of state.items) listEl.append(buildEventRow(item));
-  const footer = el('div', null, 'user-events-footer');
-  if (state.moreError) {
-    const alert = el('p', state.moreError, 'admin-state-error');
-    alert.setAttribute('role', 'alert');
-    footer.append(alert, button('重试加载', onLoadMore, 'secondary'));
-  } else if (state.nextCursor) {
-    const moreBtn = button(state.loadingMore ? '正在加载…' : '加载更早记录', onLoadMore, 'secondary');
-    moreBtn.disabled = state.loadingMore;
-    moreBtn.dataset.action = 'load-more-events';
-    footer.append(moreBtn);
-  } else {
-    footer.append(el('small', '已显示全部记录', 'user-events-end'));
-  }
-  finish(listEl, footer);
-}
-
-function buildActionRow(title, desc, btn) {
-  const row = el('div', null, 'user-action-row');
-  const copy = el('div', null, 'user-action-copy');
-  copy.append(el('strong', title), el('small', desc));
-  row.append(copy, btn);
-  return row;
-}
-
-function buildDetailParts(user, { feedback, eventsState, handlers }) {
-  const frag = document.createDocumentFragment();
-  const head = el('header', null, 'user-detail-head');
-  const heading = el('h2', user.email || '—');
-  heading.id = 'user-detail-title';
-  heading.tabIndex = -1;
-  const meta = el('p', `角色：${roleText(user.role)} · 最近登录：${formatDateTime(user.lastLoginAt)}`, 'user-detail-meta');
-  head.append(el('span', user.id, 'mono user-detail-id'), heading, buildStatusTag(user.status), meta);
-  frag.append(head);
-
-  const feedbackEl = el('p', feedback.text, 'user-feedback');
-  feedbackEl.setAttribute('role', feedback.tone === 'error' ? 'alert' : 'status');
-  feedbackEl.setAttribute('aria-live', 'polite');
-  if (feedback.tone) feedbackEl.dataset.tone = feedback.tone;
-  frag.append(feedbackEl);
-
-  const actionsCard = el('div', null, 'user-action-list');
-  const isAdmin = user.role === 'admin';
-  const isDisabled = user.status === 'disabled';
-  const roleBtn = button(isAdmin ? '改为普通用户' : '设为管理员', e => handlers.onRole(user, e.currentTarget), 'secondary');
-  roleBtn.dataset.action = 'role';
-  const resetBtn = button('重置密码', e => handlers.onReset(user, e.currentTarget), 'secondary');
-  resetBtn.dataset.action = 'reset-password';
-  const statusBtn = button(
-    isDisabled ? '启用账号' : '停用账号',
-    e => handlers.onStatus(user, e.currentTarget),
-    isDisabled ? 'primary' : 'quiet destructive',
-  );
-  statusBtn.dataset.action = 'status';
-  actionsCard.append(
-    buildActionRow('账号角色', `当前为${roleText(user.role)}；变更后该账号现有会话将立即失效。`, roleBtn),
-    buildActionRow('密码管理', '由管理员设置临时密码并私下告知用户，原会话将失效。', resetBtn),
-    buildActionRow(
-      '账号状态',
-      isDisabled ? '当前已停用，无法登录；重新启用后需重新登录。' : '当前已启用；停用后无法登录且现有会话将立即失效。',
-      statusBtn,
-    ),
-  );
-  frag.append(actionsCard);
-
-  const eventsSection = el('section', null, 'user-events-section');
-  const eventsHead = el('div', null, 'user-events-head');
-  const refreshBtn = button('刷新记录', handlers.onRefreshEvents, 'quiet user-events-refresh');
-  refreshBtn.dataset.action = 'refresh-events';
-  refreshBtn.disabled = eventsState.status === 'loading' || eventsState.loadingMore;
-  eventsHead.append(el('h3', '登录与变更记录'), refreshBtn);
-  const eventsBody = scrollRegion('登录与变更记录', 'user-events-body');
-  renderEventsBody(eventsBody, eventsState, {
-    onRetry: handlers.onRefreshEvents,
-    onLoadMore: handlers.onLoadMoreEvents,
-  });
-  eventsSection.append(eventsHead, eventsBody);
-  frag.append(eventsSection);
-  return { frag, eventsBody, refreshBtn };
-}
-
-function renderEmptyUsers(ui) {
-  const panel = el('section', null, 'panel users-panel');
-  const head = el('header', null, 'users-head');
-  const copy = el('div', null, 'users-head-copy');
-  copy.append(el('h2', '全部账号 · 0'), el('small', '管理员 0 · 普通用户 0'));
-  head.append(copy);
-  const empty = el('div', null, 'empty-state');
-  empty.append(
-    el('h3', '暂无账号记录'),
-    el('p', '完成管理员初始化或启用注册发信后，新注册的账号会显示在这里。'),
-    button('前往发信设置', () => { location.hash = 'smtp'; }, 'secondary'),
-  );
-  panel.append(head, empty);
-  ui.view.replaceChildren(panel);
-}
-
-function createEventsController(ui, state, syncEventsUi) {
-  let seq = 0;
-  let controller = null;
-  return async function loadEvents(targetId, { append = false } = {}) {
-    if (append) {
-      if (state.events.loadingMore || !state.events.nextCursor) return;
-      state.events = { ...state.events, loadingMore: true, moreError: '' };
-      syncEventsUi({ preserveScroll: true });
-    } else {
-      controller?.abort();
-      seq += 1;
-      state.events = { status: 'loading', items: [], nextCursor: null, error: '', loadingMore: false, moreError: '' };
-      syncEventsUi({ preserveScroll: false });
-    }
-    const mySeq = seq;
-    const reqCtrl = new AbortController();
-    controller = reqCtrl;
-    const cursor = append ? state.events.nextCursor : null;
-    try {
-      const page = await fetchAdminUserEvents(targetId, { before: cursor, signal: reqCtrl.signal });
-      if (!ui.fresh() || mySeq !== seq || targetId !== state.selectedId) return;
-      controller = null;
-      state.events = {
-        status: 'ready',
-        items: append ? [...state.events.items, ...page.events] : page.events,
-        nextCursor: page.nextCursor,
-        error: '',
-        loadingMore: false,
-        moreError: '',
-      };
-      syncEventsUi({ preserveScroll: append });
-    } catch (error) {
-      if (reqCtrl.signal.aborted || !ui.fresh() || mySeq !== seq || targetId !== state.selectedId) return;
-      controller = null;
-      if (error.status === 401) return ui.fail(error);
-      if (error.status === 403) {
-        await ui.fail(error);
-        if (!ui.fresh() || mySeq !== seq || targetId !== state.selectedId) return;
-        state.events = { status: 'forbidden', items: [], nextCursor: null, error: error.message, loadingMore: false, moreError: '' };
-        return syncEventsUi({ preserveScroll: false });
-      }
-      state.events = append
-        ? { ...state.events, loadingMore: false, moreError: error.message || '加载更早记录失败，请重试。' }
-        : { status: 'error', items: [], nextCursor: null, error: error.message || '无法加载账号记录。', loadingMore: false, moreError: '' };
-      syncEventsUi({ preserveScroll: append });
-    }
-  };
-}
-
-function createUserHandlers({ state, actionDialog, resetDialog, applyUpdatedUser, setFeedback, loadEvents }) {
-  return {
-    onRole(user, opener) {
-      const nextRole = user.role === 'admin' ? 'user' : 'admin';
-      const nextLabel = roleText(nextRole);
-      actionDialog.open({
-        opener,
-        focusSelector: '[data-action="role"]',
-        title: `将账号改为${nextLabel}？`,
-        paragraphs: [
-          `目标账号：${user.email}`,
-          `角色将从「${roleText(user.role)}」变更为「${nextLabel}」。变更后该账号的现有登录会话将立即失效，需要重新登录。`,
-        ],
-        confirmText: `确认改为${nextLabel}`,
-        busyText: '正在保存…',
-        tone: nextRole === 'user' ? 'danger' : 'primary',
-        submit: () => patchAdminUser(user.id, { role: nextRole }),
-        done: updated => applyUpdatedUser(updated, `已将 ${updated.email} 变更为${nextLabel}。`),
-        onDenied: err => setFeedback('error', err.message),
-      });
-    },
-    onStatus(user, opener) {
-      const disabling = user.status !== 'disabled';
-      actionDialog.open({
-        opener,
-        focusSelector: '[data-action="status"]',
-        title: disabling ? '停用此账号？' : '重新启用此账号？',
-        paragraphs: disabling
-          ? [`目标账号：${user.email}`, '停用后该账号将无法登录，已登录的会话将立即失效；后续可随时重新启用。']
-          : [`目标账号：${user.email}`, '重新启用后该账号可使用密码登录，此前失效的旧会话不会恢复。'],
-        confirmText: disabling ? '确认停用' : '确认启用',
-        busyText: disabling ? '正在停用…' : '正在启用…',
-        tone: disabling ? 'danger' : 'primary',
-        submit: () => patchAdminUser(user.id, { status: disabling ? 'disabled' : 'active' }),
-        done: updated => applyUpdatedUser(updated, disabling ? `已停用账号 ${updated.email}。` : `已启用账号 ${updated.email}。`),
-        onDenied: err => setFeedback('error', err.message),
-      });
-    },
-    onReset(user, opener) {
-      resetDialog.open({
-        opener,
-        focusSelector: '[data-action="reset-password"]',
-        email: user.email,
-        submit: temporaryPassword => resetAdminUserPassword(user.id, temporaryPassword),
-        done: () => {
-          setFeedback('success', `已为 ${user.email} 重置密码，请私下告知临时密码。`);
-          loadEvents(user.id);
-        },
-        onDenied: err => setFeedback('error', err.message),
-      });
-    },
-    onRefreshEvents: () => loadEvents(state.selectedId),
-    onLoadMoreEvents: () => loadEvents(state.selectedId, { append: true }),
-  };
-}
-
-function syncUsersTable(tableWrap, list, selectedId, onSelect) {
-  const { scrollTop, scrollLeft } = tableWrap;
-  tableWrap.replaceChildren(buildUsersTable(list, selectedId, onSelect));
-  tableWrap.scrollTop = scrollTop;
-  tableWrap.scrollLeft = scrollLeft;
-}
-
-function createUsersWorkspace(ui) {
-  const workspace = el('div', null, 'users-workspace');
-  const listPanel = el('section', null, 'panel users-panel');
-  const listHead = el('header', null, 'users-head');
-  const listCopy = el('div', null, 'users-head-copy');
-  const listHeading = el('h2');
-  listHeading.id = 'users-list-title';
-  const listSummary = el('small');
-  listCopy.append(listHeading, listSummary);
-  listHead.append(listCopy);
-  listPanel.setAttribute('aria-labelledby', listHeading.id);
-  const tableWrap = scrollRegion('全部账号列表', 'users-table-wrap');
-  listPanel.append(listHead, tableWrap);
-  const detailPanel = el('section', null, 'panel user-detail');
-  detailPanel.setAttribute('aria-labelledby', 'user-detail-title');
-
-  const actionDialog = createUserActionDialog(ui);
-  const resetDialog = createResetPasswordDialog(ui);
-  workspace.append(listPanel, detailPanel);
-  ui.view.replaceChildren(workspace, actionDialog.dialog, resetDialog.dialog);
-  return { listHeading, listSummary, tableWrap, detailPanel, actionDialog, resetDialog };
 }
 
 function mountUsersModeTabs(pageActions, activeTab) {
@@ -436,85 +84,441 @@ function mountUsersModeTabs(pageActions, activeTab) {
   pageActions.replaceChildren(bar);
 }
 
+async function copyText(text) {
+  if (!navigator.clipboard?.writeText) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function buildAccountsShell({ onCreate }) {
+  const panel = el('section', null, 'panel users-panel accounts-workspace');
+  const head = el('header', null, 'users-head accounts-head');
+  const copy = el('div', null, 'users-head-copy');
+  const heading = el('h2', '正式账号');
+  heading.id = 'users-list-title';
+  const summary = el('small', '按邮箱、角色、状态或登录时间查找与管理正式账号');
+  copy.append(heading, summary);
+
+  const headActions = el('div', null, 'actions accounts-head-actions');
+  const createBtn = button('创建账号', event => onCreate(event.currentTarget), 'primary accounts-create-btn');
+  createBtn.dataset.action = 'create-account';
+  headActions.append(createBtn);
+  head.append(copy, headActions);
+  panel.setAttribute('aria-labelledby', heading.id);
+
+  const feedbackEl = el('p', '', 'user-feedback accounts-feedback');
+  feedbackEl.setAttribute('role', 'status');
+  feedbackEl.setAttribute('aria-live', 'polite');
+
+  const body = el('div', null, 'accounts-body');
+  panel.append(head, feedbackEl, body);
+  return { panel, headActions, heading, summary, createBtn, feedbackEl, body };
+}
+
+function renderAccountsStatePanel(body, state, handlers) {
+  if (state.status === 'loading' && !state.loadedOnce) {
+    body.setAttribute('aria-busy', 'true');
+    const wrap = el('div', null, 'user-events-loading accounts-loading-initial');
+    const msg = el('p', '正在加载用户列表…', 'user-events-status');
+    msg.setAttribute('role', 'status');
+    const skel = el('div', null, 'model-loading-skeleton');
+    skel.setAttribute('aria-hidden', 'true');
+    skel.innerHTML = '<div class="model-skeleton-bar model-skeleton-short"></div>'
+      + '<div class="model-skeleton-bar model-skeleton-input"></div>'
+      + '<div class="model-skeleton-card"></div>';
+    wrap.append(msg, skel);
+    body.replaceChildren(wrap);
+    return true;
+  }
+  if (state.status === 'error' || state.status === 'forbidden') {
+    body.removeAttribute('aria-busy');
+    const box = el('div', null, 'empty-state accounts-state');
+    const alert = el('p', state.error, 'admin-state-error');
+    alert.setAttribute('role', 'alert');
+    box.append(
+      el('h3', state.status === 'forbidden' ? '无权查看用户列表' : '无法加载用户列表'),
+      alert,
+      ...(state.status === 'error' ? [button('重试', handlers.onRefresh, 'primary')] : []),
+    );
+    body.replaceChildren(box);
+    return true;
+  }
+  if (!state.list.length && state.status === 'ready') {
+    body.removeAttribute('aria-busy');
+    const filtered = hasActiveFilters(state.query);
+    const empty = el('div', null, 'empty-state accounts-state');
+    empty.append(
+      el('h3', filtered ? '没有符合条件的正式账号' : '暂无正式账号'),
+      el('p', filtered
+        ? '请尝试调整邮箱关键词、角色、状态或登录时间条件，或重置筛选查看全部账号。'
+        : '直接创建正式账号，或在启用发信设置后开放用户自主注册。'),
+    );
+    const actions = el('div', null, 'actions');
+    if (filtered) {
+      const resetBtn = button('重置筛选', handlers.onResetFilters, 'primary');
+      resetBtn.dataset.action = 'empty-reset-filters';
+      actions.append(resetBtn);
+    } else {
+      const createBtn = button('创建账号', event => handlers.onCreate(event.currentTarget), 'primary');
+      createBtn.dataset.action = 'empty-create-account';
+      actions.append(createBtn, button('前往发信设置', () => { location.hash = 'smtp'; }, 'secondary'));
+    }
+    empty.append(actions);
+    body.replaceChildren(empty);
+    return true;
+  }
+  return false;
+}
+
+function renderAccountsBody(body, state, { currentAccountId, handlers, menuCtrl }) {
+  menuCtrl.close();
+  if (renderAccountsStatePanel(body, state, handlers)) return;
+
+  const loading = state.status === 'loading';
+  body.setAttribute('aria-busy', String(loading));
+  const tableWrap = el('div', null, loading ? 'accounts-table-wrap is-updating' : 'accounts-table-wrap');
+  if (loading) {
+    const busyMsg = el('p', '正在更新账号列表…', 'sr-only');
+    busyMsg.setAttribute('role', 'status');
+    tableWrap.append(busyMsg);
+  }
+  tableWrap.append(buildAccountsTable({
+    list: state.list,
+    currentAccountId,
+    sort: state.query.sort,
+    order: state.query.order,
+    copiedId: state.copiedId,
+    disabled: loading,
+    handlers,
+    menuCtrl,
+  }));
+  const pagination = buildAccountsPagination({
+    page: state.query.page,
+    pageSize: state.query.pageSize,
+    total: state.total,
+    loading,
+    onPage: handlers.onPage,
+    onPageSize: handlers.onPageSize,
+  });
+  body.replaceChildren(tableWrap, pagination);
+}
+
+function createListLoader(ui, state, { render, filterBar }) {
+  let seq = 0;
+  let ctrl = null;
+  async function load({ keepFeedback = false, preserveScroll = false, forceReset = false } = {}) {
+    ctrl?.abort();
+    seq += 1;
+    const mySeq = seq;
+    const reqCtrl = new AbortController();
+    ctrl = reqCtrl;
+    const savedScrollY = preserveScroll ? (window.scrollY || 0) : null;
+    state.status = 'loading';
+    state.error = '';
+    if (!keepFeedback) state.feedback = { tone: '', text: '' };
+    filterBar.syncValuesSilently(state.query, { forceReset });
+    render();
+    try {
+      const result = await fetchAdminUsers(state.query, { signal: reqCtrl.signal });
+      if (!ui.fresh() || mySeq !== seq) return;
+      ctrl = null;
+      if (!result.users.length && result.total > 0 && state.query.page > 1) {
+        const clamped = Math.max(1, Math.ceil(result.total / state.query.pageSize));
+        if (clamped !== state.query.page) {
+          state.query = { ...state.query, page: clamped };
+          return load({ keepFeedback, preserveScroll });
+        }
+      }
+      state.loadedOnce = true;
+      state.status = 'ready';
+      state.list = result.users;
+      state.total = result.total;
+      state.query = { ...state.query, page: result.page, pageSize: result.pageSize };
+      render();
+      if (savedScrollY !== null && typeof window.scrollTo === 'function') {
+        try { window.scrollTo(0, savedScrollY); } catch {}
+      }
+    } catch (error) {
+      if (reqCtrl.signal.aborted || !ui.fresh() || mySeq !== seq) return;
+      ctrl = null;
+      if (error.status === 401) return ui.fail(error);
+      if (error.status === 403) {
+        await ui.fail(error);
+        if (!ui.fresh() || mySeq !== seq) return;
+        state.status = 'forbidden';
+        state.error = error.message || '无权查看用户列表。';
+        return render();
+      }
+      state.status = 'error';
+      state.error = error.message || '无法加载用户列表，请稍后重试。';
+      render();
+    }
+  }
+  return { load, abort: () => { ctrl?.abort(); ctrl = null; seq += 1; } };
+}
+
+function openAccessMutation({
+  dialogs, drawer, loadList, setFeedback, user, opener, focusSelector,
+  title, paragraphs, confirmText, busyText, tone, change, successText,
+}) {
+  dialogs.action.open({
+    opener, focusSelector, title, paragraphs, confirmText, busyText, tone,
+    submit: () => patchAdminUser(user.id, change),
+    done: async updated => {
+      setFeedback('success', successText(updated));
+      drawer.syncUser(updated);
+      await loadList({ keepFeedback: true, preserveScroll: true });
+    },
+    onDenied: err => setFeedback('error', err.message),
+  });
+}
+
+function openSignOutMutation({ dialogs, drawer, loadList, setFeedback, user, opener }) {
+  dialogs.action.open({
+    opener,
+    focusSelector: `[data-action="more"][data-user-id="${user.id}"]`,
+    title: '强制退出此账号的全部会话？',
+    paragraphs: [
+      `目标账号：${user.email}`,
+      `当前共有 ${user.sessionCount} 个有效网页会话。确认后将立即使全部网页会话失效并结束进行中的对话流，该用户须重新登录。`,
+      '此操作不会断开该账号已授权的外部应用（个人 OAuth）连接。',
+    ],
+    confirmText: '确认强制退出',
+    busyText: '正在退出…',
+    tone: 'danger',
+    submit: () => signOutAdminUser(user.id),
+    done: async () => {
+      setFeedback('success', `已强制退出 ${user.email} 的全部网页会话。`);
+      drawer.syncUser({ ...user, sessionCount: 0, online: false, lastActiveAt: null });
+      await loadList({ keepFeedback: true, preserveScroll: true });
+    },
+    onDenied: err => setFeedback('error', err.message),
+  });
+}
+
+function createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList, setFeedback, currentAccountId }) {
+  const selfNote = user => (currentAccountId && user.id === currentAccountId
+    ? ['注意：这是你当前登录的账号，变更生效后当前会话将立即失效。'] : []);
+  const shared = { dialogs, drawer, loadList, setFeedback };
+  return {
+    onCreate(opener) {
+      menuCtrl.close();
+      dialogs.create.open({
+        opener,
+        focusSelector: '[data-action="create-account"]',
+        submit: payload => createAdminUser(payload),
+        done: async created => {
+          setFeedback('success', `已创建账号 ${created.email}，请私下告知临时密码（首次登录须修改密码）。`);
+          await loadList({ keepFeedback: true, preserveScroll: true });
+        },
+        onDenied: err => setFeedback('error', err.message),
+      });
+    },
+    onRole(user, opener) {
+      if (state.status === 'loading') return;
+      menuCtrl.close();
+      const nextRole = user.role === 'admin' ? 'user' : 'admin';
+      const nextLabel = roleText(nextRole);
+      openAccessMutation({
+        ...shared, user, opener,
+        focusSelector: `[data-action="role"][data-user-id="${user.id}"]`,
+        title: `将账号改为${nextLabel}？`,
+        paragraphs: [
+          `目标账号：${user.email}`,
+          `角色将从「${roleText(user.role)}」变更为「${nextLabel}」。变更后该账号的现有登录会话将立即失效，需要重新登录。`,
+          ...selfNote(user),
+        ],
+        confirmText: `确认改为${nextLabel}`, busyText: '正在保存…',
+        tone: nextRole === 'user' ? 'danger' : 'primary',
+        change: { role: nextRole },
+        successText: updated => `已将 ${updated.email} 变更为${nextLabel}。`,
+      });
+    },
+    onStatus(user, opener) {
+      if (state.status === 'loading') return;
+      const disabling = user.status !== 'disabled';
+      openAccessMutation({
+        ...shared, user, opener,
+        focusSelector: `[data-action="more"][data-user-id="${user.id}"]`,
+        title: disabling ? '停用此账号？' : '重新启用此账号？',
+        paragraphs: [
+          `目标账号：${user.email}`,
+          disabling
+            ? '停用后该账号将无法登录，已登录的会话将立即失效；后续可随时重新启用。'
+            : '重新启用后该账号可使用密码登录，此前失效的旧会话不会恢复。',
+          ...(disabling ? selfNote(user) : []),
+        ],
+        confirmText: disabling ? '确认停用' : '确认启用', busyText: disabling ? '正在停用…' : '正在启用…',
+        tone: disabling ? 'danger' : 'primary',
+        change: { status: disabling ? 'disabled' : 'active' },
+        successText: updated => (disabling ? `已停用账号 ${updated.email}。` : `已启用账号 ${updated.email}。`),
+      });
+    },
+    onSignOut(user, opener) {
+      if (state.status === 'loading') return;
+      if (currentAccountId && user.id === currentAccountId) return;
+      openSignOutMutation({ ...shared, user, opener });
+    },
+    onReset(user, opener) {
+      if (state.status === 'loading') return;
+      dialogs.reset.open({
+        opener,
+        focusSelector: `[data-action="more"][data-user-id="${user.id}"]`,
+        email: user.email,
+        submit: temporaryPassword => resetAdminUserPassword(user.id, temporaryPassword),
+        done: async () => {
+          setFeedback('success', `已为 ${user.email} 重置密码，请私下告知临时密码。`);
+          drawer.syncUser(user);
+          await loadList({ keepFeedback: true, preserveScroll: true });
+        },
+        onDenied: err => setFeedback('error', err.message),
+      });
+    },
+  };
+}
+
+function createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList, loadPolicy, setFeedback, render }) {
+  let copyTimer = null;
+  return {
+    onHistory(user, opener) {
+      if (state.status === 'loading') return;
+      menuCtrl.close();
+      drawer.open(user, opener);
+    },
+    async onCopyEmail(user) {
+      if (state.status === 'loading') return;
+      const ok = await copyText(user.email);
+      if (!ui.fresh()) return;
+      clearTimeout(copyTimer);
+      if (ok) {
+        state.copiedId = user.id;
+        setFeedback('success', `已复制邮箱 ${user.email}`);
+        render();
+        copyTimer = setTimeout(() => {
+          if (!ui.fresh()) return;
+          state.copiedId = null;
+          render();
+        }, 2000);
+      } else {
+        setFeedback('error', `无法访问剪贴板，请手动复制邮箱：${user.email}`);
+      }
+    },
+    onSort(key) {
+      if (state.status === 'loading') return;
+      const same = state.query.sort === key;
+      const defaultOrder = key === 'lastLoginAt' ? 'desc' : 'asc';
+      const order = same ? (state.query.order === 'asc' ? 'desc' : 'asc') : defaultOrder;
+      state.query = { ...state.query, sort: key, order, page: 1 };
+      loadList();
+    },
+    onSortSelect(sort, order) {
+      if (state.query.sort === sort && state.query.order === order) return;
+      state.query = { ...state.query, sort, order, page: 1 };
+      loadList();
+    },
+    onPage(nextPage) {
+      if (state.status === 'loading') return;
+      const totalPages = Math.max(1, Math.ceil(state.total / state.query.pageSize));
+      const clamped = Math.min(totalPages, Math.max(1, nextPage));
+      if (clamped === state.query.page) return;
+      state.query = { ...state.query, page: clamped };
+      loadList();
+    },
+    onPageSize(pageSize) {
+      if (state.status === 'loading' || pageSize === state.query.pageSize) return;
+      state.query = { ...state.query, pageSize, page: 1 };
+      loadList();
+    },
+    onRefresh() {
+      loadList({ keepFeedback: false, preserveScroll: true });
+      loadPolicy?.({ preserveDraft: true });
+    },
+    onResetFilters() {
+      state.query = { ...state.query, q: '', role: '', status: '', login: '', from: '', to: '', page: 1 };
+      loadList({ forceReset: true });
+    },
+  };
+}
+
+function renderAccountsHeader(shell, state, ui, filterBar) {
+  const filtered = hasActiveFilters(state.query);
+  const hasCount = state.loadedOnce && state.status !== 'error' && state.status !== 'forbidden';
+  shell.heading.textContent = hasCount ? `正式账号 · ${state.total}` : '正式账号';
+  if (state.status === 'forbidden') shell.summary.textContent = '当前会话无权查看正式账号';
+  else if (state.status === 'error') shell.summary.textContent = '列表加载失败，请稍后重试';
+  else if (hasCount) {
+    shell.summary.textContent = filtered
+      ? `当前筛选共匹配 ${state.total} 个正式账号`
+      : `共 ${state.total} 个正式账号，默认按最近登录倒序排列`;
+  } else {
+    shell.summary.textContent = '按邮箱、角色、状态或登录时间查找与管理正式账号';
+  }
+  ui.setRefreshBusy?.(state.status === 'loading');
+  ui.setRefreshHidden?.(state.status === 'forbidden' || state.status === 'error');
+  shell.createBtn.hidden = state.status === 'forbidden';
+  filterBar.node.hidden = state.status === 'forbidden';
+}
+
 export async function users(ui, query = new URLSearchParams()) {
   const activeTab = query?.get('tab') === 'passes' ? 'passes' : 'accounts';
   mountUsersModeTabs(ui.pageActions, activeTab);
+  ui.setRefreshHidden?.(true);
   if (activeTab === 'passes') return passesWorkspace(ui);
-  ui.view.replaceChildren(renderAdminLoading('账号列表', '正在加载用户列表…'));
-  let list;
-  try {
-    list = await fetchAdminUsers();
-  } catch (error) {
-    return handleAdminLoadError(ui, error, { heading: '无法加载用户列表', forbiddenHeading: '无权查看用户列表' });
-  }
-  if (!ui.fresh()) return;
-  if (!list.length) return renderEmptyUsers(ui);
 
-  const selectedId = list.some(item => item.id === lastSelectedUserId) ? lastSelectedUserId : list[0].id;
-  lastSelectedUserId = selectedId;
+  const currentAccountId = ui.account?.id || null;
   const state = {
-    list,
-    selectedId,
-    feedback: { tone: '', text: '' },
-    events: { status: 'loading', items: [], nextCursor: null, error: '', loadingMore: false, moreError: '' },
+    query: DEFAULT_QUERY(), status: 'loading', loadedOnce: false,
+    list: [], total: 0, error: '', copiedId: null, feedback: { tone: '', text: '' },
   };
-  const { listHeading, listSummary, tableWrap, detailPanel, actionDialog, resetDialog } = createUsersWorkspace(ui);
-
-  let detailParts = null;
-  const currentUser = () => state.list.find(item => item.id === state.selectedId) ?? state.list[0];
-  const syncEventsUi = ({ preserveScroll = false } = {}) => {
-    if (!detailParts) return renderDetail();
-    detailParts.refreshBtn.disabled = state.events.status === 'loading' || state.events.loadingMore;
-    renderEventsBody(detailParts.eventsBody, state.events, {
-      onRetry: handlers.onRefreshEvents,
-      onLoadMore: handlers.onLoadMoreEvents,
-      preserveScroll,
-    });
+  let handlers;
+  const menuCtrl = createRowMenuController(ui);
+  const dialogs = {
+    create: createCreateUserDialog(ui),
+    action: createUserActionDialog(ui),
+    reset: createResetPasswordDialog(ui),
   };
-  const loadEvents = createEventsController(ui, state, syncEventsUi);
-
-  function renderList() {
-    listHeading.textContent = `全部账号 · ${state.list.length}`;
-    listSummary.textContent = buildUsersSummary(state.list);
-    syncUsersTable(tableWrap, state.list, state.selectedId, selectUser);
-  }
-
-  function renderDetail() {
-    detailParts = buildDetailParts(currentUser(), { feedback: state.feedback, eventsState: state.events, handlers });
-    detailPanel.replaceChildren(detailParts.frag);
-  }
-
-  function selectUser(id) {
-    if (id === state.selectedId) return;
-    state.selectedId = id;
-    lastSelectedUserId = id;
-    state.feedback = { tone: '', text: '' };
-    for (const btn of tableWrap.querySelectorAll('.user-select')) {
-      btn.setAttribute('aria-pressed', String(btn.dataset.userId === id));
-    }
-    renderDetail();
-    loadEvents(id);
-  }
-
-  const handlers = createUserHandlers({
-    state,
-    actionDialog,
-    resetDialog,
-    loadEvents,
-    setFeedback(tone, text) {
-      state.feedback = { tone, text };
-      renderDetail();
+  const drawer = createHistoryDrawer(ui, { getCurrentAccountId: () => currentAccountId });
+  const policySection = createSessionPolicySection(ui);
+  const shell = buildAccountsShell({ onCreate: opener => handlers.onCreate(opener) });
+  const filterBar = createAccountsFilterBar(state.query, {
+    onChange(patch) {
+      if (!ui.fresh()) return;
+      state.query = { ...state.query, ...patch, page: 1 };
+      loader.load();
     },
-    applyUpdatedUser(updated, message) {
-      state.list = state.list.map(item => (item.id === updated.id ? updated : item));
-      state.feedback = { tone: 'success', text: message };
-      renderList();
-      renderDetail();
-      loadEvents(updated.id);
-    },
+    onSortSelect: (sort, order) => { if (ui.fresh()) handlers.onSortSelect(sort, order); },
+    onReset: () => { if (ui.fresh()) handlers.onResetFilters(); },
   });
+  shell.panel.insertBefore(filterBar.node, shell.feedbackEl);
 
-  renderList();
-  renderDetail();
-  await loadEvents(state.selectedId);
+  const renderFeedback = () => {
+    shell.feedbackEl.textContent = state.feedback.text;
+    shell.feedbackEl.setAttribute('role', state.feedback.tone === 'error' ? 'alert' : 'status');
+    if (state.feedback.tone) shell.feedbackEl.dataset.tone = state.feedback.tone;
+    else delete shell.feedbackEl.dataset.tone;
+  };
+  const render = () => {
+    renderAccountsHeader(shell, state, ui, filterBar);
+    renderFeedback();
+    renderAccountsBody(shell.body, state, { currentAccountId, handlers, menuCtrl });
+  };
+  const setFeedback = (tone, text) => { state.feedback = { tone, text }; renderFeedback(); };
+  const loader = createListLoader(ui, state, { render, filterBar });
+  handlers = {
+    ...createMutationHandlers({ state, dialogs, drawer, menuCtrl, loadList: loader.load, setFeedback, currentAccountId }),
+    ...createNavigationHandlers({ ui, state, drawer, menuCtrl, loadList: loader.load, loadPolicy: policySection.load, setFeedback, render }),
+  };
+  ui.dockRefresh?.(shell.headActions, { prepend: true, describedBy: shell.heading.id });
+  ui.setRefreshHandler?.(handlers.onRefresh);
+
+  const pageWrap = el('div', null, 'accounts-page');
+  pageWrap.append(policySection.panel, shell.panel);
+  ui.view.replaceChildren(
+    pageWrap, dialogs.create.dialog, dialogs.action.dialog, dialogs.reset.dialog, drawer.dialog,
+  );
+  await Promise.all([loader.load(), policySection.load()]);
 }

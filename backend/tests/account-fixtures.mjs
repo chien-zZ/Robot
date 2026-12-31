@@ -25,11 +25,25 @@ export async function accountClient(t, server) {
 export function accountFixture(sendCode = async () => {}, options) {
   const active = { status: 'active', must_change_password: false, credential_version: 0 };
   const users = new Map([[admin.email, { ...admin, ...active, password_hash: passwordHash }]]);
+  const sessions = new Map();
   const accounts = {
     credentials: async email => users.get(email),
     account: async id => [...users.values()].find(user => user.id === id),
-    recordLogin: async (id, version, matches) => [...users.values()].find(user =>
-      matches && user.id === id && user.status === 'active' && user.credential_version === version),
+    async recordLogin(id, version, matches, { previous, hash, now }) {
+      const user = await accounts.account(id);
+      if (!matches || user.status !== 'active' || user.credential_version !== version) return;
+      const deadline = now() + 168 * 3600000;
+      sessions.delete(previous?.toString('hex'));
+      sessions.set(hash.toString('hex'), { id, version, deadline });
+      return { ...user, deadline };
+    },
+    async webSession(hash, now) {
+      const session = sessions.get(hash.toString('hex'));
+      if (!session || session.deadline <= now()) return;
+      const user = await accounts.account(session.id);
+      if (user?.status === 'active' && user.credential_version === session.version) return { ...user, deadline: session.deadline };
+    },
+    logout: hash => sessions.delete(hash.toString('hex')),
     async register(email, hash, displayName) {
       if (users.has(email)) return undefined;
       const user = { id: crypto.randomUUID(), email, role: 'user', ...active, password_hash: hash, display_name: displayName };

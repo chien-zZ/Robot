@@ -51,7 +51,7 @@ test('v1 route selects the requested role for probes and isolates both pins and 
   assert.deepEqual(selected.pool, http.explicit.reviewPool);
   assert.notEqual(selected.session, review.session);
   assert.notEqual(selected.cooldown, review.cooldown);
-  assert.equal(modelRoute({ ...settings, purpose: 'task_intent' }).session, review.session);
+  assert.equal(modelRoute({ ...settings, purpose: 'task_intent' }).session, modelSession);
   assert.equal(modelRoute({ ...settings, purpose: 'rewrite' }).session, modelSession);
   assert.throws(() => modelRoute({ ...probe, probeRole: 'unknown' }));
   assert.throws(() => modelRoute({ ...probe, reviewPool: null }));
@@ -98,7 +98,7 @@ test('real HTTP review outage cools only review, charges attempts and preserves 
   assert.ok(review.cooldown.until(review.pool[0]) > Date.now());
   await dispatch(choose('rewrite'), 'rewrite', charges);
   await dispatch(createModelSelection(settings)('task_intent'), 'task_intent', charges);
-  assert.deepEqual(seen, ['Bearer writer', 'Bearer judge', 'Bearer backup', 'Bearer writer', 'Bearer backup']);
+  assert.deepEqual(seen, ['Bearer writer', 'Bearer judge', 'Bearer backup', 'Bearer writer', 'Bearer writer']);
   assert.deepEqual(charges, ['answer', 'audit', 'audit', 'rewrite', 'task_intent']);
 });
 

@@ -3,6 +3,14 @@ import { enhanceSelect } from './select.js';
 import { normalizeReasoningEffort } from './execution-format.js';
 import { renderCandidateCard, syncCardStatus } from './model-card.js';
 import { createAgentPolicySection } from './model-agent-policy.js';
+import { createModelFormHeader, renderModelLoadingState, setFeedbackError } from './model-header.js';
+import {
+  bindReviewSection,
+  buildReviewSavePayload,
+  buildReviewSection,
+  validReviewLoadResponse,
+  validReviewSaveResponse,
+} from './model-review-section.js';
 import {
   CANDIDATE_FIELDS, candidateField, applySaveValidationError, clearSaveValidationErrors,
 } from './model-validation.js';
@@ -160,24 +168,6 @@ function buildGeneralSection(current) {
   return { general, mode, prompt, unconfiguredNotice };
 }
 
-function buildReviewSection(current) {
-  const general = el('section', null, 'model-section');
-  const label = el('label', '候选来源');
-  const source = el('select');
-  source.setAttribute('aria-label', '候选来源');
-  for (const [value, name] of [['inherit', '继承生成模型池'], ['explicit', '独立配置']]) {
-    const option = el('option', name);
-    option.value = value;
-    source.append(option);
-  }
-  source.value = current.reviewPool == null ? 'inherit' : 'explicit';
-  const hint = el('small', null, 'model-hint');
-  label.append(source, hint);
-  general.append(label);
-  enhanceSelect(source, { guardStationaryPointer: true });
-  return { general, source, hint };
-}
-
 function buildPoolSection(onAdd, review) {
   const poolSection = el('section', null, 'model-section');
   const poolHead = el('div', null, 'model-section-head');
@@ -211,6 +201,8 @@ function renderUndoBar(undoBar, state, renderPool, poolList) {
     if (!restored) return;
     state.lastDeleted = null;
     state.candidates.splice(Math.min(restored.index, state.candidates.length), 0, restored.item);
+    state.markPoolDirty?.();
+    state.markDirty?.();
     renderPool();
     const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === restored.item.id);
     card?.querySelector('input[data-field="label"]')?.focus();
@@ -252,7 +244,11 @@ function invalidateCandidateTest(item) {
 function listActions(state, poolList, undoBar, renderPool) {
   return {
     render: renderPool,
+    markPoolDirty() {
+      state.markPoolDirty?.();
+    },
     clearFieldError(item, fieldName) {
+      state.markPoolDirty?.();
       let changed = false;
       if (TEST_INVALIDATING_FIELDS.has(fieldName) && invalidateCandidateTest(item)) {
         changed = true;
@@ -274,6 +270,8 @@ function listActions(state, poolList, undoBar, renderPool) {
       const list = state.candidates;
       const moved = list[index];
       [list[index], list[target]] = [list[target], list[index]];
+      state.markPoolDirty?.();
+      state.markDirty?.();
       renderPool();
       const card = [...poolList.querySelectorAll('.pool-card')].find(node => node.dataset.id === moved.id);
       const preferred = card?.querySelector(`button[data-move="${delta < 0 ? 'up' : 'down'}"]`);
@@ -285,6 +283,8 @@ function listActions(state, poolList, undoBar, renderPool) {
       if (!removed) return;
       invalidateCandidateTest(removed);
       state.lastDeleted = { item: removed, index };
+      state.markPoolDirty?.();
+      state.markDirty?.();
       renderPool();
       undoBar.querySelector('button')?.focus();
     },
@@ -372,6 +372,8 @@ function renderPoolList(poolList, addBtn, state, handlers) {
       el('p', '请添加并启用至少一个 OpenAI 兼容模型。'),
       button('添加第一个候选模型', () => {
         state.candidates.push(blankCandidate());
+        state.markPoolDirty?.();
+        state.markDirty?.();
         handlers.render();
       }, 'secondary'),
     );
@@ -384,16 +386,50 @@ function renderPoolList(poolList, addBtn, state, handlers) {
   });
 }
 
-function setFeedbackError(feedback, message, onReload = null) {
+function buildSaveSubmission(state, mode, prompt, includePolicy, agentPolicyPayload) {
+  const { revision, text: savedText } = state.current;
+  if (state.role === 'review') {
+    const reviewSave = buildReviewSavePayload(state, serializeCandidate, preserveWireText);
+    return { review: true, revision, reviewSave, payload: reviewSave.payload };
+  }
+  const nextMode = WEB_MODES.has(mode?.value) ? mode.value : 'model';
+  return {
+    review: false,
+    revision,
+    reviewSave: null,
+    payload: {
+      revision,
+      mode: nextMode,
+      text: preserveWireText(savedText),
+      ...(!prompt.disabled && { systemPrompt: prompt.value }),
+      pool: state.candidates.map(serializeCandidate),
+      ...(includePolicy && { agentPolicy: agentPolicyPayload }),
+    },
+  };
+}
+
+function handleSaveError({ error, state, poolList, mode, prompt, policyCtrl, feedback, ui, sections }) {
   feedback.dataset.tone = 'error';
-  feedback.replaceChildren(el('span', message));
-  if (onReload) feedback.append(button('重新加载', onReload, 'secondary'));
+  for (const section of sections) section.inert = false;
+  if (error.status === 422) {
+    applySaveValidationError({
+      state, poolList, mode, prompt, deliveryToggle: state.deliveryToggle,
+      policyCtrl, feedback, error, syncCard: syncCardStatus,
+    });
+  } else if (error.status === 409) {
+    setFeedbackError(feedback, error.message, ui.reload ? () => ui.reload() : null);
+  } else {
+    feedback.textContent = error.message;
+  }
+  state.syncReview?.();
+  state.syncHeader?.();
+  if (error.status === 401) ui.fail(error);
 }
 
 async function submitPoolSave({
   state, poolList, mode, prompt, policyCtrl, save, feedback, ui, renderPool,
 }) {
-  clearSaveValidationErrors(state, poolList, mode, prompt, syncCardStatus, policyCtrl);
+  clearSaveValidationErrors(state, poolList, mode, prompt, syncCardStatus, policyCtrl, state.deliveryToggle);
   const includePolicy = policyCtrl?.available && !policyCtrl.section.hidden;
   let agentPolicyPayload;
   if (includePolicy) {
@@ -401,7 +437,7 @@ async function submitPoolSave({
     if (parsedPolicy.error) {
       feedback.dataset.tone = 'error';
       applySaveValidationError({
-        state, poolList, mode, prompt, policyCtrl, feedback,
+        state, poolList, mode, prompt, deliveryToggle: state.deliveryToggle, policyCtrl, feedback,
         error: { message: parsedPolicy.error, field: parsedPolicy.field },
         syncCard: syncCardStatus,
       });
@@ -410,75 +446,48 @@ async function submitPoolSave({
     agentPolicyPayload = parsedPolicy.value;
   }
   save.disabled = true;
+  save.textContent = '正在保存…';
+  state.setSaving?.(true);
   const sections = save.form.querySelectorAll('.model-section');
   for (const section of sections) section.inert = true;
   feedback.dataset.tone = 'busy';
   feedback.textContent = '正在保存设置…';
   try {
-    const { revision, mode: savedMode, text: savedText } = state.current;
-    const review = state.role === 'review';
-    const inherit = state.source?.value === 'inherit';
-    const nextMode = WEB_MODES.has(mode?.value) ? mode.value : 'model';
-    const result = await api('model/save', review ? {
-      revision, mode: savedMode, text: preserveWireText(savedText),
-      reviewPool: inherit ? null : state.candidates.map(serializeCandidate),
-    } : {
-      revision,
-      mode: nextMode,
-      text: preserveWireText(savedText),
-      ...(!prompt.disabled && { systemPrompt: prompt.value }),
-      pool: state.candidates.map(serializeCandidate),
-      ...(includePolicy && { agentPolicy: agentPolicyPayload }),
-    });
+    const { review, revision, reviewSave, payload } = buildSaveSubmission(
+      state, mode, prompt, includePolicy, agentPolicyPayload,
+    );
+    const result = await api('model/save', payload);
     if (!ui.fresh()) return;
-    if (review && (!Number.isInteger(result?.revision) || result.revision <= revision
-      || (inherit ? result.reviewPool !== null : !Array.isArray(result.reviewPool)))) {
+    if (review && !validReviewSaveResponse(result, revision, reviewSave)) {
       throw Error('未收到有效的审核配置，请重新加载核对。');
     }
     state.current = result;
     state.candidates = initialCandidates(result, state.role);
     state.lastDeleted = null;
+    state.poolDirty = false;
+    if (review && state.deliveryToggle) state.deliveryToggle.checked = result.deliveryReviewEnabled !== false;
+    state.clearDirty?.();
     policyCtrl?.sync(result);
     renderPool();
     feedback.dataset.tone = 'success';
-    feedback.textContent = review ? '审核设置已保存。' : '设置已保存，下一条符合条件的消息将使用新配置。';
+    feedback.textContent = review
+      ? (result.deliveryReviewEnabled === false
+        ? '审核设置已保存，下一轮交付将按配置跳过最终语义审核。'
+        : '审核设置已保存。')
+      : '设置已保存，下一条符合条件的消息将使用新配置。';
+    state.syncHeader?.();
   } catch (error) {
     if (!ui.fresh()) return;
-    feedback.dataset.tone = 'error';
-    for (const section of sections) section.inert = false;
-    if (error.status === 422) {
-      applySaveValidationError({
-        state, poolList, mode, prompt, policyCtrl, feedback, error, syncCard: syncCardStatus,
-      });
-    } else if (error.status === 409) {
-      setFeedbackError(feedback, error.message, ui.reload ? () => ui.reload() : null);
-    } else {
-      feedback.textContent = error.message;
-    }
-    if (error.status === 401) ui.fail(error);
+    handleSaveError({ error, state, poolList, mode, prompt, policyCtrl, feedback, ui, sections });
   } finally {
     if (ui.fresh()) {
       for (const section of sections) section.inert = false;
       save.disabled = false;
+      save.textContent = '保存设置';
+      state.setSaving?.(false);
+      state.syncHeader?.();
     }
   }
-}
-
-function renderLoadingState(title) {
-  const panel = el('section', null, 'panel model model-loading');
-  panel.setAttribute('aria-busy', 'true');
-  panel.append(el('h2', title));
-  const status = el('p', '正在加载模型配置…', 'model-loading-status');
-  status.setAttribute('role', 'status');
-  const skeleton = el('div', null, 'model-loading-skeleton');
-  skeleton.setAttribute('aria-hidden', 'true');
-  skeleton.append(
-    el('div', null, 'model-skeleton-bar model-skeleton-short'),
-    el('div', null, 'model-skeleton-bar model-skeleton-input'),
-    el('div', null, 'model-skeleton-card'),
-  );
-  panel.append(status, skeleton);
-  return panel;
 }
 
 function bindGeneration({ mode, prompt }, state, poolList, poolSection, policyCtrl) {
@@ -504,71 +513,71 @@ function bindGeneration({ mode, prompt }, state, poolList, poolSection, policyCt
   showMode();
 }
 
-function bindReview({ source, hint }, state, poolSection) {
-  function sync() {
-    const inherit = source.value === 'inherit';
-    poolSection.hidden = inherit;
-    hint.textContent = inherit
-      ? '审核沿用生成候选和密钥，独立选择模型。' + (state.current.reviewPool != null ? '保存后将移除独立配置。' : '')
-      : '审核只用下方候选，不会切回生成模型池。';
+async function loadInitialModel(ui, review, title) {
+  ui.setRefreshHidden?.(true);
+  const loading = renderModelLoadingState(title);
+  ui.view.replaceChildren(loading);
+  try {
+    const initial = await api('model');
+    if (!ui.fresh()) return null;
+    if (review && !validReviewLoadResponse(initial)) {
+      throw Error('审核模型配置格式异常，请重新加载。');
+    }
+    const policyCtrl = review ? null : createAgentPolicySection(initial);
+    return { initial, policyCtrl };
+  } catch (error) {
+    if (ui.fresh()) loading.remove();
+    throw error;
   }
-  source.onchange = sync;
-  return sync;
 }
 
 export async function model(ui, role = 'generation') {
   const review = role === 'review';
   const title = review ? '审核模型' : '网页对话回复方式';
-  const loading = renderLoadingState(title);
-  ui.view.replaceChildren(loading);
-  let initial;
-  let policyCtrl;
-  try {
-    initial = await api('model');
-    if (!ui.fresh()) return;
-    if (review && (!Number.isInteger(initial?.revision) || typeof initial.mode !== 'string'
-      || typeof initial.text !== 'string' || (initial.reviewPool != null && !Array.isArray(initial.reviewPool)))) {
-      throw Error('审核模型配置格式异常，请重新加载。');
-    }
-    if (!review) policyCtrl = createAgentPolicySection(initial);
-  } catch (error) {
-    if (ui.fresh()) loading.remove();
-    throw error;
-  }
+  const loaded = await loadInitialModel(ui, review, title);
+  if (!loaded) return;
+  const { initial, policyCtrl } = loaded;
+
   const form = el('form', null, 'panel model');
   form.noValidate = true;
-  form.append(el('h2', title));
+  const feedback = el('p', null, 'model-feedback');
+  feedback.setAttribute('role', 'status');
+  feedback.setAttribute('aria-live', 'polite');
 
+  const header = createModelFormHeader(form, title, feedback, { ui });
+  const { formHead, save, setDirty, setSaving, syncMetrics } = header;
   const controls = review ? buildReviewSection(initial) : buildGeneralSection(initial);
-  const { general, mode, prompt, source, unconfiguredNotice } = controls;
+  const { general, mode, prompt, source, deliveryToggle, unconfiguredNotice } = controls;
   const state = {
-    role, source,
-    current: initial,
+    role, source, deliveryToggle, current: initial,
     candidates: initialCandidates(initial, role),
-    lastDeleted: null,
-    prompt,
-    promptVersion: 0,
+    lastDeleted: null, poolDirty: false, prompt, promptVersion: 0,
+    markPoolDirty: () => { state.poolDirty = true; },
+    markDirty: () => setDirty(true), clearDirty: () => setDirty(false),
+    setSaving, syncHeader: syncMetrics, syncReview: null,
   };
   const { poolSection, addBtn, undoBar, poolList } = buildPoolSection(() => {
     if (state.candidates.length >= MAX_POOL) return;
     state.candidates.push(blankCandidate());
+    state.markPoolDirty();
+    setDirty(true);
     renderPool();
   }, review);
-  const syncReview = review ? bindReview(controls, state, poolSection) : null;
+  const syncReview = review ? bindReviewSection(controls, state, poolSection) : null;
+  state.syncReview = syncReview;
   if (!review) bindGeneration(controls, state, poolList, poolSection, policyCtrl);
 
-  const feedback = el('p', null, 'model-feedback');
-  feedback.setAttribute('role', 'status');
-  const actions = el('footer', null, 'actions form-actions');
-  const save = el('button', '保存设置', 'primary');
-  save.type = 'submit';
-  actions.append(save);
-
-  function clearSuccess() {
-    if (feedback.dataset.tone === 'success') feedback.textContent = '';
-  }
-  form.addEventListener('input', clearSuccess);
-  form.addEventListener('change', clearSuccess);
+  const clearSuccess = () => {
+    if (feedback.dataset.tone === 'success') {
+      feedback.textContent = '';
+      syncMetrics();
+    }
+  };
+  const onEdit = () => { clearSuccess(); setDirty(true); };
+  form.addEventListener('input', onEdit);
+  form.addEventListener('change', onEdit);
+  poolList.addEventListener('input', state.markPoolDirty);
+  poolList.addEventListener('change', state.markPoolDirty);
   const handlers = createPoolActions(state, poolList, undoBar, ui, renderPool);
   function renderPool() {
     clearSuccess();
@@ -580,12 +589,11 @@ export async function model(ui, role = 'generation') {
 
   form.onsubmit = event => {
     event.preventDefault();
-    if (save.disabled || !ui.fresh()) return;
+    if (save.disabled || header.isDialogOpen() || !ui.fresh()) return;
     submitPoolSave({ state, poolList, mode, prompt, policyCtrl, save, feedback, ui, renderPool });
   };
-  form.append(general, poolSection);
+  form.append(formHead, feedback, general, poolSection);
   if (policyCtrl) form.append(policyCtrl.section);
-  form.append(actions, feedback);
-  ui.view.replaceChildren(form);
+  header.mount(ui.view);
   renderPool();
 }

@@ -318,7 +318,7 @@ function createDetailHandlers(ctx) {
   };
 }
 
-function renderEmptyServersPanel(state, openForm) {
+function renderEmptyServersPanel(ui, state, openForm) {
   const panel = el('section', null, 'panel empty-state mcp-empty');
   if (state.feedback.text) {
     const msg = el('p', state.feedback.text, 'mcp-feedback');
@@ -326,24 +326,32 @@ function renderEmptyServersPanel(state, openForm) {
     msg.setAttribute('role', 'status');
     panel.append(msg);
   }
+  const actions = el('div', null, 'actions');
+  actions.append(button('添加 MCP 服务', () => openForm('create'), 'primary'));
+  ui.dockRefresh?.(actions, { prepend: true });
   panel.append(
     el('h2', '还没有配置 MCP 服务'),
     el('p', '添加服务并逐项批准工具，供普通网页对话使用。写入操作需要用户连接个人账号并逐次确认。'),
-    button('添加 MCP 服务', () => openForm('create'), 'primary'),
+    actions,
   );
   return panel;
 }
 
-function buildWorkspaceShell(state, openForm, selectServer) {
+function buildWorkspaceShell(ui, state, openForm, selectServer) {
   const workspace = el('div', null, 'mcp-workspace');
   const listPanel = el('section', null, 'panel mcp-list-panel');
   const listHead = el('header', null, 'mcp-list-head');
   const listCopy = el('div', null, 'mcp-list-copy');
-  listCopy.append(el('h2', `MCP 服务 · ${state.servers.length}`), el('small', '仅普通网页问答可用'));
+  const listHeading = el('h2', `MCP 服务 · ${state.servers.length}`);
+  listHeading.id = 'mcp-list-title';
+  listCopy.append(listHeading, el('small', '仅普通网页问答可用'));
+  const listActions = el('div', null, 'mcp-list-actions');
   const addBtn = button('添加服务', () => openForm('create'), state.mode === 'create' ? 'secondary' : 'primary');
   addBtn.dataset.action = 'add-server';
   addBtn.disabled = state.mode === 'create';
-  listHead.append(listCopy, addBtn);
+  listActions.append(addBtn);
+  ui.dockRefresh?.(listActions, { prepend: true, describedBy: listHeading.id });
+  listHead.append(listCopy, listActions);
 
   const listWrap = el('div', null, 'mcp-server-list');
   for (const server of state.servers) {
@@ -356,6 +364,7 @@ function buildWorkspaceShell(state, openForm, selectServer) {
 }
 
 export async function mcp(ui) {
+  ui.setRefreshHidden?.(true);
   ui.view.replaceChildren(renderAdminLoading('MCP 服务', '正在加载 MCP 服务列表…'));
   let loaded;
   try {
@@ -374,6 +383,7 @@ export async function mcp(ui) {
   lastSelectedId = initialId;
   const state = {
     servers: loaded.servers, defaults: loaded.defaults, limitBounds: loaded.limitBounds,
+    oauthHourOptions: loaded.oauthHourOptions, defaultOAuthHours: loaded.defaultOAuthHours,
     globalPolicy: { status: initialId ? 'loading' : 'idle', policy: null, error: '' },
     selectedId: initialId,
     mode: 'detail', editingServer: null, focusTarget: null, busyStatus: false, busyHealth: false,
@@ -388,7 +398,9 @@ function createServerEditor({ ui, state, loaders, policyLoader, updateServer, re
   const existingTools = state.mode === 'edit' && state.tools.status === 'ready' ? state.tools.tools : null;
   return createMcpForm({
     ui, server: state.mode === 'edit' ? state.editingServer : null,
-    defaults: state.defaults, limitBounds: state.limitBounds, globalPolicy: state.globalPolicy,
+    defaults: state.defaults, limitBounds: state.limitBounds,
+    oauthHourOptions: state.oauthHourOptions, defaultOAuthHours: state.defaultOAuthHours,
+    globalPolicy: state.globalPolicy,
     onReloadGlobalPolicy: () => policyLoader.load(),
     existingTools,
     focusTarget: state.focusTarget,
@@ -422,17 +434,18 @@ function upsertServer(servers, updated) {
 
 function renderWorkspaceMain(ctx, slots, handlers, focusForm = false) {
   if (!slots.main) return;
+  slots.cleanup?.();
+  slots.cleanup = null;
   if (ctx.state.mode === 'create' || ctx.state.mode === 'edit') {
-    slots.abort?.();
-    const { form, focusFirst, syncGlobalPolicy, abort } = createServerEditor(ctx);
+    const { form, focusFirst, syncGlobalPolicy, observeLayout, destroy } = createServerEditor(ctx);
     slots.sync = syncGlobalPolicy;
-    slots.abort = abort;
+    slots.cleanup = destroy;
     slots.main.replaceChildren(form);
+    observeLayout?.();
     if (focusForm) focusFirst();
     return;
   }
   slots.sync = null;
-  slots.abort = null;
   const server = ctx.state.servers.find(s => s.id === ctx.state.selectedId);
   if (server) slots.main.replaceChildren(buildDetailView(server, ctx.state, handlers));
 }
@@ -442,7 +455,7 @@ async function mountWorkspace(ui, state) {
   const deletePrompt = confirmation(ui, 'mcp-delete', '确认删除', '正在删除…');
   ui.view.replaceChildren(root, deletePrompt.dialog);
   const updateServer = updated => upsertServer(state.servers, updated);
-  const slots = { main: null, sync: null, abort: null };
+  const slots = { main: null, sync: null, cleanup: null };
   let handlers;
   const renderMain = (focusForm = false) => renderWorkspaceMain(ctx, slots, handlers, focusForm);
   const loaders = createDetailLoaders(ui, state, () => {
@@ -453,7 +466,8 @@ async function mountWorkspace(ui, state) {
     else if (state.selectedId) renderMain();
   });
   const openForm = (mode, server = null, focusTarget = null) => {
-    slots.abort?.();
+    slots.cleanup?.();
+    slots.cleanup = null;
     loaders.abortAll();
     Object.assign(state, { mode, editingServer: server, focusTarget, feedback: { tone: '', text: '', stale: false } });
     renderAll(true);
@@ -461,7 +475,8 @@ async function mountWorkspace(ui, state) {
   };
   const selectServer = id => {
     if (state.mode === 'detail' && id === state.selectedId) return;
-    slots.abort?.();
+    slots.cleanup?.();
+    slots.cleanup = null;
     Object.assign(state, { mode: 'detail', editingServer: null, focusTarget: null, selectedId: id, feedback: { tone: '', text: '', stale: false } });
     lastSelectedId = id;
     renderAll();
@@ -469,16 +484,17 @@ async function mountWorkspace(ui, state) {
   };
   const renderAll = (focusForm = false) => {
     if (!state.servers.length && state.mode === 'detail') {
-      slots.abort?.();
-      Object.assign(slots, { main: null, sync: null, abort: null });
-      return root.replaceChildren(renderEmptyServersPanel(state, openForm));
+      slots.cleanup?.();
+      Object.assign(slots, { main: null, sync: null, cleanup: null });
+      return root.replaceChildren(renderEmptyServersPanel(ui, state, openForm));
     }
     if (!state.servers.length && state.mode === 'create') {
+      ui.undockRefresh?.({ hidden: true });
       slots.main = el('div', null, 'mcp-solo');
       root.replaceChildren(slots.main);
       return renderMain(focusForm);
     }
-    const shell = buildWorkspaceShell(state, openForm, selectServer);
+    const shell = buildWorkspaceShell(ui, state, openForm, selectServer);
     slots.main = shell.mainSlot;
     root.replaceChildren(shell.workspace);
     renderMain(focusForm);

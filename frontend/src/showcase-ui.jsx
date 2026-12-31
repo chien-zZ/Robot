@@ -68,7 +68,7 @@ function EvidenceBadge({ type, missingLabel, partialFix, scopeLabel }) {
   );
 }
 
-function FeatureGrid({ onJumpCase }) {
+function FeatureGrid({ onJumpCase, images }) {
   return (
     <section className="showcase-section" aria-labelledby="showcase-features-heading">
       <h2 id="showcase-features-heading" className="sr-only">功能介绍（{FEATURES.length} 项）</h2>
@@ -77,7 +77,6 @@ function FeatureGrid({ onJumpCase }) {
           <article key={item.id} className="feature-card">
             <div className="feature-head">
               <div className="feature-title-wrap">
-                <span className="feature-num mono">{item.num}</span>
                 <h3>{item.title}</h3>
               </div>
               <EvidenceBadge type={item.evidenceType} scopeLabel={item.scopeLabel} />
@@ -92,12 +91,16 @@ function FeatureGrid({ onJumpCase }) {
                 <dd>{item.approach}</dd>
               </div>
             </dl>
+            {item.media && <EvidenceFigure media={item.media} src={images[item.media.key]} />}
             <footer className="feature-evidence">
               <div className="feature-evidence-head">
                 <span className="feature-evidence-title">证据</span>
                 {item.jumpCaseId ? (
-                  <button type="button" className="showcase-inline-link" onClick={() => onJumpCase(item.jumpCaseId)}>
-                    查看案例 {item.jumpCaseId}
+                  <button type="button" className="showcase-inline-link"
+                    aria-label={'查看案例：' + item.title}
+                    onClick={() => onJumpCase(item.jumpCaseId)}
+                  >
+                    查看案例
                   </button>
                 ) : null}
               </div>
@@ -174,9 +177,6 @@ function CaseDetailExtras({ item, images }) {
         <section className="case-evidence-sheet" aria-label={item.evidenceSheet.title}>
           <div className="case-evidence-sheet-head">
             <h4>{item.evidenceSheet.title}</h4>
-            <span className={`media-kind-badge tone-${MEDIA_KIND_TONES[sheetMedia?.kind] || 'code'}`}>
-              {sheetMedia?.kind}
-            </span>
           </div>
           {item.evidenceSheet.summary ? <p className="case-evidence-summary">{item.evidenceSheet.summary}</p> : null}
           <EvidenceFigure media={sheetMedia} src={sheetSrc} variant="sheet" />
@@ -198,10 +198,9 @@ function CaseDetailExtras({ item, images }) {
 
 function CaseDetail({ item, index, total, images, onSelectIndex }) {
   return (
-    <article className="case-stage" aria-labelledby={`case-title-${item.id}`}>
+    <article className="case-stage" data-case={item.id} aria-labelledby={`case-title-${item.id}`}>
       <header className="case-stage-head">
         <div className="case-meta-row">
-          <span className="case-code mono">{item.id}</span>
           <span className="case-channel">{item.channelDate}</span>
         </div>
         <h3 id={`case-title-${item.id}`}>{item.title}</h3>
@@ -230,7 +229,7 @@ function CaseDetail({ item, index, total, images, onSelectIndex }) {
       </header>
 
       <div className="compare-grid">
-        <ComparisonCard role="before" title="修复前" data={item.before} images={images} />
+        <ComparisonCard role={item.evidenceSheet ? "example" : "before"} title="修复前" data={item.before} images={images} />
         <ComparisonCard role="after" title="修复后" data={item.after} images={images} />
       </div>
 
@@ -238,15 +237,15 @@ function CaseDetail({ item, index, total, images, onSelectIndex }) {
 
       <dl className="case-engineering">
         <div className="case-eng-row">
-          <dt>根因</dt>
+          <dt>问题原因</dt>
           <dd>{item.rootCause}</dd>
         </div>
         <div className="case-eng-row">
-          <dt>修复</dt>
+          <dt>处理方式</dt>
           <dd>{item.fix}</dd>
         </div>
         <div className="case-eng-row">
-          <dt>回归测试</dt>
+          <dt>核对要点</dt>
           <dd className="case-regression-list">
             {item.regression.map(entry => <code key={entry} className="pointer-chip mono">{entry}</code>)}
           </dd>
@@ -313,13 +312,13 @@ function CaseShowcase({ activeCaseId, onSelectCase, images, bodyRef }) {
             return (
               <button
                 key={entry.id}
+                data-case={entry.id}
                 type="button"
                 className={`case-rail-item${active ? ' is-active' : ''}`}
                 aria-current={active ? 'true' : undefined}
                 onClick={() => onSelectCase(entry.id)}
               >
                 <span className="case-rail-top">
-                  <span className="case-rail-code mono">{entry.id}</span>
                   <span className="case-rail-date">{entry.channelDate}</span>
                 </span>
                 <span className="case-rail-title">{entry.title}</span>
@@ -445,7 +444,7 @@ function ShowcaseDialogSurface({
       />
       <div ref={bodyRef} className={`showcase-body is-${view}`}>
         {view === 'features' ? (
-          <FeatureGrid onJumpCase={onJumpCase} />
+          <FeatureGrid images={images} onJumpCase={onJumpCase} />
         ) : view === 'history' ? (
           <HistoryTimeline />
         ) : (
@@ -477,7 +476,7 @@ export function ShowcaseWorkspace({
   const isControlled = controlledView !== undefined;
   const [internalView, setInternalView] = React.useState(null);
   const view = isControlled ? controlledView : internalView;
-  const [activeCaseId, setActiveCaseId] = React.useState('C1');
+  const [activeCaseId, setActiveCaseId] = React.useState(CASES[0].id);
   const dialogRef = React.useRef(null);
   const bodyRef = React.useRef(null);
   const triggerRef = React.useRef(null);

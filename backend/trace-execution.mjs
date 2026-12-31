@@ -163,7 +163,9 @@ function modelExecutionSummary(grouped, ended) {
   const attempts = [...grouped].map(([attempt, entry]) => {
     const terminal = entry['model.response'] ?? entry['model.http'];
     const detail = { ...entry['model.request']?.detail, ...terminal?.detail };
-    const stage = modelPurposeStage(detail.purpose);
+    const legacy = detail.role !== 'generation';
+    const stage = legacy && detail.purpose === 'task_intent' ? 'decision'
+      : legacy && detail.purpose === 'completion_check' ? 'review' : modelPurposeStage(detail.purpose);
     const metrics = Object.fromEntries(tokenFields.map(key => [key,
       detail[key] ?? (key === 'input_tokens' ? detail.prompt_tokens : key === 'output_tokens' ? detail.completion_tokens : null) ?? null]));
     return {
@@ -207,7 +209,7 @@ export function createTraceExecution(ended) {
         grouped.set(detail.attempt, entry);
       }
       if (stage === 'mcp.attempt') observeMcp(mcp, id, status, detail);
-      if (stage === 'review.result' && detail.purpose) {
+      if (stage === 'review.result' && detail.purpose && detail.role !== 'generation') {
         if (detail.phase !== 'delivery') increment(review[detail.purpose] ??= {}, status);
         else {
           const coverage = ['missing_answer', 'incomplete_task'].includes(detail.reason);

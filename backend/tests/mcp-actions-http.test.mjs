@@ -157,6 +157,7 @@ async function setup(t, profile = false) {
 
 test('standard unknown service binds a typed read to one individually approved mutation', async t => {
   const f = await setup(t);
+  await authorize(f, f.user, firstAccount);
   const action = await f.propose();
   const path = endpoint(action.requestId);
   assert.match(action.target, /"item":"X"/u);
@@ -164,6 +165,9 @@ test('standard unknown service binds a typed read to one individually approved m
   assert.equal((await f.request(path, { cookie: f.admin })).status, 404);
   assert.equal((await f.post(path, approve(action), f.admin)).status, 404);
   assert.equal((await f.post(path, { ...approve(action), arguments: {} }, f.user)).status, 422);
+  await f.pool.query('UPDATE mcp_grants SET access_expires_at=now() WHERE account_id=$1', [f.userId]);
+  assert.equal(await f.status(path), 'pending');
+  await f.pool.query('UPDATE mcp_grants SET access_expires_at=now() WHERE account_id=$1', [f.userId]);
   assert.equal(f.upstream.writes.length, 0);
   const result = await f.stream(path, approve(action));
   assert.equal(result.type, 'done', JSON.stringify(result));

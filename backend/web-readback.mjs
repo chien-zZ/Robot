@@ -106,7 +106,7 @@ export async function observeEffect(options, step, write, args, result, outcomes
   const { actionDecision, approvedStep, checkpoint, taskGoal, generationBudget, toolLoop, mcpTurn, turn, workSignal, signal } = options;
   const probes = checkpoint?.probes;
   if (!probes || !actionDecision || approvedStep !== step.id || !turn?.authority || !turn.completeSaved || !turn.actionDecision ||
-      !options.webReply || !hasToolEvidence(result) || result.error || result.tool !== step.capability || !generationBudget?.canReview(1)) return;
+      !options.webReply || !hasToolEvidence(result) || result.error || result.tool !== step.capability || !generationBudget) return;
   const structured = mcpTurn.losslessVerification(result);
   if (!structured && !(write.external && write.effect === 'staged_write' && typeof toolEvidenceData(result) === 'string' &&
       mcpTurn.plainVerificationAck?.(result) === true)) return;
@@ -118,7 +118,8 @@ export async function observeEffect(options, step, write, args, result, outcomes
   const passes = new Map();
   const capacity = await probes.capacity(eligible.filter(offer => !toolLoop.paused(offer)));
   const reads = [...capacity.keys()].filter(offer => capacity.get(offer) > 0);
-  const maxPasses = Math.min(2, slots(generationBudget) - 1, toolLoop.remainingDispatches(), Math.max(0, ...capacity.values()));
+  const required = options.completionInventory || checkpoint.approvalCount > 1 ? 2 : 1;
+  const maxPasses = Math.min(2, slots(generationBudget) - required, toolLoop.remainingDispatches(), Math.max(0, ...capacity.values()));
   signal.throwIfAborted();
   if (workSignal.aborted && workSignal.reason?.name !== 'TimeoutError') workSignal.throwIfAborted();
   if (workSignal.aborted || maxPasses < 1 || !await canDispatch(reads, mcpTurn, signal)) return probes.settle(passes, undefined, true);

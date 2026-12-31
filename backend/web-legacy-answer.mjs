@@ -38,7 +38,7 @@ export async function standaloneWebAnswer(store, settings, question, { session, 
   const { signal: modelSignal, budget, modelSession } = modelTurn;
   const outputFormat = 'markdown';
   suppressTraceBodies();
-  const independentReview = reviewSession({ platform: 'web', id: messageId, sender: id ?? messageId }, thread ?? messageId, budget);
+  const independentReview = reviewSession({ platform: 'web', id: messageId, sender: id ?? messageId }, thread ?? messageId, budget, settings);
   const assertAccess = () => viewer?.assertLive();
   let answer;
   try {

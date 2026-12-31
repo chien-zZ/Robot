@@ -1,5 +1,6 @@
 import { api, button, element as el } from './ui.js';
 import { confirmation } from './confirmation.js';
+import { createModelFormHeader } from './model-header.js';
 import { handleAdminLoadError, renderAdminLoading } from './users.js';
 
 const HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu;
@@ -73,12 +74,14 @@ function validateSmtp(form, inputs, secure) {
   return { enabled: true, host, port, secure, user, password, from };
 }
 
-function attachSubmit({ form, inputs, radios, enabled, setFeedback, ui, submitBtn, secondaryBtn, onSaved }) {
+function attachSubmit({
+  form, inputs, radios, enabled, setFeedback, ui, header, submitBtn, secondaryBtn, onSaved,
+}) {
   let busy = false;
   let saveSeq = 0;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || header.isDialogOpen() || !ui.fresh()) return;
     setFeedback('', '');
     const payload = validateSmtp(form, inputs, radios.find(r => r.checked)?.value !== 'starttls');
     if (!payload) return;
@@ -86,7 +89,9 @@ function attachSubmit({ form, inputs, radios, enabled, setFeedback, ui, submitBt
     const seq = ++saveSeq;
     const idleLabel = enabled ? '保存修改' : '保存并启用';
     submitBtn.disabled = secondaryBtn.disabled = true;
+    header.setSaving(true);
     submitBtn.textContent = '正在保存…';
+    setFeedback('busy', '正在保存发信设置…');
     try {
       const updated = await api('smtp/save', payload);
       inputs.password.value = '';
@@ -106,21 +111,65 @@ function attachSubmit({ form, inputs, radios, enabled, setFeedback, ui, submitBt
       busy = false;
       if (ui.fresh() && seq === saveSeq) {
         submitBtn.disabled = secondaryBtn.disabled = false;
+        header.setSaving(false);
         submitBtn.textContent = idleLabel;
       }
     }
   };
 }
 
-function buildSmtpForm({ saved, setFeedback, ui, onSaved, onCancel, onDisable }) {
-  const form = el('form', null, 'smtp-form');
-  form.noValidate = true;
-  form.innerHTML = SMTP_FORM_HTML;
-  const q = sel => form.querySelector(sel);
-  const inputs = {
-    host: q('#smtp-host'), port: q('#smtp-port'), user: q('#smtp-user'), from: q('#smtp-from'), password: q('#smtp-password'),
-  };
+function createStatusTag(enabled) {
+  return el('span', enabled ? '已启用' : '未启用', enabled ? 'tag active smtp-status-tag' : 'tag smtp-status-tag');
+}
+
+function createFeedbackNode(initialFeedback) {
+  const feedback = el('p', initialFeedback.text || '', 'smtp-feedback model-feedback');
+  feedback.setAttribute('role', 'status');
+  feedback.setAttribute('aria-live', 'polite');
+  if (initialFeedback.tone) feedback.dataset.tone = initialFeedback.tone;
+  return feedback;
+}
+
+function buildSmtpForm({ saved, initialFeedback, setNoticeState, ui, onSaved, onCancel, onDisable }) {
   const enabled = Boolean(saved.enabled);
+  const form = el('form', null, 'panel model smtp-panel smtp-form');
+  form.noValidate = true;
+
+  const feedback = createFeedbackNode(initialFeedback);
+  const statusTag = createStatusTag(enabled);
+  const body = el('div', null, 'model-section smtp-body');
+  const desc = el(
+    'p',
+    '配置用于发送六位注册验证码的 SMTP 邮箱。启用后，新用户可在注册页通过人机验证获取验证码。',
+    'smtp-desc',
+  );
+  body.innerHTML = SMTP_FORM_HTML;
+  body.prepend(desc);
+
+  const q = sel => body.querySelector(sel);
+  const inputs = {
+    host: q('#smtp-host'),
+    port: q('#smtp-port'),
+    user: q('#smtp-user'),
+    from: q('#smtp-from'),
+    password: q('#smtp-password'),
+  };
+  const header = createModelFormHeader(form, '注册验证码发信设置', feedback, {
+    ui,
+    submitLabel: enabled ? '保存修改' : '保存并启用',
+    statusNode: statusTag,
+    discardTitle: '发信设置',
+    headClass: 'smtp-head',
+    actionsClass: 'smtp-head-meta',
+    onBeforeDiscard: () => { inputs.password.value = ''; },
+  });
+  const setFeedback = (tone, text) => {
+    setNoticeState(tone, text);
+    feedback.dataset.tone = tone;
+    feedback.textContent = text;
+    header.syncMetrics();
+  };
+
   const initialSecure = enabled ? Boolean(saved.secure) : true;
   inputs.host.value = saved.host || '';
   inputs.port.value = saved.port ? String(saved.port) : (initialSecure ? '465' : '587');
@@ -131,7 +180,7 @@ function buildSmtpForm({ saved, setFeedback, ui, onSaved, onCancel, onDisable })
   q('#smtp-password-hint').textContent = enabled
     ? '后台已加密保存当前密码，不会回显；保存修改时必须输入完整密码或授权码，保存后自动清空。'
     : '支持粘贴，不会在浏览器中缓存，保存后立即清空。';
-  const radios = [...form.querySelectorAll('input[name="secure"]')];
+  const radios = [...body.querySelectorAll('input[name="secure"]')];
   for (const radio of radios) {
     radio.checked = (radio.value === 'tls') === initialSecure;
     radio.addEventListener('change', () => {
@@ -144,18 +193,24 @@ function buildSmtpForm({ saved, setFeedback, ui, onSaved, onCancel, onDisable })
   for (const input of Object.values(inputs)) {
     input.addEventListener('input', () => setFieldError(form, input, ''));
   }
+  const onEdit = () => {
+    if (feedback.dataset.tone === 'success') setFeedback('', '');
+    header.setDirty(true);
+  };
+  form.addEventListener('input', onEdit);
+  form.addEventListener('change', onEdit);
 
   const actions = el('footer', null, 'actions form-actions smtp-actions');
   const secondaryBtn = enabled
-    ? button('停用发信', () => onDisable(inputs.password), 'quiet destructive')
+    ? button('停用发信', () => onDisable(inputs.password, setFeedback), 'quiet destructive')
     : button('取消', () => { inputs.password.value = ''; onCancel(); }, 'quiet');
-  const submitBtn = el('button', enabled ? '保存修改' : '保存并启用', 'primary');
-  submitBtn.type = 'submit';
-  actions.append(secondaryBtn, submitBtn);
-  form.append(actions);
+  actions.append(secondaryBtn);
+  form.append(header.formHead, feedback, body, actions);
 
-  attachSubmit({ form, inputs, radios, enabled, setFeedback, ui, submitBtn, secondaryBtn, onSaved });
-  return { form, focusFirst: () => inputs.host.focus() };
+  attachSubmit({
+    form, inputs, radios, enabled, setFeedback, ui, header, submitBtn: header.save, secondaryBtn, onSaved,
+  });
+  return { header, focusFirst: () => inputs.host.focus() };
 }
 
 function openDisableDialog(disablePrompt, passwordInput, ui, setFeedback, onDisabled) {
@@ -167,6 +222,7 @@ function openDisableDialog(disablePrompt, passwordInput, ui, setFeedback, onDisa
       '之后可随时重新填写 SMTP 信息恢复发信。',
     ],
     async submit() {
+      ui.setRefreshBusy?.(true);
       try {
         result = await api('smtp/save', { enabled: false });
         passwordInput.value = '';
@@ -178,6 +234,8 @@ function openDisableDialog(disablePrompt, passwordInput, ui, setFeedback, onDisa
           return;
         }
         throw error;
+      } finally {
+        if (ui.fresh()) ui.setRefreshBusy?.(false);
       }
     },
     done() {
@@ -187,6 +245,7 @@ function openDisableDialog(disablePrompt, passwordInput, ui, setFeedback, onDisa
 }
 
 export async function smtp(ui) {
+  ui.setRefreshHidden?.(true);
   ui.view.replaceChildren(renderAdminLoading('注册验证码发信设置', '正在加载发信设置…'));
   let saved;
   try {
@@ -197,50 +256,77 @@ export async function smtp(ui) {
   if (!ui.fresh()) return;
 
   let editing = Boolean(saved?.enabled);
-  const panel = el('section', null, 'panel model smtp-panel');
-  panel.innerHTML = `<header class="smtp-head"><div class="smtp-head-copy"><h2>注册验证码发信设置</h2>
-    <p class="smtp-desc">配置用于发送六位注册验证码的 SMTP 邮箱。启用后，新用户可在注册页通过人机验证获取验证码。</p></div>
-    <span class="smtp-status-tag"></span></header>
-    <p class="smtp-feedback" role="status" aria-live="polite"></p><div class="smtp-body"></div>`;
-  const statusTag = panel.querySelector('.smtp-status-tag');
-  const feedback = panel.querySelector('.smtp-feedback');
-  const body = panel.querySelector('.smtp-body');
-  const setFeedback = (tone, text) => { feedback.dataset.tone = tone; feedback.textContent = text; };
+  let activeHeader = null;
+  let noticeState = { tone: '', text: '' };
+  const setNoticeState = (tone, text) => { noticeState = { tone, text }; };
   const disablePrompt = confirmation(ui, 'smtp-disable', '确认停用', '正在停用…');
-  ui.view.replaceChildren(panel, disablePrompt.dialog);
 
   function render(focusForm = false) {
+    activeHeader?.destroy();
+    activeHeader = null;
+    ui.setRefreshHandler?.(null);
+    ui.setRefreshBusy?.(false);
+
     const enabled = Boolean(saved?.enabled);
-    statusTag.className = enabled ? 'tag active smtp-status-tag' : 'tag smtp-status-tag';
-    statusTag.textContent = enabled ? '已启用' : '未启用';
     if (!enabled && !editing) {
+      const panel = el('section', null, 'panel model smtp-panel');
+      const feedback = createFeedbackNode(noticeState);
+      const header = createModelFormHeader(panel, '注册验证码发信设置', feedback, {
+        ui,
+        submitLabel: '',
+        statusNode: createStatusTag(false),
+        headClass: 'smtp-head',
+        actionsClass: 'smtp-head-meta',
+      });
+      const body = el('div', null, 'smtp-body');
+      const desc = el(
+        'p',
+        '配置用于发送六位注册验证码的 SMTP 邮箱。启用后，新用户可在注册页通过人机验证获取验证码。',
+        'smtp-desc',
+      );
       const empty = el('div', null, 'empty-state');
       empty.append(
         el('h3', '当前未启用注册发信'),
         el('p', '未配置发信邮箱时，新用户暂时无法获取六位注册验证码。准备支持 SMTP 的邮箱与专用授权码后即可启用。'),
-        button('配置发信邮箱', () => { editing = true; setFeedback('', ''); render(true); }, 'primary'),
+        button('配置发信邮箱', () => {
+          editing = true;
+          setNoticeState('', '');
+          render(true);
+        }, 'primary'),
       );
-      body.replaceChildren(empty);
+      body.append(desc, empty);
+      panel.append(header.formHead, feedback, body);
+      activeHeader = header;
+      header.mount(ui.view, [disablePrompt.dialog]);
       return;
     }
-    const { form, focusFirst } = buildSmtpForm({
-      saved, setFeedback, ui,
+
+    const built = buildSmtpForm({
+      saved,
+      initialFeedback: noticeState,
+      setNoticeState,
+      ui,
       onSaved(updated) {
         saved = updated;
         editing = Boolean(updated?.enabled);
-        setFeedback('success', '发信设置已保存并生效，发信密码输入已清空。');
+        setNoticeState('success', '发信设置已保存并生效，发信密码输入已清空。');
         render(false);
       },
-      onCancel() { editing = false; setFeedback('', ''); render(false); },
-      onDisable: pwd => openDisableDialog(disablePrompt, pwd, ui, setFeedback, result => {
+      onCancel() {
+        editing = false;
+        setNoticeState('', '');
+        render(false);
+      },
+      onDisable: (pwd, setFeedback) => openDisableDialog(disablePrompt, pwd, ui, setFeedback, result => {
         saved = result;
         editing = false;
-        setFeedback('success', '已停用注册验证码发信。');
+        setNoticeState('success', '已停用注册验证码发信。');
         render(false);
       }),
     });
-    body.replaceChildren(form);
-    if (focusForm) focusFirst();
+    activeHeader = built.header;
+    built.header.mount(ui.view, [disablePrompt.dialog]);
+    if (focusForm) built.focusFirst();
   }
 
   render(false);

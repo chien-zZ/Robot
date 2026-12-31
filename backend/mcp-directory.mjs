@@ -68,6 +68,19 @@ function argumentHints(tools, local) {
   return hints;
 }
 
+function requestAccess(tools, local, state) {
+  if (!local.mcp?.describeAccess) return;
+  const names = new Set(tools.map(tool => (tool.function ?? tool).name).filter(Boolean));
+  if (!names.size) return;
+  const actions = names.has(taskPlanName) ? local.protectedOffers
+    : names.has(changeProposalName) ? [...state.changeOffers.values()] : [];
+  const visible = local.mcp.offers.filter(offer => names.has(offer.definition.name) || actions.includes(offer));
+  const access = local.mcp.describeAccess(actions, visible);
+  // Keep the initial scope for receipt review even when a failed read disappears on a later request.
+  if (!state) local.externalAccess = access;
+  return access;
+}
+
 // Only the wire copy gets labels. Later requests can have a narrower set of tools.
 export async function presentCapabilities(body, local, state) {
   const live = body.tools?.length && await local.mcp?.modelOffers?.();
@@ -77,6 +90,8 @@ export async function presentCapabilities(body, local, state) {
   const hints = argumentHints(body.tools, local);
   const directory = serviceDirectory();
   const instructions = [];
+  const access = requestAccess(body.tools, local, state);
+  if (access) instructions.push('本轮外部能力范围 ' + JSON.stringify(access));
   const tools = body.tools.map(tool => {
     const definition = tool.function ?? tool;
     const { name } = definition;

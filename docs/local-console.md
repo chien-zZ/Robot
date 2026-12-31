@@ -35,7 +35,8 @@ node scripts/setup_console_admin.mjs
 node backend/console.mjs
 ```
 
-4. 登录[管理台](http://127.0.0.1:8888/)，在「模型设置」保存可用的候选和「大模型回复」或「知识库问答」。首次安装时模型尚未配置，启用前网页问答返回 HTTP 503。打开[网页聊天](http://127.0.0.1:9090/)，登录后提问并追问，再刷新核对历史。用管理台的知识库页面上传测试资料，验证预览及问答引用。
+4. 用预置管理员的邮箱和密码从[管理台入口](http://127.0.0.1:8888/)或[网页聊天入口](http://127.0.0.1:9090/)登录。进入聊天页后，从右上角的账号菜单选择「管理后台」。
+5. 在「模型设置」保存可用的候选和「大模型回复」或「知识库问答」。首次安装时模型尚未配置，启用前网页问答返回 HTTP 503。回到网页聊天提问并追问，再刷新核对历史。用管理台的知识库页面上传测试资料，验证预览及问答引用。
 
 ### 后续启动
 
@@ -62,11 +63,13 @@ npm --prefix frontend run dev -- --app admin
 ```
 
 ```powershell
-# 网页聊天前端终端，按需开启
+# 网页聊天前端终端
 npm --prefix frontend run dev -- --app chat
 ```
 
-浏览器访问管理台 `http://127.0.0.1:5173/` 或网页聊天 `http://127.0.0.1:9090/`。两套前端都代理到 `127.0.0.1:8888`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
+从管理台根路径 `http://127.0.0.1:5173/` 或网页聊天入口 `http://127.0.0.1:9090/` 完成登录后，所有账号都先进入网页聊天。已登录的管理员访问 `5173/` 也会进入聊天页。
+
+两套前端都代理到 `127.0.0.1:8888`，后端在同一个端口处理管理台 API 和 `/api/chat`。端口固定，占用时对应命令在当前 Shell 报错并退出。每个窗口实时显示本进程日志，按 Ctrl+C 停止当前进程。前端源码变化后自动重新构建，刷新网页即可。
 
 更换代码版本时，根据版本变更重新安装依赖。数据库命令在 Windows 和 Linux 上相同。已有 `postgres:16-alpine` 安装须先按[服务器部署指南](deploy-console.md#6-更新与备份)安排数据库维护。备份保留、库名切换和回退见[更新与备份](deploy-console.md#6-更新与备份)。需要后端直接提供构建产物时，先运行 `npm --prefix frontend run build`，再按首次启动所示运行 `node backend/console.mjs`。
 
@@ -76,7 +79,13 @@ npm --prefix frontend run dev -- --app chat
 
 管理台和网页聊天使用同一套页头。未登录时，两个入口都可浏览「功能介绍」和精选的「对话测试案例」。登录后，可通过页头右上角的账号菜单编辑个人资料、更换头像、修改密码或退出登录。
 
-使用预置管理员的邮箱与密码登录。后端直接提供构建产物时，管理台默认在 [8888](http://127.0.0.1:8888/)。如果 `.echo-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。浏览器会话有效期八小时，退出或进程重启后需重新登录。
+正式管理员可从聊天页右上角的账号菜单选择「管理后台」。演示管理员在同一菜单中选择「打开演示管理台」，仅能使用演示功能。普通用户看不到这两个菜单项，直接访问 `/admin` 也会提示「无权访问管理台」。
+
+已登录的正式管理员可直接打开或刷新 `/admin`，继续使用管理台。开发时访问 [5173/admin](http://127.0.0.1:5173/admin)，后端直接提供构建产物时默认访问 [8888/admin](http://127.0.0.1:8888/admin)。
+
+如果 `.echo-console/settings.json` 中的 `port` 是旧版数字 `8080`，同步代码并重启后会直接使用 `8888`，无需修改配置文件或重新初始化。其他有效的自定义端口继续生效。
+
+正式账号的网页登录默认有效 168 小时（7 天），重启后可继续使用。主动退出、管理员强制退出或到期后需重新登录。
 
 在运行管理台的终端按 Ctrl+C。需要同时停止 数据库容器时，再运行以下命令。容器卷会保留。独立启动的知识库进程可在它自己的终端按 Ctrl+C 停止。
 
@@ -177,7 +186,7 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 
 授权员工登录后，通过同源 `POST /api/chat` 提交 `lifecycle: "durable"`、新的 UUID `requestId`、`mode: "travel_draft"` 和明确的报销办理问题 `question`。员工确认后，原授权中指定的另一账号可通过网页审批接口提交沙箱工单。草稿权限来自服务器侧登记。注册、管理台管理员角色、审批人身份及请求字段均不会授予草稿权限。
 
-管理库迁移 `0013_travel_tasks` 增加任务进度记录。员工可用 `GET /api/chat/requests/{requestId}/travel` 只读查询本人请求，服务重启后重新登录即可查询。接口核对原授权编号、工作区和草稿归属。请求不属于本人、授权失效或重新授予时，旧任务返回 `404`。
+管理库迁移 `0013_travel_tasks` 增加任务进度记录。员工可用 `GET /api/chat/requests/{requestId}/travel` 只读查询本人请求，服务重启后原登录仍有效时可直接查询。接口核对原授权编号、工作区和草稿归属。请求不属于本人、授权失效或重新授予时，旧任务返回 `404`。
 
 `status` 为任务状态，等候时统一返回 `waiting`，`waiting_reason` 对应 `input`（补充信息）、`confirmation`（员工确认）、`approval`（待审批）或 `reconciliation`（核对写入结果）。其他任务状态的 `waiting_reason` 为 `null`。`steps[].status` 表示已派发步骤的生命周期，`steps[].outcome` 表示已保存的业务结果，结果未知时为 `null`。`draft_status` 读取差旅草稿表的当前状态，`draft_version` 对应任务记录的草稿版本。快照只提供状态、版本、预算和草稿编号等元数据。
 
@@ -199,7 +208,7 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 
 `POST /api/model/save` 和 `POST /api/model/test` 的校验错误继续以 HTTP 422 返回原有的 `message`。客户端可用 `field` 定位错误，直接展示 `message`：
 
-- 通用设置使用 `mode`、`text` 或 `systemPrompt`。
+- 通用设置使用 `mode`、`text`、`systemPrompt` 或 `deliveryReviewEnabled`（仅保存时校验）。
 - 生成池级错误使用 `pool`，审核池级错误使用 `reviewPool`。候选数量超限、没有启用的候选或找不到要测试的候选时，只返回 `message` 和 `field`。
 - 生成候选使用 `id`、`label`、`base`、`model`、`protocol`、`reasoningEffort`、`ttftTimeoutMs` 或 `apiKey`。候选条目格式无效时使用 `pool`，同样带候选位置。`candidateIndex` 从 0 开始，表示提交的模型池中的位置。单独提交候选或使用旧版单模型格式时，位置为 0。仅当提交的编号符合候选编号格式时才返回 `candidateId`。
 
@@ -219,13 +228,13 @@ node scripts/setup_console_travel.mjs revoke EMPLOYEE_UUID
 | `generationRequests` | 10 | 2–24，按实际模型请求计数，含普通生成的候选切换及协议重试。开启有据收尾时预留一次。 |
 | `timeoutMs` | 150000 | 1000–300000 毫秒，普通回合总时限。开启有据收尾时为总结及审核预留时间。 |
 | `reuseReads` | `true` | 同一轮内，同一安全读取的参数一致时复用成功结果。持久回合在复用前核对当前授权，MCP 另核对工具批准状态。 |
-| `finalizeWithEvidence` | `true` | 达到预算或重复查询无进展且已有依据时，由已锁定的模型和协议进行一次无工具总结。总结仍须通过发送前审核。 |
+| `finalizeWithEvidence` | `true` | 达到预算或重复查询无进展且已有依据时，由已锁定的模型和协议进行一次无工具总结。总结仍须通过已启用的交付检查。 |
 
-参数格式校验失败、复用结果和 MCP 握手重试不占业务工具派发次数。关闭复用后，本轮重复读取返回重复提示。某一工具达到上限时暂停该工具，其他仍获授权的工具继续工作。无数据和运行故障分别回传。启用审核的联网问答遇到函数重复且尚未执行内置搜索时，可在剩余生成预算内发送一次仅提供内置搜索的请求。缺少可用依据、总结被拒或回合取消时沿用现有失败处理。审核额度和差旅办理继续按各自规则执行。
+参数格式校验失败、复用结果和 MCP 握手重试不占业务工具派发次数。关闭复用后，本轮重复读取返回重复提示。某一工具达到上限时暂停该工具，其他仍获授权的工具继续工作。无数据和运行故障分别回传。联网问答遇到函数重复且尚未执行内置搜索时，可在剩余生成预算内发送一次仅提供内置搜索的请求。缺少可用依据、总结被拒或回合取消时沿用现有失败处理。审核额度和差旅办理继续按各自规则执行。
 
-普通回合按实际提交的模型 POST 计次。候选切换、同一候选的协议回退和兼容重试各计一次，已提交但失败、超时或取消的请求也计入。派发前因授权、取消或额度用尽而停止的请求不计。常规作答 `answer`、知识库作答 `knowledge_answer`、偏好判定 `preference` 及工具总结 `tool_summary` 使用生成额度。联网补查、重写与清单修复使用生成额度。执行意图复核、交付清单核对、审核和复审共用独立的 5 次额度。执行意图复核为最终审核保留至少一次额度。开启有据收尾时，生成额度中的一次专用于有据总结或必要的知识库转交。知识库检索和原文复核各自记录，不占模型或业务工具派发额度。续订沿用原任务，手动重试启用新尝试。
+普通回合按实际提交的模型 POST 计次。候选切换、同一候选的协议回退和兼容重试各计一次，已提交但失败、超时或取消的请求也计入。派发前因授权、取消或额度用尽而停止的请求不计。常规作答 `answer`、知识库作答 `knowledge_answer`、偏好判定 `preference` 及工具总结 `tool_summary` 使用生成额度。联网补查、执行意图复核、清单核对、结果复查、重写与清单修复也使用生成额度。只有最终审核和复审共用独立的 5 次额度。开启有据收尾时，生成额度中的一次专用于有据总结或必要的知识库转交。知识库检索和原文复核各自记录，不占模型或业务工具派发额度。续订沿用原任务，手动重试启用新尝试。
 
-内置搜索未返回摘录时，审核可保留由成功的本地或 MCP 结果支持的独立内容，答复须说明其余信息无法核实。这类答复不生成搜索引文。首轮转交知识库问答时，可用预留的生成次数形成有原文依据的答复，知识库的证据审核与发送前复核照常执行。
+内置搜索未返回摘录时，审核可保留由成功的本地或 MCP 结果支持的独立内容，答复须说明其余信息无法核实。这类答复不生成搜索引文。首轮转交知识库问答时，可用预留的生成次数形成有原文依据的答复，知识库的语义审核遵循交付审核开关，发送前的原文与权限复核始终执行。
 
 ### 模型池故障切换与调用流程
 
@@ -277,9 +286,11 @@ sequenceDiagram
             Cand2-->>WebAns: returns final answer
         end
 
-        Reply->>Pool: 按审核用途独立选模
-        Pool->>Judge: 发送无工具审核请求
-        Judge-->>Adapter: 返回结构化判定
+        opt 开启交付审核
+            Reply->>Pool: 按审核用途独立选模
+            Pool->>Judge: 发送无工具审核请求
+            Judge-->>Adapter: 返回结构化判定
+        end
         Adapter-->>Reply: 校验适用检查、引用和回执
     end
 
@@ -297,10 +308,11 @@ sequenceDiagram
 未登录返回 401。普通用户、临时身份（含演示管理员）、必须先改密的账号和跨源写入返回 403。写入使用同源 JSON，保留原大小限制，响应禁止缓存。
 错误至少含 `{message}`。配置响应、错误、追踪和浏览器存储都不得包含密钥、密文或上游原文。提交的新密钥只供本次提交使用，保存时由服务端加密。
 
-- `GET /api/model` 返回 200 和 `{revision,mode,text,systemPrompt,pool,reviewPool,agentPolicy,agentPolicyBounds,base,model,hasKey}`。
+- `GET /api/model` 返回 200 和 `{revision,mode,text,systemPrompt,pool,reviewPool,deliveryReviewEnabled,agentPolicy,agentPolicyBounds,base,model,hasKey}`。
   旧配置缺少审核池时返回 `reviewPool:null`，运行时继承当轮生成配置。顶层旧字段只映射生成候选。两池均按顺序返回
   `{id,label,base,model,protocol,reasoningEffort,enabled,webSearch,ttftTimeoutMs?,hasKey}`。审核不开放搜索或工具，审核候选的 `webSearch` 为 false。
-- `POST /api/model/save` 提交 `{revision,mode,text,systemPrompt?,agentPolicy?,pool?,reviewPool?}`。省略池保留原值，旧版单候选输入只更新生成池。
+- `POST /api/model/save` 提交 `{revision,mode,text,systemPrompt?,agentPolicy?,pool?,reviewPool?,deliveryReviewEnabled?}`。省略池保留原值，旧版单候选输入只更新生成池。
+  `deliveryReviewEnabled` 只接受布尔值，旧配置缺省为 `true`，保存时省略则保留当前值。类型无效返回 422 和 `field:"deliveryReviewEnabled"`，不更新任何设置。
   `reviewPool:null` 删除独立配置，显式数组须有 1–10 项且至少启用一项。无效、空或全停用的独立池不得转为继承。两池共用一次版本比较和原子更新。
   成功返回 200 和完整新设置，版本加一。保存不探活，仅清理受影响角色的冷却。保存或测试版本缺失、不匹配，或更新竞争失败时返回 409 和 `{message}`。
   重新读取后由管理员核对修改，禁止自动覆盖。连接测试在接收请求和即将派发时各核对一次版本。期间版本变化则返回 409，不向上游发请求。页面丢弃已过期的异步结果。
@@ -329,14 +341,15 @@ sequenceDiagram
 
 | 角色 | purpose | 计量 |
 | --- | --- | --- |
-| generation | answer、knowledge_answer、tool_summary、preference、search_supplement、rewrite、completion_repair、completion_verify | 生成额度，保留原收尾预留 |
+| generation | answer、knowledge_answer、tool_summary、preference、search_supplement、rewrite | 生成额度，保留原收尾预留 |
+| generation | task_intent、completion_check、completion_repair、completion_verify | 生成额度，按实际请求计次 |
 | generation | mcp_responsibility | 管理员按需生成服务职责，单独计次 |
 | generation | web_intent、travel_plan | 沿用原任务账本 |
-| review | task_intent、completion_check、audit、reaudit | 共用审核 5 次上限，意图检查保留最终审核额度 |
+| review | audit、reaudit | 共用审核 5 次上限，按配置跳过时不计次 |
 | 按 probeRole | connection_test | 独立测试，不占回合额度 |
 
-未知用途或角色在请求前拒绝。角色独立于 `modelPurposeStage`。构建协议请求前调用 `createModelSelection` 返回的选择函数，按角色创建原有池客户端。
-所有嵌套调用也按用途选择，包括知识库回调、任务意图和交付核对。审核不沿用生成协议、已锁候选、工具或历史会话标识。仅传已授权的必要材料。
+未知用途或角色在请求前拒绝。除连接测试外，只有 `review` 阶段使用审核池。构建协议请求前调用 `createModelSelection` 返回的选择函数，按角色创建原有池客户端。
+任务意图和清单核对使用生成候选和本轮实际协议，单独发起无工具、非流式请求。审核不沿用生成协议、已锁候选、工具或历史会话标识。仅传已授权的必要材料。
 沿用 `executeWithPool` 的连接故障分类，每角色首次锁定前最多取 5 个候选，受剩余时间和次数限制。每次实际 POST 单独计量。锁定后不拼接、不换候选。
 取消、额度、拒答、无效判定及内容否决不得触发故障切换。连接失败不消耗内容修复机会。每次派发前复核访问、历史和证据权限。
 
@@ -377,9 +390,13 @@ B 在 `audit-tasks.mjs` 同时导出 `checkProgram(input)`，同步返回 `{deci
 
 #### 模式、修复和追踪（C、D、E）
 
-普通网页和旧版网页固定 enforce。普通聊天、模型设置、候选测试、请求头和查询参数均不能选择审核模式。
-仅隔离评测和正式管理员的合成调试可用 shadow 或 off，均禁止真实副作用、业务保存、外发及真实模型请求。三种模式共享相同的生成输入、工具声明和证据采集。
-shadow 记录判定，不干预生成或触发纠正。off 不调用任何语义审核，含意图与清单核对。模拟执行使用固定回执，程序权限和安全校验始终有效。
+正式管理员可在「模型设置」保存交付审核开关。持久及旧版网页每轮采用服务端当时读取的配置，聊天正文、请求字段、请求头、查询参数和连接测试均不能覆盖。修改从下一轮生效，已保存的回复和追踪保持原样。
+默认开启时执行下述完整审核流程，审核失败仍按失败处理。关闭后，普通回复、工具结果、联网搜索和知识库答复跳过最终语义审核，不派发 `audit` 或 `reaudit`，也不触发审核纠正或审核补证。
+此时不会由审核模型判断答复的语气、语义依据、完整性和安全性。操作前的意图复核和独立交付清单仍按原条件调用生成池，工具权限、逐项确认、原文访问与版本、日期、引用编号、计算回执和保存前正文绑定仍生效。来源编号、链接与计算行仍由服务端排版。
+开关不改变草稿生成过程。规划、目标自查、执行意图复核、必要的清单核对和补齐均在最终审核前完成。审核池不可用时，关闭开关仍可完成这些步骤。开启时，审核失败不会自动关闭开关。
+`review.result` 的交付阶段记录 `mode:"off"`、`status:"skipped"`、`reason:"off"`，无模型派发时 `attempt` 和 `ms` 为 `null`。适用检查项记录 `skipped/off`，程序校验错误仍会阻止交付。仅当前生产会话可绑定这一轮的跳过结果。
+
+隔离评测和正式管理员的合成调试另有独立模式，不影响生产设置。shadow 仅记录判定，off 跳过包括意图和清单在内的全部语义审核。模拟执行使用固定回执，禁止真实副作用、业务保存、外发及真实模型请求。
 
 管理台提供 `POST /api/model/review/debug`，D 按 `http.debug` 和 `debugResult` 对接。仅接收 `{version:1,caseId:"tool-v1",mode}`。
 模式仅 enforce、shadow、off。额外参数、未知版本或案例返回 422，身份规则同模型设置。仅使用服务端合成案例，返回 200 和
@@ -467,13 +484,16 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 对外提供网页时，将 HTTPS 反向代理指向网页对话端口（默认 `127.0.0.1:9090`），并保留访问域名的 `Host`。网页对话端口提供根路径、聊天资源、账号和问答接口。
 
-管理台后端直接提供构建产物时，`GET /admin` 与根路径都返回管理台页面。账号相关接口如下。
+管理台后端直接提供构建产物时，`GET /admin` 与根路径返回同一份入口页面。未登录时，即使从 `/admin` 开始登录，完成登录后也会先进入网页聊天。账号相关接口如下。
 
 | 接口 | 权限 | 响应 |
 | --- | --- | --- |
 | `POST /api/login`、`GET /api/me` | 登录公开，账号信息需登录 | 返回 `{ id, email, role, mustChangePassword }`，其中 `mustChangePassword` 表示必须先更改临时密码。 |
-| `GET /api/admin/users` | 管理员 | `{ users: [{ id, email, role, status, lastLoginAt }] }`，按邮箱排序。`status` 为 `active` 或 `disabled`。`lastLoginAt` 为最近一次成功登录的 ISO 8601 时间，无记录时为 `null`。 |
-| `GET /api/admin/users/:id/events` | 管理员 | `{ events: [{ id, kind, occurredAt, actorEmail }], nextCursor }`，从新到旧。可用 `limit` 指定每页 1–50 条，默认 20 条。把 `nextCursor` 原样传给下一页的 `before`，末页返回 `null`。 |
+| `GET /api/admin/users` | 正式管理员 | 无参数时按邮箱返回全部正式账号 `{ users }`。带查询参数时返回 `{ users, total, page, pageSize }`，其中 `total` 为符合条件的总数。 |
+| `GET /api/admin/session-policy`、`POST /api/admin/session-policy` | 正式管理员 | 返回 `{ hours, options: [{ hours, label }] }`。同源 JSON 提交 `{ hours: 168 }` 可修改全局网页登录时长。 |
+| `POST /api/admin/users/:id/sign-out` | 正式管理员 | 同源 JSON 提交 `{ confirmed: true }`，使该账号的全部普通网页会话失效，返回 `{ ok: true }`。禁止操作自己的账号，返回 `403`。 |
+| `POST /api/admin/users` | 正式管理员 | 同源 JSON `{ email, temporaryPassword, role? }`。成功返回 200 和 `{ user }`，默认角色为 `user`。 |
+| `GET /api/admin/users/:id/events` | 正式管理员 | `{ events: [{ id, kind, occurredAt, actorEmail, fromRole, toRole }], nextCursor }`，从新到旧。用 `limit` 指定每页 1–50 条，默认 20 条。保留筛选条件，把 `nextCursor` 原样传给下一页的 `before`，末页返回 `null`。 |
 | `PATCH /api/admin/users/:id` | 管理员 | 同源 JSON，只提交 `{ role }`（`admin` 或 `user`）或 `{ status }`（`active` 或 `disabled`），返回 `{ user }`。降级或停用最后一位启用的管理员返回 `409`。 |
 | `POST /api/admin/users/:id/reset-password` | 管理员 | 同源 JSON `{ temporaryPassword }`，密码遵守[新密码规则](#预置首位管理员)。返回 `{ ok: true }`，账号下次登录后必须更改临时密码。 |
 | `GET /api/chat/threads` | 已登录账号 | `{ threads: [{ id, title, updatedAt }] }`，按最近活动排序。通过兼容入口保存的网页历史归同一账号的 `legacy` 会话。 |
@@ -486,11 +506,25 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 | `POST /api/me/password` | 已登录账号 | 提交 `{ currentPassword, newPassword }`。使用临时密码登录时，`currentPassword` 填写临时密码，`newPassword` 须与临时密码不同。成功后返回 `{ ok: true }`，当前和其他登录会话均失效，请使用新密码登录。 |
 | `GET /api/auth/config` | 公开 | `{ adminUrl, chatUrl }`。后端直出时使用已配置的监听端口，本地开发时使用前端开发服务端口。 |
 
-账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效；重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出；业务接口返回 `403`。
+账号管理接口仅在管理台后端开放。停用账号、变更角色或重置密码后，原会话失效。迁移 `0029_account_session_revocation` 后，数据库在账号启停时同步清除该账号的普通网页会话，重新启用后须重新登录。使用临时密码登录后，可以查看 `GET /api/me`、更改密码或退出，业务接口返回 `403`。
+
+**创建正式账号**。先按已授权的数据库更新流程完成迁移 `0027_account_audit`。核对邮箱与角色，按[新密码规则](#预置首位管理员)设置临时密码。创建后账号立即启用，不发验证邮件，响应和历史记录均不含密码。请通过私密渠道将临时密码单独交给本人。邮箱去除首尾空白并转为小写，已占用返回 `409 ACCOUNT_EMAIL_EXISTS`。未登录返回 `401`，非正式管理员、尚未改密或跨源写入返回 `403`，字段或查询条件无效返回 `422`。
+
+**网页登录管理**。迁移 `0028_session_policy` 后，服务端只保存会话凭据的摘要。首次从旧版升级需重新登录。可选 24 小时（1 天）、72 小时（3 天）、168 小时（7 天）、336 小时（14 天）、720 小时（30 天）。只接受选项中的整数，其他值返回 `422`，原设置不变。更改后仅新登录使用新时长。使用期间不会延长截止时间。面试临时通行证仍按原规则处理。
+
+账号列表的 `sessionCount` 是有效网页会话数。同一浏览器的多个标签页可共用同一个会话。`lastActiveAt` 是有效会话中最近的活动时间，无有效会话时为 `null`。最近五分钟内登录或使用受保护接口时，`online` 为 `true`。后台核验 `GET /api/me` 和轮询提醒不计入活动。离线账号仍可能有有效会话。强制退出会断开这些会话的订阅，并在账号变更历史中记录一条 `sessions_revoked` 及操作人邮箱。再次提交时若已无会话，不重复记账。退出网页不会撤销个人 MCP 授权。
+
+**筛选正式账号**。每项为 `{ id, email, role, status, lastLoginAt, sessionCount, lastActiveAt, online }`。最近一次成功登录时间 `lastLoginAt` 使用 ISO 8601，无记录时为 `null`。分页请求示例为 `GET /api/admin/users?page=1&pageSize=20&q=team&role=user&status=active&login=30d`。省略不需要的条件，以下条件同时生效。
+
+- `q` 按邮箱片段匹配，忽略大小写，`%` 和 `_` 按字面匹配。`role` 取 `user` 或 `admin`，`status` 取 `active` 或 `disabled`。
+- `login` 取 `today`、`7d`、`30d`、`90d`、`older30d`、`older90d`、`never` 或 `custom`。最近若干天包含今天，按北京时间自然日计算。较早登录指在对应范围之前成功登录过，不含从未成功登录的账号。自定义范围同时提交 `from`、`to`，如 `login=custom&from=2026-01-01&to=2026-01-31`，包含首尾两天。
+- `page` 从 1 开始，`pageSize` 取 20（默认）、50 或 100。越界页返回空列表并保留总数。`sort` 取 `lastLoginAt`（默认）、`email`、`role` 或 `status`，`order` 取 `desc`（默认）或 `asc`。空值排在最后，同值按邮箱、编号升序排列。
+
+**查询历史**。打开历史时传 `group=changes` 查看变更，`group=login` 查看登录，`group=all` 或省略分组查看全部。可按组内事件 `kind` 和北京时间日期 `from`、`to` 筛选，日期为 `YYYY-MM-DD`，可只传一端。管理员直接创建账号时记录 `account_created` 和初始角色 `toRole`。角色变更记录 `fromRole` 与 `toRole`。未记录的角色为 `null`，旧记录仅显示角色已变更，不按当前角色推断。
 
 网页使用同一套知识库问答流程。首次用原问题检索 `robot-chat` 中当前可读的资料，最多取十条原文片段。若只有一项必要事实缺少依据，可在原问题范围内补查一次，仍使用知识库。重复检索词会跳过，未找到新片段时停止。每轮最多审核二十条片段。
 排序检索按工作区、资料可见性和明确指定的文档范围筛选候选。原问题指向「我们公司」或「本单位」时，初查、补查和原文复核均沿用组织范围。员工指南、操作手册等资料可在句首或列表项以「本单位的……」或「我们单位的……」明确适用范围。公开参考资料中的一般性提及仍按公开资料处理。资料的共享与私有权限由知识库单独核对。
-审核逐项核对必要事实和适用条件，确认引文与对应片段的原文一致。模型最多纠正一次并复审一次。缺少用户才能提供的条件时，请用户补充。候选中适用同一情形的条款冲突时，提示资料冲突并暂缓作答。发送有据答复前重新检查本轮全部片段的读权限和指纹。资料发生变化、变得不可读，或证据仍无法支持结论时，提示未找到依据。查询或审核服务失败时，提示稍后重试。持久网页会话将未通过的请求记为失败，供用户手动重试。
+开启交付审核后，审核模型逐项核对必要事实和适用条件，确认引文与对应片段的原文一致。模型最多纠正一次并复审一次。缺少用户才能提供的条件时，请用户补充。候选中适用同一情形的条款冲突时，提示资料冲突并暂缓作答。发送有据答复前重新检查本轮全部片段的读权限和指纹。资料发生变化、变得不可读，或证据仍无法支持结论时，提示未找到依据。查询或审核服务失败时，提示稍后重试。持久网页会话将未通过的请求记为失败，供用户手动重试。
 
 知识库答复引用含阿拉伯数字的条款时，逐句照录原文并紧接来源编号，保留主体、条件、界限和单位。核对单个数值的完整原句时，允许汉字与数字之间的排版空格和成对的加粗标记。多条分别引用的数字事实若仅有「的」字增减或位置差异，可在原有纠正次数内一起恢复各自原句。单条事实还可纠正部分助词和冒号差异。所有原句、事实名称及来源编号均须通过复审。
 原问题中如「三件」这样明确的个位整数数量，可用原话中的数字和量词一起核对计算操作数。仅支持部分常用量词和明确的计数语境，不换算资料中的汉字数字，也不推断日期、范围、带符号数或分数。
@@ -530,12 +564,12 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 - **计算**支持四则、括号、百分比、金额舍入、自然日加减和日期差，例如“268 元打八五折，三人平摊到分是多少？”
 - **读取链接**支持本条消息中的公开 HTTP/HTTPS 网页，每条消息最多读三个。等价网址按同一网页处理，未提供的网址和超过上限的读取不占派发次数。回复附实际读到的最终网址。网页须提供 HTML 或纯文本，登录页、纯图片与仅靠脚本生成的正文可能读不到。在使用代理占位地址的网络中，读取器会经 Cloudflare 加密 DNS 复核域名的公网地址。
-- **一次性提醒**仅作用于本人账号，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。提醒经审核后保存。到期后可在网页中查看，后端重启会处理已到期的待办。
+- **一次性提醒**仅作用于本人账号，例如“十分钟后提醒我交材料”。回执含北京时间、事项和编号，可用“查看我的提醒”“取消提醒 R-…”或“把提醒 R-… 改到明天上午十点”。提醒通过本轮适用检查后保存。到期后可在网页中查看，后端重启会处理已到期的待办。
 
 内置搜索取决于候选协议和上游通道。网关拒绝搜索工具时，助手使用同一模型继续回答，并要求它说明哪些最新信息无法核实；配置为 `Chat Completions` 的候选同样支持上述本地工具。
 偏好识别、知识库作答和重写沿用生成候选。发送前审核使用独立审核会话。网页普通模型问答每条消息的缺省总时限为 150 秒。
 
-模型生成回复和偏好操作回执都须审核。清空自定义规则后仍检查角色切换和内置规则。安全拒绝时不发送原稿，普通正文按上述条件修正并复审。
+开启交付审核后，模型生成回复和偏好操作回执都须审核。清空自定义规则后仍检查角色切换和内置规则。安全拒绝时不发送原稿，普通正文按上述条件修正并复审。
 
 联网问答的首次审核和复审同时核对原问题、答复与搜索摘录。首次审核发现证据不足时最多补查一次，已有证据时可直接据此纠正。最终来源跟随通过复审的正文。
 
@@ -556,13 +590,13 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 两种模型协议均声明两种互斥格式。预览省略 `mode` 和每步的 `arguments`，执行填写 `mode: "execute"` 和每步的 `arguments`，无参数时用 `{}`。可信本地工具可声明公开的结果数据结构。路径直接从结果数据根开始，例如数据为 `{"count":779}` 时使用 `["count"]`。声明中不存在的路径和已知不兼容的类型会在派发前拒绝整张图。未声明结果结构的工具沿用运行时检查。即使已有声明，派发依赖步骤前也会核对实际结果和目标参数。
 
-服务端校验整张图的工具可用性、权限、参数、依赖、阶段和预算。派发前，服务端用不提供工具的独立模型请求复核用户当轮原话。只有明确要求实际执行时才派发。执行仅限读取和无副作用计算，需确认的操作不会自动派发。依赖步骤成功后才绑定实际结果，并按目标工具的参数类型复核。失败会阻止依赖它的步骤，独立步骤继续在预算内运行。同批不同工具最多并行四项，派发时复核权限、证据和剩余额度。外部工具提交绑定参数前，在发送授权事务内复核来源证据。执行过程中沿用已有进度，最终答复经过整轮审核。诊断记录工具、步骤编号、模型尝试编号和状态。
+服务端校验整张图的工具可用性、权限、参数、依赖、阶段和预算。派发前，服务端用不提供工具的独立模型请求复核用户当轮原话。只有明确要求实际执行时才派发。执行仅限读取和无副作用计算，需确认的操作不会自动派发。依赖步骤成功后才绑定实际结果，并按目标工具的参数类型复核。失败会阻止依赖它的步骤，独立步骤继续在预算内运行。同批不同工具最多并行四项，派发时复核权限、证据和剩余额度。外部工具提交绑定参数前，在发送授权事务内复核来源证据。执行过程中沿用已有进度，最终答复按本轮配置执行交付审核。诊断记录工具、步骤编号、模型尝试编号和状态。
 
-通过审核的完整建议在正在订阅的持久请求 `done` 帧中附带 `taskPlan`，包含 `goal`、`steps`、`missing` 和服务端生成的 `authorization`。步骤含稳定编号 `id`、`goal`、`capability`、`dependsOn`、`inputs` 和 `criterion`。输入引用用户原文或依赖步骤的预期结果。授权项按步骤标明 `effect`、本地或外部 `scope` 和 `confirmationRequired`，供查看权限要求。历史仅保留已审核的聊天正文。普通回复和澄清沿用原有终帧。
+通过审核的完整建议在正在订阅的持久请求 `done` 帧中附带 `taskPlan`，包含 `goal`、`steps`、`missing` 和服务端生成的 `authorization`。步骤含稳定编号 `id`、`goal`、`capability`、`dependsOn`、`inputs` 和 `criterion`。输入引用用户原文或依赖步骤的预期结果。授权项按步骤标明 `effect`、本地或外部 `scope` 和 `confirmationRequired`，供查看权限要求。历史仅保留通过本轮交付检查的聊天正文。普通回复和澄清沿用原有终帧。
 
 已登录用户在持久网页对话中省略 `mode`、管理台使用「大模型回复」时，普通问答在差旅演示开启和关闭时均直接发起答复。知识库支持检索和原文复核时，模型可在首次答复中单独调用无参数的 `consult_knowledge`。服务端使用已保存的原问题检索当前有权读取的资料。两种模型协议均把限量摘录和本轮引用编号交还给提出调用的智能体，沿用原候选模型、协议、剩余额度和截止时间。后续只可使用只读四则计算工具 `calculate`，取时、联网、提醒及其他工具均不进入这段续答。
 
-智能体可从原问题和引用的资料取数字，交给计算工具核对。发送前审核同时核对原文、算式和实际回执。缺少操作数依据、回执不符、权限撤销或资料变更时，未核实的结果不能交付。网页仍实时显示检索、计算和审核进度；只有通过审核并复核权限与资料版本的完整正文才会保存并发出。资料摘录、计算参数、回执和草稿不写入这段续答的诊断正文。
+智能体可从原问题和引用的资料取数字，交给计算工具核对。发送前审核同时核对原文、算式和实际回执。缺少操作数依据、回执不符、权限撤销或资料变更时，未核实的结果不能交付。网页仍实时显示检索、计算和审核进度；只有通过本轮交付检查并复核权限与资料版本的完整正文才会保存并发出。资料摘录、计算参数、回执和草稿不写入这段续答的诊断正文。
 
 同一问题同时要求查资料和独立计算时，先交接知识库，再使用计算工具。续答会为每条成功的计算结果收到服务端分配的当轮回执编号。资料事实使用原文引用，计算行使用对应回执，最终显示算式与实际结果。独立计算的数字来自原问题，依赖资料的数字还需与正文引用的原文对应。审核发现必需计算缺少回执时，会停止交付。
 
@@ -594,11 +628,11 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 `thread` 包含 `{ id, title, updatedAt, pinned, status, requestId }`。`status` 与 `requestId` 优先指向当前任务，否则指向最近更新的请求；旧会话尚无持久请求时两者为 `null`。新会话标题取首问合并空白后的前 60 个字符，已有标题继续使用原值。标题在本地生成。
 
-`request` 包含 `{ id, threadId, question, mode, status, createdAt, updatedAt, answer, error }`，已关联原差旅任务的补充消息另含 `travelRequestId`。状态为 `running`、`completed`、`failed`、`cancelled` 或 `interrupted`。`answer` 读取已持久化的已审核回复。未生成或对应回答已按记忆规则清除时为 `null`。`error` 是可展示的失败或停止提示，无提示时为 `null`。`retryable` 表示状态允许手动重试。
+`request` 包含 `{ id, threadId, question, mode, status, createdAt, updatedAt, answer, error }`，已关联原差旅任务的补充消息另含 `travelRequestId`。状态为 `running`、`completed`、`failed`、`cancelled` 或 `interrupted`。`answer` 读取已持久化的最终回复。未生成或对应回答已按记忆规则清除时为 `null`。`error` 是可展示的失败或停止提示，无提示时为 `null`。`retryable` 表示状态允许手动重试。
 
 持久历史响应的可选字段 `order` 按展示顺序引用同一响应中的每一项。`{ kind: "history", index }` 引用 `history` 的从零起算下标，`{ kind: "request", id }` 引用 `requests` 的请求编号。缺少 `order` 时可依次展示 `history` 和 `requests`。旧版历史接口仍只返回 `{ history }`。
 
-新版以旧协议问答保存和持久请求首次受理的顺序交错排列。重试保持原位置。同一已审核回答通过持久请求引用展示一次。升级前有留存问答的持久请求使用该问答的保存顺序。缺少留存问答的旧请求无法确定在旧问答中的准确位置，统一放在这批可定位的记录之后，按请求创建时间和写入先后排列。
+新版以旧协议问答保存和持久请求首次受理的顺序交错排列。重试保持原位置。同一最终回答通过持久请求引用展示一次。升级前有留存问答的持久请求使用该问答的保存顺序。缺少留存问答的旧请求无法确定在旧问答中的准确位置，统一放在这批可定位的记录之后，按请求创建时间和写入先后排列。
 
 发送、续订和重试接受 `Accept: application/x-ndjson`。连接到正在运行的任务时，服务端返回 `200` 和 `application/x-ndjson`，每行一个事件。已经结束的任务返回 JSON 快照。首帧为 `{ type: "start", id, threadId }`，表示提交已落库。安全提示可通过带 `text` 的 `replace` 发出。成功终帧 `{ type: "done", answer }` 用于显示本轮正文，失败终帧 `{ type: "error", message, status }` 用于显示失败原因。若传输异常关闭或无法确认终态，先读取状态接口，再决定是否手动重试。
 
@@ -606,8 +640,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 发送、续订和重试可用 `Accept: application/x-ndjson; progress=1` 接收 `{ type: "progress", attempt, step }`，此格式替代文字型 `step` 帧。续订在 `start` 后发送当时每步的最新状态，随后逐步推送变化。
 `step` 含 `id`、`kind`、`status` 和 `durationMs`。客户端以 `attempt` 识别本次尝试，以 `step.id` 覆盖同一步的旧状态，并按首次出现的顺序显示。显式重试会递增 `attempt` 并清空旧步骤。
 
+执行意图复核、清单核对、工具结果复查和修复均显示为生成步骤。按配置跳过最终审核时不创建审核进度步骤。
 步骤种类为 `generation`（生成）、`local_tool`（本地工具）、`external_tool`（外部工具）、`external_retry`（外部查询重试）、`retrieval`（知识库检索）、`search`（联网搜索）和 `review`（审核）。
-状态为 `running`、`completed`、`failed`、`cancelled`、`revoked` 或 `interrupted`。未测得耗时为 `null`。步骤只描述活动状态，回答以审核后的终帧和已持久化的答案为准。
+状态为 `running`、`completed`、`failed`、`cancelled`、`revoked` 或 `interrupted`。未测得耗时为 `null`。步骤只描述活动状态，回答以交付终帧和已持久化的答案为准。
 
 回答完成时若某一步的已保存状态仍为 `running`，服务端在 `done` 前以原步骤编号推送 `interrupted` 和 `durationMs: null`，状态及历史快照也返回该状态。客户端应独立应用步骤帧与回答终帧。处理缺失步骤终态的旧快照时，即使回答成功，也将遗留的 `running` 步骤显示为 `interrupted`，并保留已确认的步骤状态。
 
@@ -615,15 +650,15 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 失败的工具与搜索步骤可附 `failureReason` 与 `failureLabel`。原因枚举及展示文字为 `timeout`（查询超时）、`no_data`（未找到可用数据）、`invalid_arguments`（参数无效）和 `unavailable`（暂时无法查询）。实时、续订、状态及历史使用相同字段，旧步骤可省略。字段仅用于对应步骤，内容来自服务端固定文案。回复正文保留有依据的结果，已由重试或其他查询核实的事项直接作答，仍缺少依据的所问事项只说明一次。
 
-网页问答在生成和审核期间实时报告进度，草稿和改写仅供审核。通过审核、完成保存并通过交付检查后，`progress=1` 的订阅在 `done` 中一次收到完整正文。运行中及未通过审核的普通请求在状态和历史中的 `answer` 为 `null`。为旧客户端保留文字型 `step`，符合原兼容条件的持久请求仅在首次订阅的 `done` 前发送一条已审核的完整 `delta`。续订恢复的是进度和终态，完成后可从 JSON 快照读取已保存的答复。
+网页问答在生成和审核期间实时报告进度，草稿和改写仅供审核。完成保存并通过交付检查后，`progress=1` 的订阅在 `done` 中一次收到完整正文。运行中及未通过审核的普通请求在状态和历史中的 `answer` 为 `null`。为旧客户端保留文字型 `step`，符合原兼容条件的持久请求仅在首次订阅的 `done` 前发送一条完整的 `delta`。续订恢复的是进度和终态，完成后可从 JSON 快照读取已保存的答复。
 
 断开页面连接、退出登录或登录会话到期会取消相应的订阅，任务继续运行。使用有效会话可重新订阅。服务重启后首次处理持久对话时，将遗留的运行请求标记为 `interrupted`，仍有有效差旅执行租约的请求继续保留。重复发送相同编号和内容只返回已有任务，不会再次生成；同编号不同内容、复用已删除请求的编号或在同一会话内复用旧版聊天已占用的编号返回 `409`。如果提交重试期间任务已开始另一轮尝试并结束，原重试返回 `409`。缺失或不属于当前账号的合法编号统一返回 `404`；参数校验失败返回 `422`，模型未启用返回 `503`，并发超限返回 `429`。未受理的首问不写入会话列表。
 
 持久网页问答在派发、保存和交付前核对账号状态、凭据版本、会话和当前请求尝试。偏好读取、变更、关联诊断正文清理和提醒的后续确认状态也受同一授权约束。遗忘偏好与对应诊断正文清理在同一事务内完成。停止任务、撤销权限或替换尝试会阻止旧尝试继续读写或输出。MCP 调用仍须满足外部工具的原有会话授权。知识库原文在每次发送含证据的模型请求前复核，保存和交付前再次复核。原文版本或可读范围发生变化时停止使用该证据。
 
-持久网页回合的提醒创建、改期、取消和偏好变更在审核后与该请求的成功结果一并保存。事务失败时，原提醒、后续确认上下文及偏好保留。若连接中断，请用原请求编号查询结果。重试旧版本受理的请求时，若无法确认此前的本地变更是否已保存，系统会拒绝再次变更，并提示先查看当前状态。偏好回执可在持久请求中查阅，后续聊天不会把回执作为对话记忆。
+持久网页回合的提醒创建、改期、取消和偏好变更通过本轮适用检查后与该请求的成功结果一并保存。事务失败时，原提醒、后续确认上下文及偏好保留。若连接中断，请用原请求编号查询结果。重试旧版本受理的请求时，若无法确认此前的本地变更是否已保存，系统会拒绝再次变更，并提示先查看当前状态。偏好回执可在持久请求中查阅，后续聊天不会把回执作为对话记忆。
 
-旧版网页同样在审核通过后复核当前授权，再保存提醒、改期确认上下文或偏好。若保存或回复送达结果不明，先查看当前提醒或偏好。重复发送同一消息编号不会再次执行可能已保存的变更。
+旧版网页同样在交付前复核当前授权，再保存提醒、改期确认上下文或偏好。若保存或回复送达结果不明，先查看当前提醒或偏好。重复发送同一消息编号不会再次执行可能已保存的变更。
 
 持久任务在终端以 `chat.job` 记录已保存（`saved`）、已完成（`completed`）、失败（`failed`）、已取消（`cancelled`）和重启后中断（`interrupted`）。手动重试进入运行状态后也记录 `saved`。每次运行的首个订阅断开以 `chat.transport` 的 `disconnected` 单独记录，任务仍可继续生成。每行包含 `thread_id` 和持久任务的 `request_id`，有追踪时附上 `trace_id`。HTTP 访问日志的 `request_id` 是单次 HTTP 请求的编号。终端生命周期日志只输出状态和编号，不含提问、回复或凭据。
 
@@ -639,7 +674,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 #### 继续普通网页任务
 
-普通网页聊天执行复杂任务时，可能会先询问缺少的信息。可以先聊别的，再回到原会话，发送一条新消息指出要继续的任务并补充信息。例如「继续核对实验样本，样本编号是 17」。刷新页面或后端重启后，用同一账号重新登录即可继续。若几项任务都符合描述，系统会请你说明是哪一项。原来只要求方案的任务仍只补全方案。
+普通网页聊天执行复杂任务时，可能会先询问缺少的信息。可以先聊别的，再回到原会话，发送一条新消息指出要继续的任务并补充信息。例如「继续核对实验样本，样本编号是 17」。刷新页面或后端重启后，会话仍有效时可直接继续。若几项任务都符合描述，系统会请你说明是哪一项。原来只要求方案的任务仍只补全方案。
 
 后端通过迁移 `0022_web_tasks` 保存任务进度和剩余额度。等待用户补充的时间不计入处理时限。续办会校验账号、会话、工具版本、实参和依赖，按工具的服务端声明处理已有尝试。
 
@@ -648,6 +683,8 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 - 声明支持原操作查询的本地适配器可以在原账号、会话、请求和操作范围内核对一次结果。生产适配器尚无此声明。缺少可信回执或查询结果时，相关步骤保持阻塞。结果不明的写入保持待核对，确认入口不会再次执行原操作。
 
 工具版本、恢复声明或结果结构改变后，旧任务可能需要重新发起。新任务将结果结构纳入工具版本指纹，修改或移除声明会阻止旧任务续办。早期任务在工具指纹一致且工具仍未声明结果结构时可以续办，包括自定义本地工具。当前工具新增结果声明或变更版本后，相关早期任务需重新发起。
+
+续办沿用任务累计的生成与审核用量，并取新旧生成上限中的较小值。补全实参后需要再次判断执行意图时，须为意图和后续答复留出生成额度。清单修复至少需要两次生成请求（修复及重查），如需补读工具，还要先留出一次意图复核。额度不足时保留已核实的部分并说明缺项。
 
 普通工具循环、任务执行和续办共用注册的派发规则，知识库交接后的计算仍须通过证据和答复审核。网页读取仍受当前请求提供的完整网址和读取上限约束。提醒仍需明确的本人请求及适用的时间、目标和确认校验。
 
@@ -661,7 +698,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 #### 确认普通网页任务的操作
 
-服务端注册的本地操作和管理员批准的 MCP 变更都在持久网页会话中请求确认。会话显示具体工具、目标、实参和影响。普通问答和已有的只读工具沿用原流程。聊天文字、模型回复和资料内容不会提交确认。每项变更必须单独确认，等待时间为五分钟。
+服务端注册的本地操作和管理员批准的 MCP 变更都在持久网页会话中请求确认。会话显示具体工具、目标、实参和影响。普通问答和已有的只读工具沿用原流程。聊天文字、模型回复和资料内容不会提交确认。每项变更必须单独确认，等待时间为五分钟。两种设置下，每个新执行计划最多四张确认卡，为逐卡交付和最终答复各留一次审核的空间。查询后再次提议变更还须有足够的生成额度完成提议、意图复核和总结。
 
 两种模型协议都将受保护能力的名称、说明和参数约束放在首轮计划指引中。模型使用 `propose_task` 提交完整的执行计划，服务端核对绑定并在可解析准确参数时生成待确认操作。预览计划、直接调用或格式错误的计划均不会生成操作记录。依赖结果可以按已声明的类型绑定，缺少必要参数时先请用户补充。
 
@@ -691,7 +728,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 每项最多复查两次。只有查到仍在处理的依据，且剩余时间和额度允许时，才可再查一次。答复逐项区分符合要求、处理中、明确失败、尚未达到要求和无法核实。没有合适的读取权限、目标不唯一或证据不足时，请核对上游记录，避免重复提交。复查不会再次写入，也不能代替下一项的批准。
 
-复查沿用模型生成、工具派发和服务额度，保留总结和审核额度。在请求追踪中可查看 `task.verification` 的查询选择、判断与结果，模型调用按 `completion_verify` 计入生成。复查记录不保存原始查询结果。交付以及后续批准时展示先前结果前，会再次核对相关授权。两种协议的[复查验收](../backend/tests/web-readback-http.test.mjs)使用合成服务和临时数据库。
+复查沿用模型生成、工具派发和服务额度，为总结和必要的清单核对保留生成次数。在请求追踪中可查看 `task.verification` 的查询选择、判断与结果，模型调用按 `completion_verify` 计入生成。复查记录不保存原始查询结果。交付以及后续批准时展示先前结果前，会再次核对相关授权。两种协议的[复查验收](../backend/tests/web-readback-http.test.mjs)使用合成服务和临时数据库。
 
 只办理了部分事项时，已收到响应的操作与下一项待批准、尚未执行的操作分开显示。拒绝后续操作不会撤销先前的变更。外部服务仍在处理或结果未知时，请先查看操作记录并向上游核对，避免重复提交。系统不会为补齐答复而重新写入。
 
@@ -784,7 +821,9 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 ## MCP 外部工具与变更确认
 
-普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0027_mcp_responsibility`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+普通网页问答可使用管理员批准的 MCP 工具。知识库问答和差旅办理流程不提供外部 MCP 工具。请在首轮部署验收通过后核对数据库迁移基线和备份，再按[数据库初始化步骤](#首次启动)升级至当前迁移头 `0030_mcp_and_sessions`。旧服务的单轮共享上限为 3 时迁移为继承全局策略，原值 1 或 2 时作为每个工具的上限保留。启用、停用、刷新和调整额度均通过管理台完成，后续对话读取保存后的配置。
+
+从 `0027_mcp_responsibility` 或 `0029_account_session_revocation` 升级时，Alembic 会补齐另一条分支的迁移，再合并到同一版本。前者保留服务职责，首次启用持久网页会话后需要重新登录。后者保留个人授权时长和已保存的网页会话。升级后 `alembic_version` 应只有一行 `0030_mcp_and_sessions`。
 
 1. 在「MCP 工具」填写公开 HTTPS Streamable HTTP 地址、备注和认证方式，然后测试连接。测试只建立连接并读取目录。核对服务文档与参数定义，选择要批准的工具，最后确认保存。新服务初始停用，检查方式默认为手动。
 2. 管理员逐项核对接口文档和实际权限。未声明只读的工具需要明确分类。仅批准只读或非破坏性的普通变更。禁止批准高风险操作。目录刷新后，新增项初始关闭，定义变化或重新出现的工具等待重新批准，消失的工具标为不可用。刷新失败保留原目录。
@@ -811,11 +850,11 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 | 接口 | 请求及响应 |
 | --- | --- |
-| `GET /api/mcp` | 返回 `{ servers, defaults, limitBounds }`。空列表时 `servers` 为 `[]`。`limitBounds` 以字段为键，每项为 `[最小值, 最大值]`。 |
+| `GET /api/mcp` | 返回 `{ servers, defaults, limitBounds, oauthHourOptions, defaultOAuthHours }`。空列表时 `servers` 为 `[]`。`limitBounds` 以字段为键，每项为 `[最小值, 最大值]`。 |
 | `GET /api/mcp/:id` | 返回 `{ server }`。 |
 | `GET /api/mcp/:id/tools` | 返回 `{ revision, tools }`。工具项含 `id, name, state, modelName, description, schema, selectable, fingerprint, readOnly, readOnlyAttested`。状态为 `off`、`approved`、`held` 或 `missing`。 |
 | `GET /api/mcp/:id/metrics` | 返回 `{ records }`，按 `kind` 与 `outcome` 汇总今日和本月次数 `daily, monthly`。业务尝试、手动检查及定时检查分别为 `tool`、`manual`、`scheduled`。 |
-| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, responsibility?, notes?, endpoint, auth?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
+| `POST /api/mcp/test` | 提交 `{ id?, revision?, name, responsibility?, notes?, endpoint, auth?, oauth?, oauthHours?, queryParams?, extraHeaders?, limits? }`。返回 `{ status, checkedAt, latencyMs, draftId, expiresAt, tools, oauthHours }`。测试目录项含 `name, description, schema, selectable, fingerprint, readOnly`。 |
 | `POST /api/mcp/responsibility/generate` | 已保存的服务提交 `{ id, revision }`。使用测试目录时提交测试请求体和 `draftId`。成功返回 `{ responsibility }`，不消耗草稿，也不保存。 |
 | `POST /api/mcp/save` | 提交与测试一致的连接字段。确认目录时同时提交 `draftId` 和完整的 `selections`。保存直接使用测试快照，无需再次请求上游。只保存配置时省略这两个字段。返回 `{ server }`。 |
 | `POST /api/mcp/:id/refresh` | 提交 `{ revision }`，返回 `{ revision, discoveredAt, responsibilityStale, tools }`。 |
@@ -844,7 +883,7 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 变更必须允许写入并提交 `access: "write"` 及 `risk: "R1"` 或 `"R2"`。变更强制使用个人连接。显式破坏性工具和更高风险级别不可用。只读确认不会授权变更。若工具声明了 `helpers`，还须在同一服务中逐项批准其中的预览、回执工具为个人读取。上游账号必须有对应权限。
 
-`server` 包含 `id, revision, name, responsibility, responsibilityStale, notes, endpoint, enabled, auth, oauth, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
+`server` 包含 `id, revision, name, responsibility, responsibilityStale, notes, endpoint, enabled, auth, oauth, oauthHours, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
 
 高级选项的缺省值为 `connectMs: 10000`、`executionMs: 30000`、`callsPerTurn: null`、`consecutiveFailures: null`、`resultBytes: 32768`、`dailyLimit: null`、`monthlyLimit: null`、`healthIntervalSeconds: null`、`healthDailyLimit: 24`。连接时限范围为 100–30000 毫秒，执行时限为 100–120000 毫秒，结果上限为 1024–32768 字节。非空检查间隔为 900–604800 秒，检查每日限额为 1–96 次。
 
@@ -853,6 +892,10 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 未登录返回 `401`，非管理员或跨源提交返回 `403`，服务不存在返回 `404`，过期版本或重复地址返回 `409`。校验与上游测试失败返回 `422`，可包含 `field` 和 `code`。达到检查限额、冷却中或正在检查时返回 `429`。端点无法使用时先保留目录并查看检查时间和状态，更换凭据或地址后再刷新和审批。
 
 ### 个人连接和操作核对
+
+聊天会按本轮实际可用的服务和操作说明结果。若只能查询，查询成功也不会保存变更，请到原服务手动办理。某项查询被拒绝时，请核对该项的访问范围。个人连接尚未授权或已失效时，可在「授权列表」中连接或重新授权。连接成功不保证支持所需的变更。
+
+操作待确认时，请逐项核对确认单。已提交但结果不明时，请先在原服务核对操作记录和回执，避免重复提交。答复审核只判断内容能否交付，不会代替授权、确认或业务回执。
 
 正式用户登录网页聊天后，用 `GET /api/me/mcp` 查询已启用且有个人工具的服务。响应为 `{ accountId, servers: [{ id, name, revision, connected, expiresAt, oauth, boundAccount? }] }`，并设置 `Cache-Control: no-store`。账号编号和个人连接状态均来自本次请求的登录会话。
 
@@ -876,7 +919,13 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 网页聊天仅在当前标签页的 `sessionStorage` 中暂存账号编号、关联编号、五分钟有效期、对话编号和允许恢复的查询参数。不要写入令牌、OAuth 原始 `state`、授权码、完整网址或聊天内容。返回时先核对账号、关联编号和有效期，只恢复一次本人仍可访问的对话，再打开个人授权列表。记录无效、存储不可用或只有旧版结果标记时，按常规方式选择对话。页面清除 `mcp` 和 `mcpReturn` 标记，保留其他安全参数。
 
-服务可在测试和保存时提供 `oauth: { authorizationEndpoint, tokenEndpoint, clientId, redirectUri, scope? }`，清空时传 `null`。使用已登记的公开客户端、授权码及 S256 PKCE。回调地址为聊天站点的 `/api/me/mcp/oauth/callback`。一次性状态在五分钟后失效。令牌响应须包含 Bearer 类型及有效秒数。个人令牌到期后请重新连接。更改连接目标或认证配置后须重新核对目录，用户重新授权。请勿在聊天消息中输入令牌。
+服务可在测试和保存时提供 `oauth: { authorizationEndpoint, tokenEndpoint, clientId, redirectUri, scope? }`，清空时传 `null`。使用已登记的公开客户端、授权码及 S256 PKCE。回调地址为聊天站点的 `/api/me/mcp/oauth/callback`。一次性状态在五分钟后失效。令牌响应须包含 Bearer 类型及有效秒数。更改连接目标或认证配置后须重新核对目录，用户重新授权。请勿在聊天消息中输入令牌。
+
+每项 `server.oauthHours` 独立设置新个人 OAuth 授权的最长有效时间。新服务使用 `defaultOAuthHours`，默认 720 小时（30 天）。从 `oauthHourOptions` 读取按时长排列的 `{ hours, label }`，测试和保存时在顶层提交整数 `oauthHours`，无效值返回 `422`。编辑已有服务时省略该字段会保留原值。单独修改时长不影响现有授权、目录或启用状态。旧授权和手动令牌保留原截止时间。
+
+服务端加密保存访问令牌和可选的刷新令牌。查询授权列表、核对待确认操作或使用工具时，若访问令牌已过期，服务端可在应用授权截止前向服务方申请新令牌。同一授权的刷新串行处理，不延长原截止时间。授权到期、服务方未提供刷新令牌且访问令牌到期，或服务方拒绝刷新时，请重新授权。
+
+刷新时遇到网络中断、服务方限流或暂时不可用，授权列表和待确认操作接口返回 `503`，含 `code: "MCP_OAUTH_RETRY"` 和 `retryable: true`。原授权保留，请稍后重新加载列表或刷新确认单。刷新令牌不会自动批准操作，提交决定时仍会核对原授权和工具版本。
 
 标准服务可直接提供普通工具。先读取唯一目标，再通过上文的操作确认接口核对服务、工具、影响和完整实参。每次派发前均按实际凭据核对上游工具指纹。批准后服务端重读当前操作依赖的查询，版本或内容变化会停止变更。标准工具的影响说明来自已批准定义，具体业务版本约束需要由上游接口校验。若没有可验证回执且结果未知，保留 `reconciliation` 并到上游核对，切勿重复提交。
 
@@ -908,7 +957,7 @@ node backend/agent-trace-cli.mjs show TRACE_ID
 
 追踪详情的 `execution.attempts` 按实际模型派发列出状态、阶段、候选、协议、强度、耗时和用量。每次候选切换或协议回退各占一项。设置值、实际上游参数和上游明确回报的值分别为 `requestedEffort`、`sentEffort`、`reportedEffort`。缺少回报为 `null`，只有明确回报且彼此一致时才标记 `confirmed`。其他 `reasoningStatus` 值为 `provider_default`、`unconfirmed`、`mismatch` 和 `unsupported`。
 
-`execution.purposes` 按用途汇总派发次数 `attempts`、终态 `statuses` 和协议回退 `protocolFallbacks`。`tool_summary` 归入生成。`execution.review` 单列模型返回的审核判定，包括触发知识库补证的 `NEEDS_KNOWLEDGE`。同一派发的请求、HTTP 错误与响应事件在统计中合为一项。持久请求运行序号在任务事件中为 `detail.attempt`，在相关派发事件与执行汇总中为 `requestAttempt`。模型派发和 MCP 尝试各有自己的 `attempt` 序号。
+`execution.purposes` 按用途汇总派发次数 `attempts`、终态 `statuses` 和协议回退 `protocolFallbacks`。`tool_summary` 归入生成。`execution.review` 单列最终审核和复审的判定，包括 `skipped` 和触发知识库补证的 `NEEDS_KNOWLEDGE`。意图和清单判定仍可在 `review.result` 事件中查看，角色为 `generation`，旧事件沿用原记录。同一派发的请求、HTTP 错误与响应事件在统计中合为一项。持久请求运行序号在任务事件中为 `detail.attempt`，在相关派发事件与执行汇总中为 `requestAttempt`。模型派发和 MCP 尝试各有自己的 `attempt` 序号。
 
 `ms` 从派发到收到结果或失败，以毫秒计。`firstOutputMs` 是流式响应中首次可见内容或工具调用的耗时，非流式或未收到输出时为 `null`。用量字段以 token 计，含 `input_tokens`、`output_tokens`、`total_tokens`、`cache_hit_tokens`、`cache_miss_tokens`、`cache_write_tokens`、`reasoning_tokens`。缓存未命中数可由同一响应的输入和命中数求差。推理 token 已包含在输出用量内。缺失或互相冲突的字段为 `null`，冲突另标记 `usageConflict`。中断流尽可能保留已收到的用量。
 

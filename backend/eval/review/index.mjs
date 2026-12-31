@@ -53,8 +53,12 @@ export async function runReviewCase({ stage, mode, input, adapters, signal = new
   for (const item of attempts) {
     const review = item.role === 'review' || purposes.review.includes(item.purpose);
     const generation = item.role === 'generation' || purposes.generation.includes(item.purpose);
-    if (mode === 'off' && review) throw Error('关闭审核时发现审核派发');
-    if ((stage === 'semantic' && generation) || (stage === 'program' || stage === 'retrieval') && (review || generation)) {
+    if (mode === 'off' && (review || item.purpose === 'task_intent' || item.purpose === 'completion_check')) {
+      throw Error('关闭审核时发现审核派发');
+    }
+    const phaseCheck = source?.phase === 'pre_action' && item.purpose === 'task_intent' ||
+      source?.phase === 'completion' && item.purpose === 'completion_check';
+    if ((stage === 'semantic' && generation && !phaseCheck) || (stage === 'program' || stage === 'retrieval') && (review || generation)) {
       throw Error('独立阶段发现跨阶段派发');
     }
   }

@@ -5,8 +5,9 @@ import { toolFailure } from './tool-result.mjs';
 import { diagnose, record, registerTraceSecrets } from './agent-trace.mjs';
 import { withProgress } from './web-progress.mjs';
 import { externalDisplayHint } from './web-progress-display.mjs';
-import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, offerRevision, reconcileAction } from './mcp-actions.mjs';
-import { mcpConnections } from './mcp-connections.mjs';
+import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, offerRevision, reconcileAction, renewActionGrants } from './mcp-actions.mjs';
+import { connectionGaps, mcpConnections, renewGrants } from './mcp-connections.mjs';
+import { describeAccess, readDenial } from './mcp-outcome.mjs';
 import { mcpAdmin } from './mcp-admin.mjs';
 import { canonical, externalName, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
 import { approvedOffers, checkProposedMcp, liveOffer, periodicRevocation, reserveMcp, waitForMcpSettlement } from './mcp-dispatch.mjs';
@@ -51,7 +52,7 @@ async function liveDispatchOffer(db, state, destination, validateEvidence) {
   return current;
 }
 
-function authorizeSend(pool, offer, state, revision, { signal, metrics, take, markDispatched, guard, verification }) {
+function authorizeSend(pool, offer, state, target, { signal, metrics, take, markDispatched, guard, verification }) {
   return (method, send, assertReady) => {
     const started = performance.now();
     let measured = false;
@@ -62,7 +63,7 @@ function authorizeSend(pool, offer, state, revision, { signal, metrics, take, ma
     return withTransaction(pool, async db => {
       if (state.authorize) await state.authorize(db, signal);
       const current = await liveDispatchOffer(db, state, offer, method === 'tools/call' && Boolean(guard || verification));
-      if (current.revision !== revision) throw new McpError('unavailable');
+      if (current.revision !== target.revision || current.secret !== target.secret) throw new McpError('unavailable');
       signal.throwIfAborted();
       assertReady?.();
       if (method === 'tools/call') {
@@ -106,6 +107,7 @@ function validateResult(response, target, offer, operationId) {
 
 async function executeAttempt(pool, key, transport, state, offer, args, context) {
   const { callKey, attempt, signal, take, metrics, guard, reserveAction, members } = context;
+  if (offer.personal) await renewGrants(pool, key, state.actor, { grantId: offer.grant_id });
   let operationId;
   const pending = await timed(metrics, 'permissionMs', () =>
     reserveMcp(pool, state.actor, state.turnId, offer, callKey, attempt, signal, state.loop.policy, state.authorize));
@@ -118,7 +120,7 @@ async function executeAttempt(pool, key, transport, state, offer, args, context)
     const target = resolveServer(key, pending.server);
     registerTraceSecrets([target.credential, target.credential && encodeURIComponent(target.credential)]);
     unwatch = periodicRevocation(pool, offer, state.actor, cancel);
-    const beforeSend = authorizeSend(pool, offer, state, target.revision, {
+    const beforeSend = authorizeSend(pool, offer, state, target, {
       signal: combined, metrics, take, guard, verification: context.verification, markDispatched: () => { dispatched = true; },
     });
     const response = await state.connection.call(target, offer.remote_name, args, {
@@ -158,6 +160,7 @@ async function executeAttempt(pool, key, transport, state, offer, args, context)
     const outcome = failure?.code ?? 'ok';
     const settled = await withTransaction(pool, db => settleMcp(db, pending.server, pending.id, outcome, failure, undefined, dispatched));
     if (settled) {
+      if (!offer.risk && offer.personal && failure?.code === 'auth' && failure.httpStatus === 401) state.gaps.set(offer.server_id, 'expired');
       metrics.charged = Number(dispatched);
       metrics.settlement = 'settled';
       if (plainAck) state.plainAcks?.add(result);
@@ -186,7 +189,7 @@ function proposalValidator(pool, state, snapshots) {
   };
 }
 
-function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess) {
+function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps) {
   const connection = createMcpTurn(signal);
   const authorize = assertAccess && (async (db, activeSignal) => {
     activeSignal.throwIfAborted();
@@ -194,7 +197,7 @@ function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, 
     catch { throw new McpError('revoked'); }
     activeSignal.throwIfAborted();
   });
-  const state = { actor, turnId: stableTurn(actor.id, requestId), used: new Map(), observations: new Map(),
+  const state = { actor, gaps, turnId: stableTurn(actor.id, requestId), used: new Map(), observations: new Map(),
     results: verificationResults(), plainAcks: new WeakSet(), loop, connection, authorize };
   return bindOffers(pool, key, transport, state, signal, offers, assertAccess);
 }
@@ -208,6 +211,21 @@ async function modelOffers(pool, actor, snapshots, lookup) {
       && isDeepStrictEqual(offerRevision(original), offerRevision(row));
   });
   return new Set(retained.filter(row => !row.helper && (!row.risk || actionMembers(row, retained))).map(lookup).filter(Boolean));
+}
+
+async function checkDelivery(pool, state, db) {
+  const ordered = [...allEvidence(state).values()].sort((a, b) => a.server_id.localeCompare(b.server_id));
+  if (state.gaps.size) {
+    // Connection changes lock the server row even when there is no grant row to lock.
+    if (db) {
+      if (!await requireAccess(db, state.actor, false, true)) throw revoked();
+      const ids = [...state.gaps.keys(), ...ordered.map(offer => offer.server_id)];
+      await db.query('SELECT id FROM mcp_servers WHERE id=ANY($1) ORDER BY id FOR UPDATE', [ids]);
+    }
+    const current = await connectionGaps(db ?? pool, state.actor);
+    for (const [id, status] of state.gaps) if (current.get(id) !== status) throw revoked();
+  }
+  for (const offer of ordered) await liveOffer(db ?? pool, offer, state.actor, { lock: Boolean(db), dispatched: true });
 }
 
 function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
@@ -260,8 +278,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
   const exposed = offers.filter(offer => !offer.helper).map(lookup).filter(Boolean);
   const assertDelivery = async db => {
     try {
-      const ordered = [...allEvidence(state).values()].sort((a, b) => a.server_id.localeCompare(b.server_id));
-      for (const offer of ordered) await liveOffer(db ?? pool, offer, state.actor, { lock: Boolean(db), dispatched: true });
+      await checkDelivery(pool, state, db);
     } catch {
       throw revoked();
     }
@@ -269,6 +286,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
   return {
     offers: exposed, loop, assertDelivery,
     modelOffers: () => modelOffers(pool, actor, snapshots, lookup),
+    describeAccess: (actions, visible = exposed) => describeAccess(visible, actions, snapshots, state.gaps),
     close() {
       state.plainAcks = undefined;
       connection.close();
@@ -278,7 +296,7 @@ function bindOffers(pool, key, transport, state, signal, offers, assertAccess) {
     ...bindVerification(offers, lookup, { loop, signal, failed, dispatch: verificationDispatch(pool, key, transport, state) }),
     validateProposal: proposalValidator(pool, state, snapshots),
     async assertModelEvidence() {
-      if (!state.used.size && !state.observations.size) return;
+      if (!state.used.size && !state.observations.size && !state.gaps.size) return;
       if (!assertAccess) return assertDelivery();
       await withTransaction(pool, async db => {
         await assertAccess(db);
@@ -335,6 +353,7 @@ async function runAttempts(offer, loop, run, retrySafe, signal, { progress, onRe
       trace(code);
       if (signal.aborted) return failed(name, 'cancelled');
       const result = failed(name, code === 'auth_blocked' ? 'auth' : code);
+      if (code === 'auth' && offer.effect === 'read') readDenial(result, offer.personal, error.httpStatus);
       loop.observe(offer, result);
       if (transient && ['quota', 'cooldown', 'tool_paused', 'turn_limit'].includes(code)) return failed(name, transient);
       if (attempt === 2 || metrics.settlement === 'unknown' || error?.dispatched || error?.localQueue || !retrySafe ||
@@ -350,16 +369,19 @@ async function runAttempts(offer, loop, run, retrySafe, signal, { progress, onRe
 export function mcpRuntime(pool, key, transport) {
   const health = healthRunner(pool, key, transport);
   return {
+    renewAction: (actor, proposal) => renewActionGrants(pool, key, actor, proposal),
     reconcile(actor, proposal, policy) {
       return reconcileAction({ pool, turn: this.turn }, actor, proposal, toolLoop(policy));
     },
     connections: mcpConnections(pool, key),
     admin: mcpAdmin(pool, key, health, transport),
     health,
-    async turn(actor, requestId, signal, loop = toolLoop(), assertAccess) {
+    async turn(actor, requestId, signal, loop = toolLoop(), assertAccess, { guidance } = {}) {
       if (!actor?.viewer?.live()) return;
+      await renewGrants(pool, key, actor, { allowPartial: true });
       const offers = await approvedOffers(pool, actor, { key });
-      if (offers.length) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess);
+      const gaps = guidance ? await connectionGaps(pool, actor) : new Map();
+      if (offers.length || gaps.size) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps);
     },
   };
 }

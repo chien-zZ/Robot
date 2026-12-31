@@ -16,6 +16,7 @@ const ICONS = {
   avatar: 'M2.75 4.75h2l1-1.5h4.5l1 1.5h2A1.25 1.25 0 0 1 14.5 6v6a1.25 1.25 0 0 1-1.25 1.25h-10.5'
     + 'A1.25 1.25 0 0 1 1.5 12V6a1.25 1.25 0 0 1 1.25-1.25ZM8 10.75a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
   password: 'M4.75 7.25V5.5a3.25 3.25 0 0 1 6.5 0v1.75m-7.5 0h8.5a1 1 0 0 1 1 1v4.5a1 1 0 0 1-1 1h-8.5a1 1 0 0 1-1-1v-4.5a1 1 0 0 1 1-1Z',
+  console: 'M2.75 3.25h10.5a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1ZM6 3.5v9M8.5 6.5h3M8.5 9.5h2',
   external: 'M6.5 3.5h6v6M12.25 3.75 6 10M10.5 12.5H4.25A1.25 1.25 0 0 1 3 11.25V5A1.25 1.25 0 0 1 4.25 3.75H5.5',
   logout: 'M6 2.75H3.75A1.25 1.25 0 0 0 2.5 4v8a1.25 1.25 0 0 0 1.25 1.25H6m4-8.5L13.25 8 10 11.25M13 8H6',
   chevron: 'M5.25 6.5 8 9.25 10.75 6.5',
@@ -50,11 +51,16 @@ function accountMenuItems({ account, displayName, loggingOut, tempNowMs, crossEn
   const showSubEmail = Boolean(!isTemp && email && email !== displayName);
   const tempBadge = temporaryBadgeLabel(account);
   const expiry = isTemp ? temporaryExpiryState(account, tempNowMs) : null;
+  const crossItem = crossEntry?.href
+    ? {
+      key: 'cross-entry',
+      label: crossEntry.label,
+      icon: <HeaderIcon name={crossEntry.icon || 'external'} className="account-menu-icon" />,
+    }
+    : null;
 
   const groupChildren = isTemp
-    ? (crossEntry?.href
-      ? [{ key: 'cross-entry', label: crossEntry.label, icon: <HeaderIcon name="external" className="account-menu-icon" /> }]
-      : [])
+    ? (crossItem ? [crossItem] : [])
     : [
       { key: 'profile', label: '个人资料', icon: <HeaderIcon name="profile" className="account-menu-icon" /> },
       { key: 'avatar', label: '更换头像', icon: <HeaderIcon name="avatar" className="account-menu-icon" /> },
@@ -80,7 +86,8 @@ function accountMenuItems({ account, displayName, loggingOut, tempNowMs, crossEn
       ),
       children: groupChildren,
     },
-    { type: 'divider' },
+    ...(!isTemp && crossItem ? [{ type: 'divider', key: 'cross-entry-divider' }, crossItem] : []),
+    { type: 'divider', key: 'logout-divider' },
     {
       key: 'logout',
       label: loggingOut ? '正在退出…' : '退出登录',

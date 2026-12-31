@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import { presentCapabilities } from '../mcp-directory.mjs';
+import { describeAccess } from '../mcp-outcome.mjs';
 import { externalName } from '../mcp-tool-name.mjs';
 import { responder } from '../reply.mjs';
 import { toolSuccess } from '../tool-result.mjs';
@@ -34,8 +35,9 @@ test('admin suggestions bind the tested draft, fail over without tools and leave
   }));
   const data = { name: '气象 fixture-secret', endpoint: 'https://private-address.example.org/mcp', notes: 'private-note',
     auth: { mode: 'bearer', secret: 'fixture-secret' }, extraHeaders: { 'x-client': 'private-header' },
-    queryParams: { project: 'private-project' }, responsibility: '原始文本' };
+    queryParams: { project: 'private-project' }, responsibility: '原始文本', oauthHours: 72 };
   const draft = await f.call('/test', data);
+  assert.equal(draft.oauthHours, 72);
   const request = { ...data, draftId: draft.draftId };
   for (const options of [{ cookie: f.user, status: 403 }, { cookie: '', status: 401 }, { site: 'https://cross.example.org', status: 403 }]) {
     await f.call(generate, request, options);
@@ -70,7 +72,8 @@ test('admin suggestions bind the tested draft, fail over without tools and leave
   assert.deepEqual(metadata.tools.map(item => item.effect), ['read', undefined, 'read']);
   assert.equal(metadata.tools[1].parameters[0].description, '城市');
   assert.deepEqual((await f.call()).servers, []);
-  const { server } = await f.call('/save', { ...request, selections: [selectionFor(draft.tools[0])] });
+  const { server } = await f.call('/save', { ...request, responsibility: suggestion, oauthHours: 24, selections: [selectionFor(draft.tools[0])] });
+  assert.deepEqual([server.responsibility, server.oauthHours], [suggestion, 24]);
   await f.call(generate, request, { status: 409 });
   const path = '/' + server.id;
   const update = { ...server, responsibility: '🌐'.repeat(500) };
@@ -93,9 +96,11 @@ test('admin suggestions bind the tested draft, fail over without tools and leave
   assert.deepEqual(JSON.parse(seen.at(-1).input[0].content).tools.map(item => item.name), ['added', 'lookup']);
   text = '字'.repeat(501);
   await f.call(generate, edit, { status: 502 });
-  const { responsibility, ...omitted } = saved;
+  const { responsibility, oauthHours, ...omitted } = saved;
   const kept = (await f.call('/save', { ...omitted, ...edit })).server;
   assert.equal(kept.responsibility, responsibility);
+  assert.equal(kept.oauthHours, oauthHours);
+  assert.equal(kept.responsibilityStale, true);
   assert.equal((await f.call('/save', { ...kept, responsibility: '' })).server.responsibility, '');
   catalog = [];
   const empty = await f.call('/test', data);
@@ -163,6 +168,28 @@ function readOffer(service, description, properties = schema.properties) {
 }
 
 for (const protocol of ['chat', 'responses']) {
+  test(protocol + ' responsibility uses the generator and rejects tool calls even with a text suggestion', async t => {
+    const requests = [];
+    const base = await provider(t, body => {
+      requests.push(body);
+      const packet = modelPacket(protocol, { text: suggestion });
+      if (requests.length === 1) return packet;
+      const extra = modelPacket(protocol, { call: { id: 'unexpected', name: 'lookup', args: {} } });
+      if (protocol === 'chat') packet.choices[0].message.tool_calls = extra.choices[0].message.tool_calls;
+      else packet.output.push(...extra.output);
+      return packet;
+    });
+    const run = responder({ reply: { mode: 'model' } }, {
+      pool: [{ base, model: 'writer', protocol, webSearch: true }],
+      reviewPool: [{ base, model: 'judge', protocol }],
+    });
+    const generate = () => run('合成目录', [], '概括服务职责', { purpose: 'mcp_responsibility' });
+    assert.equal(await generate(), suggestion);
+    await assert.rejects(generate(), /服务职责格式无效/u);
+    assert.deepEqual(requests.map(body => body.model), ['writer', 'writer']);
+    assert.ok(requests.every(body => !body.stream && !body.tools));
+  });
+
   test(protocol + ' shows top-level argument keys only for unambiguous reads sharing a visible remote name', async () => {
     const first = { id: randomUUID(), name: '同名服务', responsibility: '' };
     const second = { ...first, id: randomUUID() };
@@ -244,7 +271,10 @@ for (const protocol of ['chat', 'responses']) {
     const modelOffers = async () => new Set(offers.filter(item => item.service !== cooling && (!seen.length || item.service !== inventory)));
     const revisions = offers.map(taskCapability);
     const run = responder({ reply: { mode: 'model' } }, { pool: [{ base, model: 'synthetic', protocol }] });
-    await run('查一下', [], undefined, { webSearch: true, onTaskPlan() {}, tasks: { actions: true, pending: () => [] }, mcpTurn: { offers, modelOffers } });
+    const snapshots = new Map(offers.map(item => [item.definition.name, { server_id: item.service.id }]));
+    const mcpTurn = { offers, modelOffers,
+      describeAccess: (actions, visible = offers) => describeAccess(visible, actions, snapshots, new Map()) };
+    await run('查一下', [], undefined, { webSearch: true, onTaskPlan() {}, tasks: { actions: true, pending: () => [] }, mcpTurn });
     assert.equal(seen.length, 2);
     const [body] = seen;
     const system = body.instructions ?? body.messages[0].content;
@@ -266,12 +296,14 @@ for (const protocol of ['chat', 'responses']) {
     assert.equal(system.split('预报天气').length, 2);
     assert.doesNotMatch(JSON.stringify(body), /private-note|暂时冷却|cooling_read|cooling_write/u);
     assert.match(system, /revoked_write/u);
+    assert.match(system, /"tool":"b","readOnly":false/u);
     const next = seen[1].tools.map(item => item.function ?? item);
     const changes = next.find(item => item.name === 'propose_changes');
     const choice = changes.parameters.properties.operations.items.oneOf[0].properties.capability;
     assert.deepEqual(choice.enum, ['#2', 'c']);
     assert.ok(!next.some(item => item.name === 'b'));
-    assert.doesNotMatch(JSON.stringify(seen[1]), /查询库存|revoked_write|暂时冷却/u);
+    assert.doesNotMatch(JSON.stringify(seen[1]), /查询库存|revoked_write|暂时冷却|cooling_read/u);
+    assert.doesNotMatch(seen[1].instructions ?? seen[1].messages[0].content, /"tool":"b"/u);
     assert.equal(choice.description, next.find(item => item.name === 'a').description);
     assert.equal(JSON.stringify(seen[1]).split('预报天气').length, 2);
     assert.deepEqual(offers.map(taskCapability), revisions);
