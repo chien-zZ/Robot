@@ -3107,3 +3107,19 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 遗留：旧 0006_wechat_state 版本库升级前需单独衔接。切换时核对 ECHO_CONSOLE_DIR、原服务和数据卷。真实 Linux 尚未部署验证。
 - 检查：提交前两项静态检查按 HEAD 比较，报告经单独批准的两处旧迁移改写。未调整检查器或质量基线。
 - 回退：仅还原清理可先核对第二笔提交的反向差异。包含本地规划和归档的完整工作区差异见 tmp/web-only-1925/implementation.patch，先用 git apply -R --check 核对。勿同时应用两种回退。
+
+## 统一登录后的聊天入口
+- 时间：2026-12-31 09:39
+- 分支：feature/chat-first（独立工作树）
+- 基线：本地 main 5a1b8369cd7d2d2db4c7501e8eef85772436cc5a
+- 目标：所有角色完成登录后进入聊天页，按权限提供后台入口。
+- 关键决策：〔已否决〕按角色自动跳转会让新角色重复配置落点。复用会话与菜单，保留已登录 /admin 直达和受限演示入口。
+- 结果：正式管理员菜单可进后台，普通用户直达被拒，保留强制改密。未配置聊天地址时显示提示。
+- 改动文件：frontend/src/{app.js,auth-form.js,auth.js,chat.js,site-header.jsx,temporary-access.js}
+- 改动文件：frontend/tests/{auth,card-preview,chat-first-signin,chat-travel-isolation,model,public-header}.test.mjs
+- 改动文件：README.md、docs/local-console.md、_bmad-output/{forge-chat-first/,plan-chat-first.md}、handoff.md
+- 证据：tmp/delegate/20261231-093321-522990-host-frontend.log，构建及 261 项测试通过。命令及接口结果见计划。
+- 证据：frontend/tmp/chat-first-verify/ 共 12 张，桌面与窄屏已目检，未见新增换行、硬边框或内滚动框。
+- 影响：未修改后端及数据库。使用内存账号数据验证真实 HTTP 登录与管理接口，撤权后返回 403。
+- 回退：在本工作树执行 git apply -R --check tmp/delegate/chat-first-final.patch，核对后去掉 --check 执行。
+- 遗留：未跑真实数据库集成，未部署、提交或推送。
