@@ -89,15 +89,94 @@ const setAltchaError = (els, altcha, msg) => {
   altcha?.widget?.setAttribute('aria-invalid', msg ? 'true' : 'false');
 };
 
-function bindSendCode(body, els, ctx, altcha) {
+function showSendCodeError(body, els, ctx, altcha, sync, err) {
+  altcha.reset();
+  if (err.field === 'altcha') {
+    setAltchaError(els, altcha, err.message);
+    altcha.focus();
+  } else if (err.message.includes('邮箱')) {
+    fieldErr(body, els.email, err.message);
+    els.email.focus();
+  } else {
+    fieldErr(body, els.code, err.message);
+  }
+  if (ctx.resendUntil > Date.now()) ctx.startTimer(sync);
+  else {
+    els.send.disabled = false;
+    els.send.textContent = ctx.resendUntil ? '重新发送' : '发送验证码';
+  }
+}
+
+async function requestRegisterCode(state, { body, els, ctx, altcha, sync, resetForEmailChange, addr, proof }) {
+  const seq = ++state.sendSeq;
+  state.sendingEmail = addr;
+  state.altchaState.email = '';
+  setAltchaError(els, altcha, '');
+  fieldErr(body, els.code, '');
+  els.send.disabled = true;
+  els.send.textContent = '发送中…';
+  try {
+    await api('register/code', { email: addr, altcha: proof });
+    if (seq !== state.sendSeq || !state.isActiveForm()) return;
+    if (els.email.value.trim() !== addr) return resetForEmailChange({ resetCooldown: true });
+    state.sendingEmail = '';
+    state.verifiedEmail = addr;
+    altcha.markCodeSent();
+    setAltchaError(els, altcha, '');
+    els.status.textContent = '验证码已发送，10 分钟内有效。';
+    ctx.resendUntil = Date.now() + 60000;
+    ctx.startTimer(sync);
+    els.code.focus();
+  } catch (err) {
+    if (seq !== state.sendSeq || !state.isActiveForm()) return;
+    if (els.email.value.trim() !== addr) return resetForEmailChange({ resetCooldown: true });
+    state.sendingEmail = '';
+    state.verifiedEmail = '';
+    showSendCodeError(body, els, ctx, altcha, sync, err);
+  }
+}
+
+function bindSendCode(body, els, ctx, altcha, formSeq, altchaState) {
+  const state = {
+    sendSeq: 0,
+    verifiedEmail: '',
+    sendingEmail: '',
+    altchaState,
+    isActiveForm: () => formSeq === ctx.authFormSeq && els.send.isConnected && !ctx.loginEl?.hidden,
+  };
   const sync = () => {
+    if (!state.isActiveForm()) return ctx.stopTimer();
     const left = Math.ceil((ctx.resendUntil - Date.now()) / 1000);
     els.send.disabled = left > 0;
     els.send.textContent = left > 0 ? `${left} 秒后重发` : (ctx.resendUntil ? '重新发送' : '发送验证码');
     if (left <= 0) ctx.stopTimer();
   };
+  const resetForEmailChange = ({ resetCooldown = false } = {}) => {
+    state.sendSeq++;
+    state.verifiedEmail = '';
+    state.sendingEmail = '';
+    altchaState.email = '';
+    altcha.reset();
+    setAltchaError(els, altcha, '');
+    if (resetCooldown) {
+      els.status.textContent = '';
+      ctx.resendUntil = 0;
+      ctx.stopTimer();
+      sync();
+    }
+  };
+  const onEmailChange = () => {
+    const current = els.email.value.trim();
+    if ((state.sendingEmail && current !== state.sendingEmail) || (state.verifiedEmail && current !== state.verifiedEmail)) {
+      resetForEmailChange({ resetCooldown: true });
+    } else if (altchaState.email && current !== altchaState.email) {
+      resetForEmailChange();
+    }
+  };
   if (ctx.resendUntil > Date.now()) ctx.startTimer(sync);
-  els.send.addEventListener('click', async () => {
+  els.email.addEventListener('input', onEmailChange);
+  els.email.addEventListener('change', onEmailChange);
+  els.send.addEventListener('click', () => {
     els.formError.textContent = '';
     els.status.textContent = '';
     const addr = els.email.value.trim();
@@ -105,40 +184,40 @@ function bindSendCode(body, els, ctx, altcha) {
       fieldErr(body, els.email, '请输入有效的电子邮箱地址');
       return els.email.focus();
     }
-    const proof = altcha?.getPayload();
+    if (altcha?.isCodeSent() || (altchaState.email && addr !== altchaState.email)) {
+      state.verifiedEmail = '';
+      altchaState.email = '';
+      altcha.reset();
+      setAltchaError(els, altcha, '请先重新完成人机验证');
+      return altcha.focus();
+    }
+    const proof = altcha?.consumePayload();
     if (!proof) {
       setAltchaError(els, altcha, '请先完成人机验证');
       return altcha?.focus();
     }
-    setAltchaError(els, altcha, '');
-    fieldErr(body, els.code, '');
-    els.send.disabled = true;
-    els.send.textContent = '发送中…';
-    try {
-      await api('register/code', { email: addr, altcha: proof });
-      altcha.reset();
-      els.status.textContent = '验证码已发送，10 分钟内有效。';
-      ctx.resendUntil = Date.now() + 60000;
-      ctx.startTimer(sync);
-      els.code.focus();
-    } catch (err) {
-      altcha.reset();
-      if (err.field === 'altcha') {
-        setAltchaError(els, altcha, err.message);
-        altcha.focus();
-      } else if (err.message.includes('邮箱')) {
-        fieldErr(body, els.email, err.message);
-        els.email.focus();
-      } else {
-        fieldErr(body, els.code, err.message);
-      }
-      if (ctx.resendUntil > Date.now()) ctx.startTimer(sync);
-      else {
-        els.send.disabled = false;
-        els.send.textContent = ctx.resendUntil ? '重新发送' : '发送验证码';
-      }
-    }
+    requestRegisterCode(state, { body, els, ctx, altcha, sync, resetForEmailChange, addr, proof });
   });
+}
+
+function mountRegisterVerification(body, els, ctx, formSeq) {
+  const altchaState = { email: '' };
+  const altcha = mountRegistrationAltcha(els.altchaSlot, {
+    onChange({ state, error: altchaErr }) {
+      if (altchaErr) {
+        altchaState.email = '';
+        setAltchaError(els, altcha, altchaErr);
+      } else if (state === 'verified') {
+        altchaState.email = els.email.value.trim();
+        setAltchaError(els, altcha, '');
+      } else if (state === 'verifying') {
+        setAltchaError(els, altcha, '');
+      } else {
+        altchaState.email = '';
+      }
+    },
+  });
+  bindSendCode(body, els, ctx, altcha, formSeq, altchaState);
 }
 
 async function submitPassForm(body, els, ctx) {
@@ -287,6 +366,8 @@ function bindAuthTabs(body, mode, els, ctx, fillCard) {
 export function renderAuthForm(ctx, fillCard, {
   mode = 'login', email = '', displayName = '', notice = '', error = '', focus = 'email',
 } = {}) {
+  const formSeq = (ctx.authFormSeq ?? 0) + 1;
+  ctx.authFormSeq = formSeq;
   const safeMode = AUTH_MODES.includes(mode) ? mode : 'login';
   const isReg = safeMode === 'register';
   const isPass = safeMode === 'pass';
@@ -328,15 +409,7 @@ export function renderAuthForm(ctx, fillCard, {
   els.formError.textContent = error;
 
   bindAuthTabs(body, safeMode, els, ctx, fillCard);
-  if (isReg) {
-    const altcha = mountRegistrationAltcha(els.altchaSlot, {
-      onChange({ state, error: altchaErr }) {
-        if (altchaErr) setAltchaError(els, altcha, altchaErr);
-        else if (state === 'verified' || state === 'verifying') setAltchaError(els, altcha, '');
-      },
-    });
-    bindSendCode(body, els, ctx, altcha);
-  }
+  if (isReg) mountRegisterVerification(body, els, ctx, formSeq);
   body.querySelector('#credentials').addEventListener('submit', event => {
     event.preventDefault();
     els.formError.textContent = '';
