@@ -3400,3 +3400,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-161841-012792-host-backend.log、tmp/node-evidence.log、tmp/tool-evidence-review/revision-1/patches.log。
 - 影响：撤权后阻止本轮依赖结果继续派发、交付或保存。保留用户原有链接、提醒和普通列表，前端及数据库结构不变。
 - 遗留：未接真实模型或外部搜索。撤权不追溯移除已完成的历史消息，历史重放策略另行评估。
+
+## 2026-12-31 18:12 定位任务计划引用和绑定失败
+- 时间：2026-12-31 18:12
+- 分支：feat/plan-diagnostics
+- 基线：0ba634278f7c789f983322272217fbf4437ba229
+- 目标：定位任务计划引用和绑定失败
+- 关键决策：正式管理员可查看白名单规则与位置，临时账号保留原有范围。
+- 结果：保留原拒绝原因，补充首个失败规则和从零开始的位置，不记录参数内容。
+- 改动文件：backend/task-bindings.mjs、backend/task-plan.mjs、backend/tests/task-plan.test.mjs、backend/tests/task-result-schema.test.mjs、backend/tests/temporary-access.test.mjs、backend/tests/web-task-plan-http.test.mjs、backend/trace-query.mjs、backend/web-task-decision.mjs、docs/local-console.md、_bmad-output/forge-plan-diagnostics/、_bmad-output/plan-plan-diagnostics.md、handoff.md
+- 证据：tmp/delegate/20261231-180907-763534-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
+- 影响：独立工作树，未提交或部署，未发送真实对话。
+- 遗留：旧记录缺少细分规则，无法补录。与说明性引用分支衔接时使用 tmp/references-after-diagnostics.patch。

@@ -208,16 +208,16 @@ export function exclusiveEnvelope(state, parsed, name) {
 }
 
 export async function finishTaskDecision(client, state, parsed, options, execute, question, adapted) {
-  const reject = reason => {
-    record('task.plan', 'rejected', { attempt: state.attempt, reason });
+  const reject = (reason, diagnostic) => {
+    record('task.plan', 'rejected', { attempt: state.attempt, reason, ...diagnostic });
     throw problem(422, reason === 'effect' ? '该任务包含需要另行确认的操作，本轮未执行。' : '本轮未能生成有效的任务建议，请重试。');
   };
   if (!exclusiveProposal(state, parsed, adapted ? changeProposalName : taskPlanName)) return reject('decision');
-  const { plan, execution: batches, reason } = validateTaskPlan(adapted ?? parsed.toolCalls[0].arguments, {
+  const { plan, execution: batches, reason, diagnostic } = validateTaskPlan(adapted ?? parsed.toolCalls[0].arguments, {
     offers: state.offered, policy: options.toolLoop.policy, generationBudget: options.generationBudget, userMessages: state.userMessages,
     actions: options.tasks?.actions,
   });
-  if (!plan) return reject(reason);
+  if (!plan) return reject(reason, diagnostic);
   // Finish checkpointing every observed layer before pausing. Preserve the submitted order of independent approvals.
   const execution = state.observed ? [
     ...batches.filter(batch => state.observed.has(batch[0].id)),

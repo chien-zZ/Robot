@@ -36,21 +36,40 @@ const invalidCases = [
   ['duplicate step', graph => { graph.steps[1].id = 'read'; }, 'shape'],
   ['duplicate edge', graph => graph.steps[1].dependsOn.push('read'), 'shape'],
   ['dangling dependency', graph => graph.steps[1].dependsOn.push('unknown'), 'dependencies'],
-  ['undeclared result dependency', graph => { graph.steps[1].dependsOn = []; }, 'references'],
-  ['ungrounded user input', graph => { graph.steps[0].inputs[0].ref = '南柜'; }, 'references'],
+  ['undeclared result dependency', graph => { graph.steps[1].dependsOn = []; }, 'references',
+    { rule: 'result_not_dependency', stepIndex: 1, inputIndex: 0 }],
+  ['ungrounded user input', graph => { graph.steps[0].inputs[0].ref = '南柜'; }, 'references',
+    { rule: 'user_unmatched', stepIndex: 0, inputIndex: 0 }],
   ['invented authority', graph => { graph.steps[1].authorization = 'admin'; }, 'shape'],
   ['unoffered capability', graph => { graph.steps[1].capability = 'unknown'; }, 'capability'],
   ['per-offer budget', graph => { graph.steps[1].capability = capable; }, 'budget'],
-  ['unreferenced missing facts', graph => graph.missing.push({ id: 'extra', label: '无关信息' }), 'references'],
-  ['dangling missing fact', graph => graph.steps[0].inputs.push({ source: 'missing', ref: 'extra' }), 'references'],
+  ['unreferenced missing facts', graph => graph.missing.push({ id: 'extra', label: '无关信息' }), 'references',
+    { rule: 'missing_unused', missingIndex: 0 }],
+  ['dangling missing fact', graph => graph.steps[0].inputs.push({ source: 'missing', ref: 'extra' }), 'references',
+    { rule: 'missing_unknown', stepIndex: 0, inputIndex: 1 }],
 ];
-for (const [name, mutate, reason] of invalidCases) {
+for (const [name, mutate, reason, diagnostic] of invalidCases) {
   test(`task graph rejects ${name} as a whole`, () => {
     const graph = proposal();
     mutate(graph);
-    assert.deepEqual(check(graph), { reason });
+    assert.deepEqual(check(graph), diagnostic ? { reason, diagnostic } : { reason });
   });
 }
+
+test('reference failures identify only the first invalid input in submission order', () => {
+  for (const [input, rule] of [
+    [null, 'input_malformed'],
+    [{ source: { private: 'value' }, ref: 'read' }, 'input_malformed'],
+    [{ source: 'user', ref: ' ' }, 'input_malformed'],
+    [{ source: 'private-source', ref: 'private-text' }, 'source_unknown'],
+    [{ ref: 'read', source: 'result' }, 'input_duplicate'],
+  ]) {
+    const graph = proposal();
+    graph.steps.reverse();
+    graph.steps[0].inputs.push(input, { source: 'missing', ref: 'also-invalid' });
+    assert.deepEqual(check(graph), { reason: 'references', diagnostic: { rule, stepIndex: 0, inputIndex: 1 } });
+  }
+});
 
 test('task graph is bounded by the existing dispatch, batch and payload limits', () => {
   assert.deepEqual(check(proposal(), { toolDispatches: 1 }), { reason: 'budget' });

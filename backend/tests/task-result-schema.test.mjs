@@ -15,6 +15,7 @@ const count = object({ count: integer }, ['count']);
 const quantity = object({ quantity: integer }, ['quantity']);
 const binding = path => ({ source: 'result', ref: 'read', path });
 const step = (id, args, dependsOn = []) => ({ id, goal: id, capability: id, dependsOn, inputs: [], criterion: '依据回执', arguments: args });
+const rejectedResult = rule => ({ reason: 'bindings', diagnostic: { rule, stepIndex: 1, argumentIndex: 0 } });
 
 function mcpTarget(contract) {
   const parameters = object({ sample: contract }, ['sample']);
@@ -35,8 +36,9 @@ test('plan admission compares required nested MCP object and array contracts bef
     [count, quantity], [count, object({ count: string }, ['count'])], [count, object({})],
     [samples(count), samples(quantity)], [samples(count), samples(object({ count: string }, ['count']))],
     [array(count, { minItems: 2 }), array(count, { maxItems: 1 })],
-    [array(count, { maxItems: 1 }), integer, [1, 'count']], [array(count), integer, [maxResultIndex + 1, 'count']],
-  ]) assert.deepEqual(check(source, target, path), { reason: 'bindings' });
+  ]) assert.deepEqual(check(source, target, path), rejectedResult('result_type'));
+  assert.deepEqual(check(array(count, { maxItems: 1 }), integer, [1, 'count']), rejectedResult('result_path'));
+  assert.deepEqual(check(array(count), integer, [maxResultIndex + 1, 'count']), rejectedResult('result_path'));
   for (const [source, target, path = []] of [
     [count, count], [samples(count), samples(count)], [array(count, { maxItems: 1 }), integer, [0, 'count']],
     [array(count), array(quantity)], [object({ count: integer }), object({})],
@@ -61,13 +63,61 @@ test('built-in result declarations reject a closed empty MCP target and admit ma
   ]) {
     const { resultSchema } = tools.offer(name);
     assert.deepEqual(resultSchema.required, [...target.required].sort(), name);
-    assert.deepEqual(check(resultSchema, object({})), { reason: 'bindings' }, name);
+    assert.deepEqual(check(resultSchema, object({})), rejectedResult('result_type'), name);
     assert.equal(check(resultSchema, target).execution.length, 2, name);
     const actual = await tools.execute(name, args);
     assert.equal(actual.ok, true, name);
     assert.equal(Object.hasOwn(actual.data, 'formattedResult'), formatted, name);
     assert.equal(mcpTarget(target).validate(bound(resultSchema, actual.data, [])), true, name);
   }
+});
+
+test('binding diagnostics locate arguments without echoing names, values or refs', () => {
+  const offers = new Map([['use', mcpTarget(string)]]);
+  const valid = { sample: { source: 'literal', value: 'private-literal' } };
+  for (const [args, rule, argumentIndex] of [
+    [null, 'arguments_malformed'],
+    [{}, 'argument_required'],
+    [{ ...valid, privateName: valid.sample }, 'argument_unknown', 1],
+    [{ sample: { source: 'private-source' } }, 'binding_malformed', 0],
+    [{ sample: { source: 'user', ref: 'private-ref' } }, 'user_unmatched', 0],
+    [{ sample: binding([]) }, 'result_not_dependency', 0],
+    [{ sample: { source: 'missing', ref: 'private-missing' } }, 'missing_unknown', 0],
+    [{ sample: { source: 'literal', value: 42 } }, 'arguments_invalid'],
+  ]) {
+    const graph = { goal: '核对样本', mode: 'execute', missing: [], steps: [step('use', args)] };
+    const diagnostic = { rule, stepIndex: 0 };
+    if (argumentIndex !== undefined) diagnostic.argumentIndex = argumentIndex;
+    assert.deepEqual(validateTaskPlan(JSON.stringify(graph), { offers, policy: agentPolicy() }), { reason: 'bindings', diagnostic });
+  }
+});
+
+test('malformed identifiers are distinct from well-formed but unresolved references and bindings', () => {
+  const offers = new Map([['use', mcpTarget(string)]]);
+  for (const source of ['result', 'missing']) {
+    const unresolved = source === 'result' ? 'result_not_dependency' : 'missing_unknown';
+    for (const ref of [null, 42, ['read'], {}, '', 'A', '1read', 'a b', 'a'.repeat(33), 'a'.repeat(32)]) {
+      const input = { source, ref };
+      const sample = source === 'result' ? { ...input, path: [] } : input;
+      const item = step('use', { sample });
+      const graph = { goal: '核对样本', mode: 'execute', missing: [], steps: [item] };
+      const validate = () => validateTaskPlan(JSON.stringify(graph), { offers, policy: agentPolicy() });
+      const validId = ref === 'a'.repeat(32);
+      assert.deepEqual(validate(), { reason: 'bindings',
+        diagnostic: { rule: validId ? unresolved : 'binding_malformed', stepIndex: 0, argumentIndex: 0 } });
+      item.inputs.push(input);
+      assert.deepEqual(validate(), { reason: 'references',
+        diagnostic: { rule: validId ? unresolved : 'input_malformed', stepIndex: 0, inputIndex: 0 } });
+    }
+  }
+});
+
+test('an argument alone accounts for a missing fact when its tool can validate it', () => {
+  const args = { sample: { source: 'missing', ref: 'sample-id' } };
+  const graph = { goal: '核对样本', mode: 'execute', missing: [{ id: 'sample-id', label: '样本编号' }], steps: [step('use', args)] };
+  const checkOffer = offer => validateTaskPlan(JSON.stringify(graph), { offers: new Map([['use', offer]]), policy: agentPolicy() });
+  assert.deepEqual(checkOffer({ effect: 'read' }), { reason: 'bindings', diagnostic: { rule: 'binding_schema', stepIndex: 0 } });
+  assert.deepEqual(checkOffer(mcpTarget(string)).plan.missing, graph.missing);
 });
 
 test('binding checks actual containers, array bounds and selected data before MCP input validation', () => {
