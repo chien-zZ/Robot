@@ -9,11 +9,11 @@ import {
 const SAMPLE_POOL = [
   {
     id: 'c1', label: '主用模型', base: 'https://primary.test/v1',
-    model: 'gpt-4.1', protocol: 'responses', webSearch: true, enabled: true, hasKey: true,
+    model: 'gpt-4.1', protocol: 'responses', enabled: true, hasKey: true,
   },
   {
     id: 'c2', label: '备选模型', base: 'https://backup.test/v1',
-    model: 'deepseek-chat', protocol: 'chat', webSearch: false, enabled: true, hasKey: true,
+    model: 'deepseek-chat', protocol: 'chat', enabled: true, hasKey: true,
   },
 ];
 
@@ -568,6 +568,9 @@ test('演示管理员仅展示授权刷新与导航，受限路由隐藏刷新�
   await tick();
   await tick();
 
+  const limits = document.querySelector('.demo-limits-panel').textContent;
+  assert.match(limits, /外部 MCP 工具、差旅工单/);
+  assert.doesNotMatch(limits, /内置联网搜索/);
   assert.ok(document.querySelector('.demo-panel-head #refresh'));
   assertCompactRefresh(document.querySelector('#refresh'), 'demo-summary-title');
 

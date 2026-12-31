@@ -113,15 +113,17 @@ test('生成池编辑不会发送同编号的审核候选或重置审核配置',
   assert.ok(!Object.hasOwn(body, 'reviewPool'));
 });
 
-test('审核候选切换至 Responses 后仍禁用搜索，测试和保存都明确关闭搜索', async t => {
-  const { find, replies, requests, save } = await openEditor(t, http.explicit);
+test('审核候选切换协议时忽略旧搜索设置，测试和保存都省略该字段', async t => {
+  const reviewPool = [{ ...http.explicit.reviewPool[0], protocol: 'responses', webSearch: true }];
+  const { find, replies, requests, save } = await openEditor(t, { ...http.explicit, reviewPool, deliveryReviewEnabled: true });
   const protocol = find('[data-field=protocol]');
-  protocol.value = 'responses';
-  protocol.onchange();
-  const search = find('.pool-search-box input');
-  assert.equal(search.disabled, true);
-  search.click();
-  assert.equal(search.checked, false);
+  assert.equal(protocol.value, 'responses');
+  for (const value of ['chat', 'responses']) {
+    protocol.value = value;
+    protocol.onchange();
+    assert.equal(find('.pool-card [aria-label*="搜索"]'), null);
+    assert.doesNotMatch(find('.pool-card').textContent, /联网搜索|web_search/);
+  }
   replies.push(json({ ...http.success, protocol: 'responses' }), json(http.conflict.body, 409));
   find('[data-action=test]').click();
   await tick();
@@ -143,7 +145,8 @@ test('生成测试只接受当前版本、角色、候选和协议的结果', as
     const [path, body] = requests.pop();
     assert.equal(path, '/api/model/test');
     assert.equal(body.role, 'generation');
-    assert.equal(body.candidate.webSearch, true);
+    assert.equal(body.candidate.protocol, 'responses');
+    assert.equal(Object.hasOwn(body.candidate, 'webSearch'), false);
     assert.match(find('.pool-card-status').textContent, Object.keys(change).length ? /不匹配/ : /连接成功/);
   }
 });

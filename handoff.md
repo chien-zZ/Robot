@@ -3373,3 +3373,17 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-143354-793679-host-backend.log、tmp/acceptance.log、tmp/cycle4.log。宿主使用项目独立测试解释器和临时 PostgreSQL。
 - 影响：无数据库结构、前端和公开接口变更。仅用本地测试服务，未改部署。
 - 遗留：审批已登记后刷新遇到临时故障时，即使未发出写请求也保留待核对状态，禁止复用审批。细分状态需另行设计。
+
+## 移除模型内置联网搜索，保留授权函数工具
+- 时间：2026-12-31 15:33 +08:00
+- 分支：refactor/tool-only-search
+- 基线：d6a5e82（含 !12）
+- 目标：生成与审核设置不再提供模型内置搜索，网页问答只使用当次授权的函数工具。
+- 关键决策：旧 webSearch 字段读取时忽略、保存时移除。保留历史追踪、协议切换、首字超时和主线 MCP 授权逻辑。
+- 〔已否决〕整树覆盖会把旧授权逻辑和独立引用审核变更带入主线，按功能选择性迁移。
+- 结果：独立审查的七项问题均已处理。宿主 pytest 29 项通过，Node 主批次 2572 项通过、3 项跳过，前端构建成功、305 项通过。
+- 改动文件：backend/ 的设置、模型调度、网页问答、评测与测试，frontend/ 的模型配置、演示说明与测试，README.md、docs/local-console.md、handoff.md。
+- 证据：tmp/delegate/20261231-152603-248080-host-backend.log、tmp/delegate/20261231-153151-281026-host-frontend.log、tmp/node-final.log。
+- 证据：frontend/tmp/native-search-ui/{final,legacy}/ 共 56 张截图，tmp/native-search-backend/slices.txt 记录补丁及回退检查。
+- 影响：需要查询外部信息时依赖已授权工具。未改数据库结构、部署、模型密钥或前一项的 MCP 授权实现。
+- 遗留：未调用真实模型或外部搜索，不据此判断线上召回率。独立引用与证据审核增强留待第五项。

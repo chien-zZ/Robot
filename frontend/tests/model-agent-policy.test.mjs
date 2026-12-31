@@ -29,12 +29,12 @@ const SAMPLE_POOL = [
   {
     id: 'cand-1', label: '主用 DeepSeek', base: 'https://api.deepseek.com/v1',
     model: 'deepseek-chat', protocol: 'chat', reasoningEffort: 'none',
-    webSearch: false, enabled: true, hasKey: true,
+    enabled: true, hasKey: true,
   },
   {
     id: 'cand-2', label: '备选 OpenAI', base: 'https://api.openai.com/v1',
     model: 'gpt-4.1', protocol: 'responses', reasoningEffort: 'low',
-    webSearch: true, enabled: true, hasKey: true,
+    enabled: true, hasKey: true,
   },
 ];
 
