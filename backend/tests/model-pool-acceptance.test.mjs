@@ -74,7 +74,7 @@ async function upstream(t, id, protocol, serve) {
   }));
   t.after(() => { t.after(() => assert.deepEqual(faults, [])); });
   return { requests, candidate: {
-    id, label: id, base: `${origin}/v1`, model: `model-${id}`, protocol, webSearch: false,
+    id, label: id, base: `${origin}/v1`, model: `model-${id}`, protocol,
     apiKey: fakeKeys[id === 'primary' ? 0 : 1], enabled: true,
   } };
 }
@@ -426,8 +426,10 @@ test('管理 API 离线添加候选并重排，改址和测试失败不写库，
   const b = await upstream(t, 'backup', 'chat', (_, res) => chat(res, 'OK'));
   const request = await modelConsole(t, store);
   const save = (revision, pool) => request('/api/model/save', { ...reply, revision, pool });
-  assert.equal((await save(0, [a.candidate])).status, 200);
+  assert.equal((await save(0, [{ ...a.candidate, webSearch: true }])).status, 200);
   const initial = await store.model();
+  const { rows: [persisted] } = await store.pool.query('SELECT settings FROM console_model WHERE singleton');
+  assert.equal(Object.hasOwn(persisted.settings.pool[0], 'webSearch'), false);
   poolCooldown.markFailure(a.candidate, { status: 401, reason: 'http_401' });
   const primary = { ...a.candidate, apiKey: '', reasoningEffort: 'provider_default' };
   const backup = { ...b.candidate, reasoningEffort: 'low' };
@@ -470,7 +472,7 @@ test('管理 API 离线添加候选并重排，改址和测试失败不写库，
   assert.equal(get.status, 200);
   for (const model of [await saved.json(), await get.json(), store.publicModel(stored)]) {
     assert.deepEqual(model.pool.map(item => [item.id, item.hasKey]), [['backup', true], ['primary', true]]);
-    assert.doesNotMatch(JSON.stringify(model), /"(?:secret|apiKey)"/u);
+    assert.doesNotMatch(JSON.stringify(model), /"(?:secret|apiKey|webSearch)"/u);
     for (const value of [...fakeKeys, ...ciphertexts]) assert.equal(JSON.stringify(model).includes(value), false);
   }
 });

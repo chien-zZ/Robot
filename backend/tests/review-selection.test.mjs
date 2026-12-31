@@ -26,8 +26,8 @@ test('purpose routing follows v1 and keeps independent pins even when inheriting
     }
   }
   assert.throws(() => choose('unknown'));
-  assert.deepEqual(review.pool, generation.pool.map(candidate => ({ ...candidate, webSearch: false })));
-  assert.equal(generation.pool[0].webSearch, true);
+  assert.deepEqual(review.pool, generation.pool);
+  assert.throws(() => choose('search_supplement'));
   assert.notEqual(generation.pool[0], review.pool[0]);
   assert.notEqual(generation.session, review.session);
   assert.notEqual(generation.cooldown, review.cooldown);
@@ -138,6 +138,18 @@ test('review rejects a generation candidate, a stale pin, tools and streams befo
   const updated = createModelSelection({ ...settings, reviewPool: [settings.reviewPool[1]] }, { modelSession });
   await assert.rejects(dispatch(updated('reaudit'), 'reaudit'), /候选池/);
   assert.deepEqual(seen, ['Bearer judge']);
+});
+
+test('native options and calls are rejected at dispatch before any POST or budget charge', async t => {
+  const { seen, choose } = await fixture(t, []);
+  const generation = choose('answer');
+  const [candidate] = generation.pool;
+  const send = candidatePoster({ ...generation, takeModelCall: assert.fail });
+  for (const invalid of [{ tools: [{ type: 'web_search' }] }, { web_search_options: {} },
+    { include: ['web_search_call.results'] }, { tool_choice: { type: 'web_search_preview' } }]) {
+    assert.throws(() => send(candidate, '/responses', { model: candidate.model, ...invalid }, 'answer', { signal: t.signal }), /函数工具/u);
+  }
+  assert.deepEqual(seen, []);
 });
 
 test('a probe charges no generation or review slots', async t => {

@@ -8,7 +8,9 @@ export const amount = value => typeof value === 'number' && Number.isFinite(valu
 
 const purposeStages = new Map(Object.entries({
   answer: 'generation', knowledge_answer: 'generation', rewrite: 'generation', tool_summary: 'generation',
-  search_supplement: 'search', audit: 'review', reaudit: 'review', preference: 'decision', travel_plan: 'decision',
+  // Trace readers still group historical requests. modelRoleForPurpose rejects new dispatches.
+  search_supplement: 'search',
+  audit: 'review', reaudit: 'review', preference: 'decision', travel_plan: 'decision',
   web_intent: 'decision', task_intent: 'generation', connection_test: 'probe',
   completion_check: 'generation', completion_repair: 'generation', completion_verify: 'generation',
   mcp_responsibility: 'generation',

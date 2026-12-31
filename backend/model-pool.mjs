@@ -35,7 +35,6 @@ function normalizeCandidate(item, index) {
     secret: typeof item?.secret === 'string' ? item.secret : '',
     protocol,
     reasoningEffort: normalizeEffort(item?.reasoningEffort),
-    webSearch: protocol === 'responses' && Boolean(item?.webSearch),
     enabled: item?.enabled !== false,
     ...(ttft ? { ttftTimeoutMs: ttft } : {}),
   };
@@ -54,9 +53,7 @@ export function normalizePool(settings = {}) {
   const protocol = settings?.protocol === 'responses' || settings?.protocol === 'chat'
     ? settings.protocol
     : (isNbility ? 'responses' : 'chat');
-  const webSearch = protocol === 'responses' &&
-    (typeof settings?.webSearch === 'boolean' ? settings.webSearch : isNbility);
-  return [{
+  return [normalizeCandidate({
     id: 'primary',
     label: '主模型',
     base,
@@ -64,10 +61,9 @@ export function normalizePool(settings = {}) {
     apiKey: typeof settings?.LLM_API_KEY === 'string' ? settings.LLM_API_KEY : (settings?.apiKey ?? ''),
     secret: typeof settings?.secret === 'string' ? settings.secret : '',
     protocol,
-    reasoningEffort: normalizeEffort(settings?.reasoningEffort),
-    webSearch,
-    enabled: true,
-  }];
+    reasoningEffort: settings?.reasoningEffort,
+    ttftTimeoutMs: settings?.ttftTimeoutMs,
+  }, 0)];
 }
 
 export function isFailoverHttpStatus(status) {
@@ -167,14 +163,14 @@ export function modelRoleForPurpose(purpose, probeRole = 'generation') {
   if (probeRole !== 'generation' && probeRole !== 'review') throw Error('未知的模型角色');
   if (purpose === 'connection_test') return probeRole;
   const stage = modelPurposeStage(purpose);
-  if (!stage) throw Error('未知的模型请求用途');
+  if (!stage || stage === 'search') throw Error('未知的模型请求用途');
   return stage === 'review' ? 'review' : 'generation';
 }
 
 export function normalizeReviewPool(settings) {
   if (settings.reviewPool == null) return null;
   if (!Array.isArray(settings.reviewPool)) throw Error('审核候选列表无效');
-  return normalizePool({ pool: settings.reviewPool }).map(item => ({ ...item, webSearch: false }));
+  return normalizePool({ pool: settings.reviewPool });
 }
 
 const reviewSession = Symbol('reviewSession');
@@ -206,7 +202,7 @@ export function modelRoute({
   const selected = role === 'generation' ? pool : reviewPool ?? (probe ? [] : pool);
   if (!Array.isArray(selected)) throw Error('模型候选列表无效');
   registerTraceSecrets([...(pool ?? []), ...(reviewPool ?? [])].map(item => item.apiKey));
-  const candidates = role === 'review' ? selected.map(item => ({ ...item, webSearch: false })) : selected;
+  const candidates = role === 'review' ? selected.map(item => ({ ...item })) : selected;
   if (probe) {
     if (candidates.length !== 1) throw Error('连接测试需要单个候选模型');
     return { role, pool: [{ ...candidates[0], enabled: true }], session: createModelSession(), cooldown: createCooldownStore() };
