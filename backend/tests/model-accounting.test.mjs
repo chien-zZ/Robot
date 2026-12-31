@@ -9,7 +9,7 @@ import { createCooldownStore } from '../model-pool.mjs';
 import { responder } from '../reply.mjs';
 import { traceExecution } from '../trace-execution.mjs';
 import { standaloneWebAnswer } from '../web-legacy-answer.mjs';
-import { durableReview, fixture, packet } from './knowledge-handoff-fixture.mjs';
+import { durableReview, fixture, lookupFixture, packet } from './knowledge-handoff-fixture.mjs';
 
 const config = { reply: { mode: 'model' } };
 const trace = work => traced('web', 'accounting-test', null, work);
@@ -151,35 +151,36 @@ test('a travel hook that omits its signal still blocks dispatch after the candid
   assert.equal(post.mock.callCount(), 0);
 });
 
-test('supplemental search compatibility and rewrite use generation slots while audits use review slots', async t => {
+test('include retry, function feedback and rewrite use generation slots while audits use review slots', async t => {
   const events = await traceEvents(t);
   const latest = '新版本已发布。';
-  const publicSource = 'https://release.example.test/current';
+  const lookup = lookupFixture(t, { latest });
   const verdict = (evidence, refs) => packet('responses', verdictText(evidence, refs), [], plain);
   const knowledge = { evidence: assert.fail, validateEvidence: assert.fail };
   const traffic = fixture(t, 'responses', knowledge, (body, index) => {
-    if (index === 0) return packet('responses', '尚未发布。', [], { annotations: [
-      { type: 'url_citation', url: 'https://release.example.test/old', snippet: '以前尚未发布。' },
-    ] });
-    if (index === 1) return verdict('INSUFFICIENT_EVIDENCE', [], true);
-    if (index === 2 || index === 3) {
-      assert.equal(body.input, '以前尚未发布。');
-      assert.equal(body.include.includes('web_search_call.results'), index === 2);
-      if (index === 2) return Response.json({ error: { param: 'include' } }, { status: 422 });
-      return Response.json({ status: 'completed', output: [{ type: 'web_search_call', status: 'completed',
-        results: [{ url: publicSource, snippet: latest }] }] });
+    if (index <= 2) {
+      assert.equal(body.include !== undefined, index === 0);
+      assert.ok(body.tools.every(tool => tool.type === 'function'));
+      assert.ok(traffic.tools(body).includes(lookup.call.name));
+      if (!index) return Response.json({ error: { param: 'include' } }, { status: 422 });
+      if (index === 1) return packet('responses', '', [lookup.call]);
+      assert.equal(JSON.parse(body.input.at(-1).output).data.latest, latest);
+      return packet('responses', '尚未发布。');
     }
+    assert.equal(body.tools, undefined);
     const material = JSON.parse(body.input.at(-1).content);
-    const { id } = material.evidence.find(item => item.text.includes(latest));
-    if (index === 4) return packet('responses', `${latest}[${id}]`, [], plain);
+    const { id } = material.receipts.find(item => item.result.latest === latest);
+    if (index === 3) return verdict('CONTRADICTED', [id]);
+    if (index === 4) return packet('responses', latest, [], plain);
     assert.equal(index, 5);
-    assert.match(material.draft, /新版本已发布/u);
+    assert.equal(material.draft, latest);
     return verdict('SUPPORTED', [id]);
-  }, true);
-  const job = durableReview(t, traffic.answer, { policy: { generationRequests: 5 } });
+  });
+  const job = durableReview(t, traffic.answer, { mcp: lookup.mcp, policy: { generationRequests: 5 } });
   await trace(() => job.ask('最新版本发布了吗？'));
   const { budget, modelSession } = job.modelTurn;
-  assert.match(job.saved[0][1], /新版本已发布。\[1\]/u);
+  assert.equal(job.saved[0][1], latest);
+  assert.equal(lookup.execute.mock.callCount(), 1);
   assert.equal(budget.canGenerate(), false);
   assert.equal(budget.canReview(3), true);
   await assert.rejects(traffic.answer('重复纠正', [], '规则', { purpose: 'rewrite', generationBudget: budget, modelSession }),
@@ -187,7 +188,7 @@ test('supplemental search compatibility and rewrite use generation slots while a
   assert.equal(traffic.count(), 6);
   assert.deepEqual(budget.snapshot(), { model_calls: traffic.count(), model_limit: 5 });
   assert.deepEqual(events.filter(({ stage }) => stage === 'model.request').map(({ purpose }) => purpose),
-    ['answer', 'audit', 'search_supplement', 'search_supplement', 'rewrite', 'reaudit']);
+    ['answer', 'answer', 'answer', 'audit', 'rewrite', 'reaudit']);
 });
 
 test('a pinned audit fallback cannot post revoked MCP evidence or spend another review slot', async t => {
