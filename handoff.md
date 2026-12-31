@@ -3448,3 +3448,21 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：诊断工作树 tmp/combined-final.log，组合补丁定向测试 207 项通过。
 - 影响：说明性改写不阻断计划，后续错误位置仍对应原始数组。
 - 遗留：合并后在主线运行完整回归。
+
+## 2026-12-31 20:37 限制服务器前端部署资源
+- 时间：2026-12-31 20:37
+- 分支：main
+- 基线：1fb542c6464816c48f25689ef6d1d4d11df1b6ce
+- 目标：在原服务器上完成前端安装和构建，允许延长维护窗口。
+- 关键决策：停服前核验临时作用域，CPU 0.75 核，内存高水位 768 MiB、上限 1 GiB，每盘读写各 20、10 MB/s。
+- 〔已否决〕外部构建会增加传包和版本匹配操作，人工上传可能混用版本，保留服务器构建。
+- 结果：安装和编译分别限额。无关评测与测试修改已撤回，未提交、未部署。
+- 改动文件：scripts/prepare_console.sh、scripts/setup_frontend_scope.sh、backend/tests/start_console.sh、docs/deploy-console.md、
+  _bmad-output/plan-frontend-limits.md、_bmad-output/forge-frontend-limits/ 下的说明和报告、handoff.md。
+- 证据：python scripts/delegate.py backend --resume 指定原会话自动执行后端回归，完整命令及末尾输出见 tmp/delegate/20261231-203215-223814-host-backend.log，退出码 0。
+  wsl.exe -d Ubuntu-22.04 --exec bash backend/tests/start_console.sh 退出码 0，另见 tmp/frontend-limits-1231/review-fixture.log。
+  python scripts/check_quality.py 检查 724 个源文件，无问题。Docker 限额构建成功，内存峰值触顶，未发生 OOM 终止。
+- 影响：需要系统级临时作用域权限和 cgroup v2。预检不通过保留旧服务，停服后失败需修复并重新部署。
+- 回退：先反向应用 tmp/delegate/20261231-202618-956094-backend.patch，再对 20261231-195534-345960-backend.patch
+  仅反向应用 scripts/、docs/deploy-console.md、backend/tests/start_console.sh，勿包含已撤回的四个无关文件。
+- 遗留：未在实际 ECS 上测量磁盘吞吐、停服时长或内存余量。

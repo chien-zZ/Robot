@@ -42,6 +42,50 @@ bash start.sh --deploy --initialize
 
 失败时脚本会显示失败阶段并退出。修复原因后可重试。若需自动准备 Node，服务器需要能获取 `node:24-bookworm-slim`。
 
+### 前端部署的资源限制与维护窗口
+
+首次部署和更新都在服务器上执行构建。请为依赖安装和编译预留更长的停机时间，尤其是在 2 核、2 GiB 主机上。
+准备好 Node 后，脚本以部署用户执行 `npm --prefix frontend config get cache`，保留 npm 配置引用的环境变量。
+脚本分别检查项目根目录、`frontend`、`frontend/node_modules`、`frontend/dist`、npm 缓存目录及其 `_cacache` 子目录所在的磁盘。
+尚未创建的目录按最近的现有上级目录判断。多个分区指向同一块磁盘时只计一次。
+
+部署主机需满足以下条件。
+
+- 部署用户可直接用 `systemd-run --scope` 创建系统级临时作用域。仅有 `sudo systemctl` 权限可能不够。脚本不会用 sudo 运行 npm。
+- 主机使用 cgroup v2，挂载点为 `/sys/fs/cgroup`，支持 CPU、内存及块设备带宽控制。需提供 `realpath`、`findmnt`、`lsblk` 和 `/dev/block/` 设备链接。
+- `lsblk` 需支持 JSON 输出，且存储的每条依赖分支都能追溯至磁盘。即使已识别部分磁盘，仍有无法解析的分支时预检也会失败。请逐个核对上述目录的挂载位置。
+
+预检会在临时作用域内读取内核实际值。失败时不会新建 `deploy.pending` 或停止原服务。请按报错核实授权、设备号和控制器支持后重试。
+成功后才标记部署中、停止旧服务并替换依赖。以下两个命令各自在独立的临时作用域内运行，保留原用户、工作目录、Node 路径和 npm 配置。
+
+1. `npm --prefix frontend ci --include=dev`
+2. `npm --prefix frontend run build`
+
+每个阶段及其子进程合计使用最多 0.75 核 CPU，设置 `GOMAXPROCS=1`。内存达到 768 MiB 时开始回收和节流，硬上限为 1 GiB。
+内核提供 `memory.swap.max` 时禁用该作用域的交换，否则打印提示。每块磁盘的读写带宽分别限制为 20 MB/s 和 10 MB/s，允许短时突发。
+后端安装、迁移、常驻服务和本地开发不受这些限制。日常启动无需执行预检。
+
+在另一个终端查看当前阶段输出的作用域名，替换下方示例。作用域随任务结束而消失，需在安装或构建期间查看。
+
+```bash
+scope=echo-frontend-1234-5678.scope
+group=$(systemctl show "$scope" -p ControlGroup --value) &&
+  [[ $group == */"$scope" ]] &&
+  for key in cpu.max memory.high memory.max memory.swap.max memory.events io.max; do
+    file="/sys/fs/cgroup$group/$key"
+    if [[ -r $file ]]; then printf '%s\n' "$key"; cat "$file"; fi
+  done
+```
+
+核对 `cpu.max` 两数之比为 0.75，内存高水位和上限分别为 `805306368` 和 `1073741824` 字节。
+在 `io.max` 中逐个核对日志中的设备号，每行应有 `rbps=20000000` 和 `wbps=10000000`。
+`memory.events` 的 `high` 记录内存节流情况，`oom_kill` 增长表示发生了内存不足终止进程的情况。
+
+安装或构建失败会保留配置目录下的 `deploy.pending`，不会自动重试、执行迁移或重启服务。
+请查看失败阶段、npm 报错和 `journalctl -k` 中的内存记录。修复后用原用户、原配置目录重跑部署命令。
+若全新安装在创建数据库卷前失败，确认仍是空环境后再带 `--initialize`。已有部署只运行 `bash start.sh --deploy`。
+不要手动删除标记或直接启动依赖尚未更新完整的服务。
+
 ### PostgreSQL 镜像准备
 
 部署脚本优先使用本机的 PostgreSQL 镜像，缺少时从 Docker Hub 拉取。服务器无法访问 Docker Hub 时，首次部署可在相同 CPU 架构的联网机器上，用同一提交的干净检出获取并导出镜像：

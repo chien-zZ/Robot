@@ -4,7 +4,8 @@ cd "$(dirname "$0")/.."
 umask 077
 source scripts/console_runtime.sh
 stage=环境检查
-trap 'rc=$?; printf "启动失败（%s，退出码 %s）。修复后可重新执行 bash start.sh --deploy。\n" "$stage" "$rc" >&2; exit "$rc"' ERR
+retry_advice='修复后可重新执行 bash start.sh --deploy。'
+trap 'rc=$?; printf "启动失败（%s，退出码 %s）。%s\n" "$stage" "$rc" "$retry_advice" >&2; exit "$rc"' ERR
 
 [[ "$(uname -s)/$(uname -m)" == Linux/x86_64 ]] || die '此部署入口需要 Linux x86_64。'
 for tool in docker systemctl curl python3 flock uv; do
@@ -51,9 +52,74 @@ if ! node_ready; then
       cp -R /usr/local/lib/node_modules/npm /runtime/lib/node_modules/
       ln -sf ../lib/node_modules/npm/bin/npm-cli.js /runtime/bin/npm
     '
+    # The failed probe may have cached a different node executable.
+    hash -r
     node_ready || die '项目专用 Node 无法启动，请检查主机系统库，或安装 Node 24.15+ 的 24.x 版本。'
   fi
 fi
+
+frontend_disks() {
+  local path mount_device tree
+  path=$(realpath -m -- "$1") || return 1
+  # New output and cache directories inherit the nearest existing mount.
+  while [[ ! -e "$path" ]]; do
+    path=$(dirname -- "$path") || return 1
+  done
+  mount_device=$(findmnt -nro MAJ:MIN --target "$path") || return 1
+  [[ $mount_device =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  # NAME keeps the inverse dependency tree in JSON. Every branch must end at a disk.
+  tree=$(lsblk -sJo NAME,TYPE,MAJ:MIN "/dev/block/$mount_device") || return 1
+  python3 -c '
+import json, re, sys
+nodes = json.load(sys.stdin)["blockdevices"]
+if not nodes:
+    sys.exit(1)
+while nodes:
+    node = nodes.pop()
+    if node.get("children"):
+        nodes.extend(node["children"])
+    elif node.get("type") == "disk" and re.fullmatch(r"[0-9]+:[0-9]+", node.get("maj:min") or ""):
+        print(node["maj:min"])
+    else:
+        sys.exit(1)
+' <<< "$tree"
+}
+
+discover_frontend_disks() {
+  local npm_cache path
+  npm_cache=$(npm --prefix frontend config get cache) || die "$stage：无法读取 npm 缓存配置。"
+  [[ $npm_cache == /* && $npm_cache != *$'\n'* ]] || die "$stage：npm 缓存路径无效。"
+  for path in . frontend frontend/node_modules frontend/dist; do
+    frontend_disks "$path" || die "$stage：无法识别 $path 的全部底层磁盘。"
+  done
+  for path in "$npm_cache" "$npm_cache/_cacache"; do
+    frontend_disks "$path" || die "$stage：无法识别 npm 缓存的全部底层磁盘。"
+  done
+}
+
+frontend_scope() {
+  local scope="echo-frontend-$$-$RANDOM.scope"
+  printf '%s（%s）：CPU 75%%，内存高水位 768 MiB、上限 1 GiB，每盘读 20 MB/s、写 10 MB/s，设备 %s。\n' \
+    "$stage" "$scope" "${disks[*]}"
+  # --scope runs synchronously with the caller's credentials, cwd and prepared PATH.
+  systemd-run --scope --quiet --unit="$scope" "${limits[@]}" -- \
+    bash scripts/setup_frontend_scope.sh "$scope" "$EUID" "${disks[*]}" "$@"
+}
+
+stage=前端资源限制预检
+if [[ ${1:-} == --initialize && -z $existing_dir && ! -e $state/settings.json && ! -e $state/compose.json && ! -e $state/database.bootstrap ]]; then
+  retry_advice='修复后，仅在确认仍是空环境且尚未创建数据库卷时重新执行 bash start.sh --deploy --initialize。'
+fi
+for tool in systemd-run findmnt lsblk realpath; do
+  command -v "$tool" >/dev/null || die "$stage：缺少 $tool。$retry_advice"
+done
+devices=$(discover_frontend_disks | sort -u) || die "$retry_advice"
+mapfile -t disks <<< "$devices"
+limits=(-p CPUQuota=75% -p MemoryHigh=768M -p MemoryMax=1G -p MemorySwapMax=0)
+for disk in "${disks[@]}"; do
+  limits+=(-p "IOReadBandwidthMax=/dev/block/$disk 20000000" -p "IOWriteBandwidthMax=/dev/block/$disk 10000000")
+done
+frontend_scope || die "$stage：请检查创建 systemd 临时 scope 的权限和 cgroup v2 的 CPU、内存及磁盘限速支持。$retry_advice"
 
 stage=准备管理台
 # Daily startup must not run a partially deployed release.
@@ -61,13 +127,17 @@ touch "$state"/deploy.pending
 # npm ci replaces live dependencies. Stop the old worker before replacing them.
 if systemctl is-active --quiet "$unit"; then manage stop "$unit"; fi
 npm --prefix backend ci --omit=dev
-npm --prefix frontend ci --include=dev
-npm --prefix frontend run build
+stage=安装前端依赖
+frontend_scope npm --prefix frontend ci --include=dev
+stage=构建前端
+frontend_scope npm --prefix frontend run build
+stage=安装数据库工具
 python3 -m venv .venv
 .venv/bin/python -m pip install -r backend/console-db/requirements.txt
 stage=安装知识库运行环境
 uv sync --project backend/knowledge --locked --no-dev
 stage=迁移管理台数据库
+retry_advice='修复后可重新执行 bash start.sh --deploy。'
 npm --prefix backend run db:upgrade -- --deploy "$@"
 stage=检查知识库数据库
 env -u MYPROJECT_KB_DATABASE_OPTIONS backend/knowledge/.venv/bin/python -m myproject_kb check
