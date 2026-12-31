@@ -61,10 +61,35 @@ test('ordinary confirmation stays bounded while the separate card arguments rema
   const resolved = await resolveWebAction(resolveAction, db, { accountId: actor.id }, fields);
   assert.ok(resolved);
   assert.match(resolved.target, /"item":"X"/u);
+  assert.match(resolved.impact, /^annotate · 设置标签/u);
   assert.match(resolved.impact, /"label":"blue"/u);
-  assert.doesNotMatch(resolved.impact, /"item"|长/u);
+  assert.doesNotMatch(resolved.impact, /"item"|长|R[12]/u);
   assert.ok(Buffer.byteLength(resolved.target + resolved.impact) < 512);
   assert.deepEqual(publicWebAction({ arguments: fields, resolved }).arguments, fields);
+});
+
+test('personal write previews keep the version and bind the stored risk without displaying it', async () => {
+  const actor = { id: 'user', version: 1, viewer: { live: () => true } };
+  const db = { query: async () => ({ rows: [{ execution_revision: 1, revision: 1, enabled: true, state: 'approved' }] }) };
+  const offer = { server_id: 's', server_name: '示例', server_revision: 1, tool_revision: 1, config_revision: 1,
+    personal: true, grant_id: 'grant', definition: { schema } };
+  const preview = { ...offer, id: 'preview' };
+  const receipt = { ...offer, id: 'receipt' };
+  const value = { target: '物品 X', impact: '更新标签', version: 'v5' };
+  const lookup = () => ({ execute: () => toolSuccess('preview', { value }) });
+  const args = { label: 'blue' };
+  const confirmations = [];
+  for (const risk of ['R1', 'R2']) {
+    const write = { ...offer, id: 'write', remote_name: operation.name, risk };
+    const adapter = actionAdapter([write, preview, receipt], actor, lookup);
+    await adapter.loadPreview(args);
+    const resolved = await resolveWebAction(adapter.resolveAction, db, { accountId: actor.id }, args);
+    const card = publicWebAction({ resolved, arguments: args });
+    assert.equal(card.target, value.target);
+    assert.equal(card.impact, 'annotate · 更新标签（版本 v5）');
+    confirmations.push(resolved);
+  }
+  assert.notEqual(confirmations[0].evidence, confirmations[1].evidence);
 });
 
 function trust(t, entries) {

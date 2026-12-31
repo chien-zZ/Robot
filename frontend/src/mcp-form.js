@@ -5,7 +5,7 @@ import {
   ADVANCED_FIELDS, buildAdvancedFields, buildBaseFields, readFormPayload,
 } from './mcp-form-fields.js';
 import {
-  buildSelectionsPayload, countSelectedTools, createToolSelectionState, renderToolCatalogList,
+  buildSelectionsPayload, countSelectedTools, createToolSelectionState, isAnonymousServer, renderToolCatalogList,
 } from './mcp-tools.js';
 
 function canonicalPairs(obj) {
@@ -121,7 +121,7 @@ function renderDraftSection(ctx) {
   const counts = countSelectedTools(tools, selectionMap);
   const header = el('div', null, 'mcp-draft-head');
   const formatSummary = c => `已发现 ${tools.length} 个工具 · 已选批准 ${c.selected} 个`
-    + (c.incomplete ? `（还有 ${c.incomplete} 个需选择权限或确认只读）` : '');
+    + (c.incomplete ? `（还有 ${c.incomplete} 个需选择调用权限或确认只读）` : '');
   const metaText = `连接正常（${latencyMs} ms）· 检查时间 ${formatMcpTime(checkedAt)} · 草稿有效至 ${formatMcpTime(expiresAt)}`;
   header.append(el('h3', '测试目录与工具审批草稿'), el('small', metaText, 'mcp-draft-meta'), el('p', formatSummary(counts), 'mcp-draft-summary'));
   const nodes = [header];
@@ -137,6 +137,7 @@ function renderDraftSection(ctx) {
       tools,
       selectionMap,
       mode: 'draft',
+      anonymous: state.draft.anonymous,
       onChange: () => {
         const summaryNode = draftPanel.querySelector('.mcp-draft-summary');
         if (summaryNode) summaryNode.textContent = formatSummary(countSelectedTools(tools, selectionMap));
@@ -148,14 +149,20 @@ function renderDraftSection(ctx) {
 }
 
 function syncFormButtons(ctx) {
-  const { state, server, inputs, headersEditor, paramsEditor, testBtn, saveBtn, cancelBtn, syncMetrics } = ctx;
+  const { state, server, existingTools, inputs, headersEditor, paramsEditor, testBtn, testHint, saveBtn, cancelBtn, syncMetrics } = ctx;
   const isEdit = Boolean(server);
   const hardChanged = hasHardTargetChange(server, inputs, headersEditor, paramsEditor);
+  const missingCatalog = Boolean(isEdit && !hardChanged && !Array.isArray(existingTools));
   const hasStaleDraft = Boolean(state.draft && state.draftStale);
   const validDraft = Boolean(state.draft && !state.draftStale);
   const needsRetest = !isEdit || hardChanged || hasStaleDraft;
   const counts = validDraft ? countSelectedTools(state.draft.tools, state.draft.selectionMap) : { incomplete: 0 };
-  testBtn.disabled = state.busy;
+  testBtn.disabled = state.busy || missingCatalog;
+  if (testHint && isEdit) {
+    testHint.textContent = missingCatalog
+      ? '已批准工具目录尚未加载成功，仅变更连接或认证配置时可重测；若需沿用既有授权重测，请先返回详情加载目录。'
+      : '调整连接地址、认证或额外参数后须重新测试连接并确认审批草稿。';
+  }
   cancelBtn.disabled = state.busy;
   if (validDraft) {
     testBtn.className = 'secondary';
@@ -193,6 +200,10 @@ async function handleTestConnection(ctx) {
   }
   const testedSignature = connectionSignature(inputs, headersEditor, paramsEditor);
   const testedHardChange = hasHardTargetChange(server, inputs, headersEditor, paramsEditor);
+  if (server && !testedHardChange && !Array.isArray(existingTools)) {
+    setFeedback('error', '已批准工具目录尚未加载成功，无法在不变更连接时重测并覆盖授权。请返回详情加载工具目录后再试。');
+    return;
+  }
   state.busy = true;
   ui.setRefreshBusy?.(true);
   testBtn.textContent = '正在测试连接…';
@@ -204,13 +215,15 @@ async function handleTestConnection(ctx) {
     const tools = Array.isArray(result.tools) ? result.tools : [];
     const editedInFlight = connectionSignature(inputs, headersEditor, paramsEditor) !== testedSignature;
     const preserveTools = server && !testedHardChange && !editedInFlight ? existingTools : null;
+    const anonymous = isAnonymousServer(parsed.payload);
     state.draft = {
       draftId: result.draftId,
       checkedAt: result.checkedAt,
       latencyMs: result.latencyMs,
       expiresAt: result.expiresAt,
+      anonymous,
       tools,
-      selectionMap: createToolSelectionState(tools, preserveTools),
+      selectionMap: createToolSelectionState(tools, { previousTools: preserveTools, anonymous }),
       bindingSignature: testedSignature,
       expired: editedInFlight,
     };
@@ -246,7 +259,7 @@ async function handleTestConnection(ctx) {
 
 async function handleSaveSubmit(ctx) {
   const {
-    ui, form, details, server, inputs, limitInputs, overrideControls,
+    ui, form, details, server, existingTools, inputs, limitInputs, overrideControls,
     limitBounds, headersEditor, paramsEditor, state, setFeedback, onSaved,
   } = ctx;
   if (state.busy) return;
@@ -270,6 +283,10 @@ async function handleSaveSubmit(ctx) {
   }
   let payload = parsed.payload;
   if (useDraft) {
+    if (server && !hardChanged && !Array.isArray(existingTools)) {
+      setFeedback('error', '已批准工具目录尚未加载成功，已阻止保存可能清空既有授权的草稿。');
+      return;
+    }
     const built = buildSelectionsPayload(state.draft.tools, state.draft.selectionMap);
     if (built.error) return setFeedback('error', built.error);
     payload = { ...payload, draftId: state.draft.draftId, selections: built.selections };
@@ -338,7 +355,7 @@ export function createMcpForm({
 
   const subtitle = el('p', isEdit
     ? '仅修改名称、备注或限额可直接保存；修改连接地址、凭据或额外参数后须重新测试连接并确认工具。'
-    : '测试连接后，逐项核对工具的用途、参数和风险。写入仅限个人授权，并由用户逐次确认。', 'mcp-form-desc');
+    : '测试连接后，逐项核对工具的用途、参数与调用权限。写入仅限个人授权，并由用户逐次确认。', 'mcp-form-desc');
 
   const feedback = el('p', '', 'mcp-feedback');
   feedback.setAttribute('role', 'status');
@@ -399,18 +416,16 @@ export function createMcpForm({
 
   const testBar = el('div', null, 'mcp-test-bar');
   const testCopy = el('div', null, 'mcp-test-copy');
-  testCopy.append(
-    el('strong', '连接测试与工具目录'),
-    el('small', isEdit
-      ? '调整连接地址、认证或额外参数后须重新测试连接并确认审批草稿。'
-      : '先测试连接拉取工具目录，勾选需批准工具后再点击顶部保存。'),
-  );
+  const testHint = el('small', isEdit
+    ? '调整连接地址、认证或额外参数后须重新测试连接并确认审批草稿。'
+    : '先测试连接拉取工具目录，勾选需批准工具后再点击顶部保存。');
+  testCopy.append(el('strong', '连接测试与工具目录'), testHint);
   testBar.append(testCopy, testBtn);
 
   ctx = {
     ui, form, details, server, existingTools, inputs, wraps, limitInputs, overrideControls,
     limitBounds, headersEditor, paramsEditor,
-    state, draftPanel, enableWrap, enableBox, testBtn, saveBtn, cancelBtn, setFeedback, onSaved,
+    state, draftPanel, enableWrap, enableBox, testBtn, testHint, saveBtn, cancelBtn, setFeedback, onSaved,
     syncMetrics: sticky.syncMetrics,
   };
   form.onsubmit = event => { event.preventDefault(); handleSaveSubmit(ctx); };

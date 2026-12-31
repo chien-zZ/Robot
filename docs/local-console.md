@@ -850,7 +850,11 @@ uv run --locked --extra dev pytest -vv tests/test_library_batch.py
 
 测试和目录项同时返回 `canRead, canWrite, access, personal, risk, helpers`。`selectable` 保持旧版只读含义。已有只读选择继续生效。只读选择使用 `access: "read"`，旧客户端省略该字段仍按读取处理。选择共享读取前应核实内容允许所有正式用户访问。个人读取另传 `personal: true`。服务凭据用于发现、健康检查和共享读取。
 
-变更必须允许写入并提交 `access: "write"` 及 `risk: "R1"` 或 `"R2"`。变更强制使用个人连接。显式破坏性工具和更高风险级别不可用。只读确认不会授权变更。若工具声明了 `helpers`，还须在同一服务中逐项批准其中的预览、回执工具为个人读取。上游账号必须有对应权限。
+服务采用匿名认证（`auth.mode: "none"`）且未配置个人 OAuth 时，新勾选明确声明只读（`readOnly: "declared"`）且不可写的工具，管理台默认建议共享只读。写入工具指定的预览和回执工具除外，须另行批准为个人只读。需要认证或只读声明不明确时，不默认建议共享。管理员可改选个人只读，用户须先连接本人的上游账号才能使用。测试和刷新目录不会自动批准工具，仍有效的批准保留原访问方式。编辑已有服务时，若连接配置未变且当前工具目录尚未加载成功，管理台会阻止重新测试和保存审批草稿，以免覆盖既有授权。此时仍可单独保存配置。如需重测，请先返回服务详情加载目录。
+
+允许写入的工具只有「个人写入」一种写入方式。用户须使用本人的连接，每项变更都要单独确认。禁止共享写入和显式破坏性操作。只读确认不会授权变更。若工具声明了 `helpers`，还须在同一服务中逐项批准其中的预览、回执工具为个人读取。上游账号必须有对应权限。
+
+为兼容现有接口，管理台新增个人写入时提交 `access: "write", personal: true, risk: "R1"`。重新测试或保存时，仍有效的写入批准沿用原来的 `R1` 或 `R2`，无需迁移。工具指纹变化后须重新批准。新确认单的影响说明不再附加等级。升级前的待确认操作若因说明变化失效，请先核对操作记录，确认尚未执行后再重新发起。
 
 `server` 包含 `id, revision, name, notes, endpoint, enabled, auth, oauth, queryParams, extraHeaders, limits, discoveredAt, health`。认证输入为 `{ mode, name?, secret? }`。仅请求头或查询参数认证需要 `name`。认证不变时可以省略 `secret`，返回的 `auth` 只有 `mode, name, configured`。健康信息包含 `status, checkedAt, nextCheckAt, cooldownUntil, authBlocked`，未检查时状态为 `unchecked`，无对应时间时为 `null`。
 

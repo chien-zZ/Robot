@@ -9,29 +9,53 @@ function policies(tool) {
   if ((tool.canRead ?? tool.selectable) === true && ['declared', 'attestation_required'].includes(tool.readOnly)) {
     options.push(['personal', '个人只读'], ['shared', '共享只读']);
   }
-  if (tool.canWrite === true) options.push(['R1', '个人写入 · R1'], ['R2', '个人写入 · R2']);
+  if (tool.canWrite === true) options.push(['write', '个人写入']);
   return options;
 }
 
-function initialPolicy(tool) {
-  return tool.canRead === undefined && tool.canWrite === undefined && tool.selectable ? 'shared' : '';
+const isLegacyReadOnly = tool => tool.canRead === undefined && tool.canWrite === undefined && tool.selectable === true;
+const isStoredWriteRisk = risk => risk === 'R1' || risk === 'R2';
+
+export const isAnonymousServer = config => config?.auth?.mode === 'none' && !config?.oauth;
+
+function actionHelperNames(tools) {
+  const names = new Set();
+  for (const tool of tools) {
+    if (tool.state === 'missing' || !tool.helpers) continue;
+    if (typeof tool.helpers.preview === 'string') names.add(tool.helpers.preview);
+    if (typeof tool.helpers.receipt === 'string') names.add(tool.helpers.receipt);
+  }
+  return names;
 }
 
-const writing = policy => policy === 'R1' || policy === 'R2';
+function canDefaultSharedRead(tool, anonymous, helperNames) {
+  return anonymous === true && tool.state !== 'missing' && Boolean(tool.schema)
+    && tool.canRead === true && tool.canWrite === false && tool.readOnly === 'declared'
+    && !tool.helpers && !helperNames?.has(tool.name);
+}
 
-export function createToolSelectionState(tools, previousTools = undefined) {
+function initialPolicy(tool, anonymous, helperNames) {
+  return isLegacyReadOnly(tool) || canDefaultSharedRead(tool, anonymous, helperNames) ? 'shared' : '';
+}
+
+export function createToolSelectionState(tools, { previousTools, anonymous = false } = {}) {
   const isDraft = previousTools !== undefined;
   const prevByName = new Map(Array.isArray(previousTools) ? previousTools.map(item => [item.name, item]) : []);
+  const helperNames = actionHelperNames(tools);
   const map = new Map();
   for (const tool of tools) {
     const prev = isDraft ? prevByName.get(tool.name) : tool;
-    const policy = prev?.access === 'write' ? prev.risk : (prev?.personal ? 'personal' : 'shared');
+    const prevWrite = prev?.access === 'write';
+    const storedRisk = prevWrite && isStoredWriteRisk(prev?.risk) ? prev.risk : null;
+    const policy = prevWrite ? (storedRisk ? 'write' : '') : (prev?.personal ? 'personal' : 'shared');
     const keep = prev?.state === 'approved' && prev.fingerprint === tool.fingerprint
       && policies(tool).some(([value]) => value === policy);
     map.set(tool.name, {
       selected: keep,
-      policy: keep ? policy : initialPolicy(tool),
-      attested: keep && !writing(policy) && tool.readOnly === 'attestation_required' && prev.readOnlyAttested === true,
+      policy: keep ? policy : initialPolicy(tool, anonymous, helperNames),
+      attested: keep && !prevWrite && tool.readOnly === 'attestation_required' && prev.readOnlyAttested === true,
+      basePolicy: keep ? policy : '',
+      baseRisk: keep ? storedRisk : null,
     });
   }
   return map;
@@ -44,15 +68,19 @@ function collectSelections(tools, selectionMap) {
     const entry = selectionMap.get(tool.name);
     if (!entry?.selected) continue;
     const { policy } = entry;
-    const write = writing(policy);
+    const write = policy === 'write';
     const attest = !write && tool.readOnly === 'attestation_required';
     if (!policies(tool).some(([value]) => value === policy) || (attest && !entry.attested)) {
       incomplete.push(tool.name);
       continue;
     }
     const choice = { name: tool.name, fingerprint: tool.fingerprint };
-    if (write) Object.assign(choice, { access: 'write', risk: policy, personal: true });
-    else if (tool.canRead !== undefined) Object.assign(choice, { access: 'read', personal: policy === 'personal' });
+    if (write) {
+      const risk = isStoredWriteRisk(entry.baseRisk) ? entry.baseRisk : 'R1';
+      Object.assign(choice, { access: 'write', risk, personal: true });
+    } else if (tool.canRead !== undefined) {
+      Object.assign(choice, { access: 'read', personal: policy === 'personal' });
+    }
     if (attest) choice.attestedReadOnly = true;
     selections.push(choice);
   }
@@ -66,7 +94,7 @@ export function countSelectedTools(tools, selectionMap) {
 
 export function buildSelectionsPayload(tools, selectionMap) {
   const { selections, incomplete } = collectSelections(tools, selectionMap);
-  if (incomplete.length) return { error: `请完成权限选择或只读确认：${incomplete.join('、')}` };
+  if (incomplete.length) return { error: `请完成调用权限选择或只读确认：${incomplete.join('、')}` };
   return { selections };
 }
 
@@ -112,19 +140,42 @@ function buildAttestationBox(tool, entry, onChange) {
   return box;
 }
 
-function buildPolicy(tool, entry, options, onChange) {
+function policyGuidance(tool, policy, anonymous, helperNames) {
+  if (policy === 'write') {
+    const helpers = tool.helpers
+      ? `请另行批准预览工具 ${tool.helpers.preview} 和回执工具 ${tool.helpers.receipt} 为个人只读。`
+      : '';
+    return { text: `仅限非破坏性变更。用户须先连接个人账号，每次写入都需单独确认。${helpers}`, tone: '' };
+  }
+  if (policy === 'shared') {
+    const text = anonymous
+      ? (canDefaultSharedRead(tool, anonymous, helperNames)
+        ? '匿名服务已声明只读，默认建议共享只读；所有正式用户均可调用，如需按人鉴权可改为个人只读。'
+        : '所有正式用户共享匿名只读访问，请确认无需按人鉴权后再批准。')
+      : '所有有权使用此工具的用户共享服务身份，请核实内容允许全员访问。';
+    return { text, tone: '' };
+  }
+  if (policy === 'personal') {
+    return anonymous
+      ? { text: '当前服务为匿名连接；设为个人只读后，用户须先在「授权列表」连接个人账号才能调用。', tone: 'warn' }
+      : { text: '仅使用当前用户的个人授权，用户须先连接个人账号。', tone: '' };
+  }
+  return { text: '请核对服务文档与参数定义后选择调用权限。', tone: '' };
+}
+
+function buildPolicy(tool, entry, options, anonymous, helperNames, onChange) {
   const panel = el('div', null, 'mcp-approval');
-  const hint = el('small');
+  const hint = el('small', '', 'mcp-approval-hint');
   const attest = el('div');
-  const select = makeSelect([['', '请选择权限与风险'], ...options], entry.policy, `${tool.name} 的权限与风险`);
+  const select = makeSelect([['', '请选择调用权限'], ...options], entry.policy, `${tool.name} 的调用权限`);
+  const field = el('label', null, 'mcp-approval-field');
+  field.append(el('span', '调用权限', 'mcp-approval-label'), enhanceSelect(select));
   const sync = () => {
-    const write = writing(entry.policy);
-    hint.textContent = write ? '仅限非破坏性变更。用户须先连接个人账号，每次写入都需单独确认。'
-      : entry.policy === 'shared' ? '所有有权使用此工具的用户共享服务身份。'
-        : entry.policy === 'personal' ? '仅使用当前用户的个人授权。' : '核对文档和参数后再选择。';
-    if (write && tool.helpers) {
-      hint.textContent += `请另行批准预览工具 ${tool.helpers.preview} 和回执工具 ${tool.helpers.receipt} 为个人只读。`;
-    }
+    const write = entry.policy === 'write';
+    const guide = policyGuidance(tool, entry.policy, anonymous, helperNames);
+    hint.textContent = guide.text;
+    if (guide.tone) hint.dataset.tone = guide.tone;
+    else delete hint.dataset.tone;
     attest.replaceChildren();
     if (entry.policy && !write && tool.readOnly === 'attestation_required') {
       attest.append(buildAttestationBox(tool, entry, onChange));
@@ -136,14 +187,16 @@ function buildPolicy(tool, entry, options, onChange) {
     sync();
     onChange?.();
   };
-  if (tool.canRead !== undefined || tool.canWrite !== undefined) panel.append(enhanceSelect(select), hint);
+  if (tool.canRead !== undefined || tool.canWrite !== undefined) panel.append(field, hint);
   panel.append(attest);
   sync();
   return panel;
 }
 
-function buildToolItem(tool, selectionMap, mode, onChange) {
-  const entry = selectionMap.get(tool.name) || { selected: false, attested: false };
+function buildToolItem(tool, selectionMap, mode, anonymous, helperNames, onChange) {
+  const entry = selectionMap.get(tool.name) || {
+    selected: false, policy: initialPolicy(tool, anonymous, helperNames), attested: false, basePolicy: '', baseRisk: null,
+  };
   selectionMap.set(tool.name, entry);
   const options = policies(tool);
   const canSelect = options.length > 0;
@@ -186,12 +239,16 @@ function buildToolItem(tool, selectionMap, mode, onChange) {
   li.append(detailsNode);
   const syncPolicy = () => {
     li.querySelector('.mcp-approval')?.remove();
-    if (canSelect && entry.selected) li.insertBefore(buildPolicy(tool, entry, options, onChange), detailsNode);
+    if (canSelect && entry.selected) {
+      li.insertBefore(buildPolicy(tool, entry, options, anonymous, helperNames, onChange), detailsNode);
+    }
   };
 
   box.onchange = () => {
     entry.selected = box.checked;
-    if (!entry.selected) Object.assign(entry, { attested: false, policy: initialPolicy(tool) });
+    if (!entry.selected) {
+      Object.assign(entry, { attested: false, policy: entry.basePolicy || initialPolicy(tool, anonymous, helperNames) });
+    }
     syncPolicy();
     onChange?.();
   };
@@ -200,10 +257,11 @@ function buildToolItem(tool, selectionMap, mode, onChange) {
   return li;
 }
 
-export function renderToolCatalogList({ tools, selectionMap, mode = 'saved', onChange }) {
+export function renderToolCatalogList({ tools, selectionMap, mode = 'saved', anonymous = false, onChange }) {
   const list = el('ul', null, 'mcp-tool-list');
+  const helperNames = actionHelperNames(tools);
   for (const tool of tools) {
-    list.append(buildToolItem(tool, selectionMap, mode, onChange));
+    list.append(buildToolItem(tool, selectionMap, mode, anonymous, helperNames, onChange));
   }
   return list;
 }

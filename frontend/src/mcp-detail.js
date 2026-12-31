@@ -3,7 +3,7 @@ import {
   formatAuthSummary, formatCoreLimitsSummary, formatHealthSchedule,
   formatMcpTime, healthMeta, resolveMcpOverrideInfo,
 } from './mcp-api.js';
-import { countSelectedTools, renderMetricsBody, renderToolCatalogList } from './mcp-tools.js';
+import { countSelectedTools, isAnonymousServer, renderMetricsBody, renderToolCatalogList } from './mcp-tools.js';
 
 function makeSubLoading(message) {
   const wrap = el('div', null, 'mcp-sub-loading');
@@ -141,7 +141,7 @@ function buildToolsSection(server, toolsState, handlers) {
 
   const counts = toolsState.status === 'ready'
     ? countSelectedTools(toolsState.tools, toolsState.selectionMap)
-    : { selected: 0, unattested: 0 };
+    : { selected: 0, incomplete: 0 };
   const saveToolsBtn = button(toolsState.saving ? '正在保存…' : '保存工具授权', handlers.onSaveTools, 'primary');
   saveToolsBtn.dataset.action = 'save-tools';
   saveToolsBtn.disabled = toolsState.status !== 'ready' || !toolsState.tools.length
@@ -173,6 +173,7 @@ function buildToolsSection(server, toolsState, handlers) {
       tools: toolsState.tools,
       selectionMap: toolsState.selectionMap,
       mode: 'saved',
+      anonymous: isAnonymousServer(server),
       onChange: () => {
         const next = countSelectedTools(toolsState.tools, toolsState.selectionMap);
         saveToolsBtn.disabled = toolsState.refreshing || toolsState.saving || next.incomplete > 0;

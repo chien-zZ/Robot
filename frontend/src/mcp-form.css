@@ -202,6 +202,32 @@
   margin-block-start: 0;
 }
 
+.mcp-approval-field {
+  display: grid;
+  gap: .3rem;
+  width: min(100%, 16rem);
+}
+
+.mcp-approval-label {
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.mcp-approval-hint {
+  color: var(--text-secondary);
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+
+.mcp-approval-hint[data-tone="warn"] {
+  padding: .5rem .75rem;
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-weight: 500;
+}
+
 @media (max-width: 48rem) {
   .mcp-form-grid,
   .mcp-override-grid {
@@ -219,6 +245,11 @@
   }
 
   .mcp-form-actions {
+    width: 100%;
+  }
+
+  .mcp-approval-field,
+  .mcp-approval .select-box {
     width: 100%;
   }
 

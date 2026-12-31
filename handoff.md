@@ -3196,3 +3196,18 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/pr-serial-host-backend.log、tmp/delegate/pr-serial-host-frontend.log，均退出 0。
 - 影响：推送功能分支并申请合入 main，保持部署设置不变。
 - 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。
+
+## MCP 调用权限简化
+- 时间：2026-12-31 12:31 +08:00
+- 分支：feature/mcp-access（独立工作树）
+- 基线：origin/main 43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：合并个人写入选项，匿名明确只读工具预选共享，保留存量授权。
+- 关键决策：新写入沿用 R1 协议，旧值保留。个人 OAuth、写入辅助工具不预选共享。目录缺失保护原授权。
+- 结果：主机后端 27 项、前端构建与 285 项测试通过，复核桌面与窄屏截图。六条审查意见已处理。
+- 改动文件：backend/mcp-actions.mjs、backend/tests/mcp-{admin,interop}.test.mjs、docs/local-console.md
+- 改动文件：frontend/src/mcp{,-tools,-detail,-form}.js、frontend/src/mcp-form.css、frontend/tests/mcp-approval.test.mjs
+- 改动文件：_bmad-output/plan-mcp-access.md、_bmad-output/forge-mcp-access/、handoff.md
+- 证据：tmp/delegate/20261231-115457-778753-host-backend.log、tmp/delegate/20261231-122757-180532-host-frontend.log
+- 证据：tmp/mcp-access-final-*.png、tmp/mcp-access.patch（源代码、测试及文档可反向应用）
+- 影响：无迁移，无服务器改动。旧待确认操作可能因说明变化需重新发起。
+- 遗留：工作区 .venv 直接运行 pytest 时 Docker 管道拒绝访问，12 项环境错误。项目独立主机环境完成全套。

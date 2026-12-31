@@ -7,7 +7,7 @@ import {
 } from './mcp-api.js';
 import { buildDetailView, buildServerListItem } from './mcp-detail.js';
 import { createMcpForm } from './mcp-form.js';
-import { buildSelectionsPayload, createToolSelectionState } from './mcp-tools.js';
+import { buildSelectionsPayload, createToolSelectionState, isAnonymousServer } from './mcp-tools.js';
 
 let lastSelectedId = null;
 
@@ -65,10 +65,12 @@ function createDetailLoaders(ui, state, renderMain) {
     try {
       const result = await getMcpTools(serverId, ctrl.signal);
       if (!ui.fresh() || seq !== toolsSeq || state.selectedId !== serverId) return;
+      const server = state.servers.find(s => s.id === serverId);
       state.tools = {
         status: 'ready',
+        serverId,
         tools: result.tools,
-        selectionMap: createToolSelectionState(result.tools),
+        selectionMap: createToolSelectionState(result.tools, { anonymous: isAnonymousServer(server) }),
         error: '',
         refreshing: false,
         saving: false,
@@ -204,8 +206,9 @@ async function runRefreshTools(ctx) {
     updateServer({ ...server, revision: res.revision, discoveredAt: res.discoveredAt });
     state.tools = {
       status: 'ready',
+      serverId: server.id,
       tools: res.tools,
-      selectionMap: createToolSelectionState(res.tools),
+      selectionMap: createToolSelectionState(res.tools, { anonymous: isAnonymousServer(server) }),
       error: '',
       refreshing: false,
       saving: false,
@@ -243,8 +246,9 @@ async function runSaveTools(ctx) {
     updateServer({ ...server, revision: res.revision });
     state.tools = {
       status: 'ready',
+      serverId: server.id,
       tools: res.tools,
-      selectionMap: createToolSelectionState(res.tools),
+      selectionMap: createToolSelectionState(res.tools, { anonymous: isAnonymousServer(server) }),
       error: '',
       refreshing: false,
       saving: false,
@@ -382,7 +386,8 @@ export async function mcp(ui) {
 }
 
 function createServerEditor({ ui, state, loaders, policyLoader, updateServer, renderAll }) {
-  const existingTools = state.mode === 'edit' && state.tools.status === 'ready' ? state.tools.tools : null;
+  const existingTools = state.mode === 'edit' && state.tools.status === 'ready'
+    && state.tools.serverId === state.editingServer?.id ? state.tools.tools : null;
   return createMcpForm({
     ui, server: state.mode === 'edit' ? state.editingServer : null,
     defaults: state.defaults, limitBounds: state.limitBounds, globalPolicy: state.globalPolicy,
