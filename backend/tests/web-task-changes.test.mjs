@@ -103,7 +103,7 @@ function setup(t, protocol, scenario, policy, goal = question, verdict) {
       return active;
     },
     adopt: () => ({ ...active, goal, approvedStep: proposed[0].step.id }) };
-  const options = { webSearch: true, tasks, signal: turn.signal, toolLoop: turn.loop, generationBudget: turn.budget,
+  const options = { webReply: true, tasks, signal: turn.signal, toolLoop: turn.loop, generationBudget: turn.budget,
     mcpTurn: actionTurn(writeOnce), localToolRegistrations: tools, onTaskPlan() {}, turn: { delta: assert.fail } };
   const model = fixture(t, protocol, undefined, (body, index) => {
     const names = model.tools(body);

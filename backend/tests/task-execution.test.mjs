@@ -63,7 +63,7 @@ for (const protocol of ['chat', 'responses']) {
         ? packet(protocol, 'EXECUTE', [{ name: measure, id: 'forged', args: '{}' }], { stream: false })
         : packet(protocol, 'DENY', [], { stream: false });
     });
-    const options = { webSearch: true, turn: {}, localToolRegistrations: [registration(measure, {}, handler)],
+    const options = { webReply: true, turn: {}, localToolRegistrations: [registration(measure, {}, handler)],
       onTaskPlan: decision => { assert.equal(decision.plan.steps[0].capability, measure); } };
     for (const mode of ['execute', 'malformed']) {
       replyMode = mode;
@@ -134,7 +134,7 @@ for (const protocol of ['chat', 'responses']) {
     const missing = graph([first, step('next', consume, { count: { source: 'missing', ref: 'count' }, label: literal('label') })],
       [{ id: 'count', label: '请提供标签数量' }]);
     const model = fixture(t, protocol, undefined, (_, index) => proposal(protocol, plans[index] ?? missing));
-    const options = { webSearch: true, turn: {}, localToolRegistrations: regs, onTaskPlan: decision => assert.equal(decision.plan, undefined) };
+    const options = { webReply: true, turn: {}, localToolRegistrations: regs, onTaskPlan: decision => assert.equal(decision.plan, undefined) };
     for (const _ of plans) await assert.rejects(model.answer(question, [], undefined, options), { status: 422 });
     assert.match(await model.answer(question, [], undefined, options), /请提供标签数量/u);
     assert.equal(dispatch.mock.callCount(), 0);
@@ -157,7 +157,7 @@ for (const protocol of ['chat', 'responses']) {
       assert.equal(taskExecution[1].status, 'blocked');
       return packet(protocol, '已取得读数，无法核对。', [], { stream: false });
     });
-    const options = { webSearch: true, turn: {}, localToolRegistrations: regs, onTaskPlan: assert.fail, signal: controller.signal };
+    const options = { webReply: true, turn: {}, localToolRegistrations: regs, onTaskPlan: assert.fail, signal: controller.signal };
     assert.match(await model.answer(question, [], undefined, options), /1\/2/u);
     live = true;
     first.run = () => { controller.abort(); return toolSuccess(measure, { count: 7 }); };
@@ -210,7 +210,7 @@ test('independent capabilities run concurrently within the bound and keep dispat
   const model = fixture(t, protocol, undefined, (_, index) => index === 0 ? proposal(protocol, plan)
     : packet(protocol, '已取得读数。', [], { stream: false }));
   const loop = toolLoop({ toolDispatches: 7, toolBatches: 1, generationRequests: 3 });
-  const options = { webSearch: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations, toolLoop: loop };
+  const options = { webReply: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations, toolLoop: loop };
   assert.equal(await model.answer(question, [], undefined, options), '已取得读数。');
   assert.equal(peak, 4);
   assert.equal(loop.exhausted(), true);
@@ -241,7 +241,7 @@ test('dispatch rechecks the phase and available budget after an earlier receipt'
     phase.allowed = [groundedToolPhase];
     loop = toolLoop({ toolDispatches: 2 });
     assert.match(await model.answer(question, [], undefined, {
-      webSearch: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations, toolLoop: loop,
+      webReply: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations, toolLoop: loop,
     }), /任务部分完成（1\/2 步）/u);
   }
   assert.equal(next.mock.callCount(), 0);
@@ -256,7 +256,7 @@ test('tool calls in synthesis cannot execute or replace the result', async t => 
     return packet(protocol, '不应交付。', [{ name: measure, id: 'injected', args: '{}' }], { stream: false });
   });
   await assert.rejects(model.answer(question, [], undefined, {
-    webSearch: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations: [registration(measure, {}, run)],
+    webReply: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations: [registration(measure, {}, run)],
   }), /任务执行答复格式无效/u);
   assert.equal(run.mock.callCount(), 1);
   assert.equal(model.count(), 3);
@@ -285,7 +285,7 @@ test('authorization and dispatch cancellation both finish the task step with met
       return toolSuccess(measure, { secret: 'private-task-result' });
     });
     await assert.rejects(traced('web', 'fixture', null, () => model.answer(question, [], undefined, {
-      webSearch: true, turn: {}, signal: controller.signal, onTaskPlan: assert.fail,
+      webReply: true, turn: {}, signal: controller.signal, onTaskPlan: assert.fail,
       localToolRegistrations: [registration(measure, { cabinet: string }, handler)],
       assertAccess() {
         if (duringAuthorization && events.some(event => event.stage === 'tool.admission' && event.status === 'validated')) controller.abort();

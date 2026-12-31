@@ -77,7 +77,7 @@ function arrange(t, protocol, steps, { question = goal, data = records, policy, 
     const calls = typeof step === 'number' ? [emitCall(data[step][0], data[step][1], data[step][0])] : step.calls;
     return packet(protocol, typeof step === 'string' ? step : '', calls, { stream: Boolean(body.stream), refused: step.refused });
   });
-  const run = () => model.answer(question, [], undefined, { signal: turn.signal, webSearch: true,
+  const run = () => model.answer(question, [], undefined, { signal: turn.signal, webReply: true,
     tasks, mcpTurn, toolLoop: turn.loop, generationBudget: turn.budget, onTaskPlan() {}, turn: { delta: assert.fail } });
   return { run, reads, cards, effects, intents, attempts, count: model.count, usage: turn.budget.taskUsage };
 }
@@ -101,7 +101,7 @@ for (const protocol of ['chat', 'responses']) {
       requests.push(request.executionRequest);
       return send('DENY');
     });
-    const answer = await model.answer(program.goal, [], undefined, { webSearch: true, tasks, mcpTurn: { offers: [remote] },
+    const answer = await model.answer(program.goal, [], undefined, { webReply: true, tasks, mcpTurn: { offers: [remote] },
       localToolRegistrations: program.registrations, onTaskPlan: assert.fail, turn: {} });
     assert.match(answer, /尚未交付/u);
     assert.deepEqual(requests, [program.goal]);
@@ -114,7 +114,7 @@ for (const protocol of ['chat', 'responses']) {
     const answer = completionProvider(t, protocol, () => program);
     const tasks = { actions: true, mayRepairDirect: true, pending: () => [] };
     const remote = { definition: definition('list_harbors'), external: true, effect: 'read', execute: assert.fail };
-    const result = await answer({ mode: 'model' }, program.goal, [], undefined, { webSearch: true, tasks, mcpTurn: { offers: [remote] },
+    const result = await answer({ mode: 'model' }, program.goal, [], undefined, { webReply: true, tasks, mcpTurn: { offers: [remote] },
       localToolRegistrations: program.registrations, onTaskPlan: assert.fail, turn: {} });
     assert.deepEqual(program.modelCalls, ['first', 'draft', 'verify', 'repair_intent']);
     assert.deepEqual(program.dispatches, [[program.names[0], program.args[0]]]);
@@ -126,7 +126,7 @@ for (const protocol of ['chat', 'responses']) {
     const answer = completionProvider(t, protocol, () => program);
     const turn = createModelTurn();
     const tasks = { actions: true, mayRepairDirect: true, pending: () => [] };
-    await assert.rejects(answer({ mode: 'model' }, program.goal, [], undefined, { webSearch: true, tasks,
+    await assert.rejects(answer({ mode: 'model' }, program.goal, [], undefined, { webReply: true, tasks,
       localToolRegistrations: program.registrations, onTaskPlan: assert.fail, turn: {}, signal: turn.signal }), { status: 422 });
     assert.deepEqual(program.modelCalls, ['first', 'draft', 'verify']);
     assert.equal(program.dispatches.length, 1);
