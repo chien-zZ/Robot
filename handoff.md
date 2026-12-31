@@ -3400,3 +3400,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-161841-012792-host-backend.log、tmp/node-evidence.log、tmp/tool-evidence-review/revision-1/patches.log。
 - 影响：撤权后阻止本轮依赖结果继续派发、交付或保存。保留用户原有链接、提醒和普通列表，前端及数据库结构不变。
 - 遗留：未接真实模型或外部搜索。撤权不追溯移除已完成的历史消息，历史重放策略另行评估。
+
+## 2026-12-31 17:56 放宽任务计划说明性引用
+- 时间：2026-12-31 17:56
+- 分支：feat/plan-references
+- 基线：0ba634278f7c789f983322272217fbf4437ba229
+- 目标：放宽任务计划说明性引用
+- 关键决策：保留结构与执行参数校验，省略无法对应用户消息的说明。
+- 结果：改写不再单独导致拒绝，未核实说明不会留作续办依据。
+- 改动文件：backend/task-plan.mjs、backend/tests/task-execution.test.mjs、backend/tests/task-plan.test.mjs、docs/local-console.md、_bmad-output/forge-plan-references/、_bmad-output/plan-plan-references.md、handoff.md
+- 证据：tmp/delegate/20261231-174753-456518-host-backend.log，宿主后端 pytest 29 项通过，退出码 0。
+- 影响：独立工作树，未提交或部署，未发送真实对话。
+- 遗留：历史摘要中程序添加的省略号仍可能参与原文匹配，见 _bmad-output/deferred-work.md。

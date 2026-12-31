@@ -128,15 +128,26 @@ function depthOf(step, steps, depths) {
   return depth;
 }
 
-function validInputs(step, missing, referenced, userMessages) {
+function normalizeInputs(step, userMessages) {
   const schema = stepSchema.properties.inputs.items;
   const seen = new Set();
-  return step.inputs.every(input => {
+  const retained = [];
+  for (const input of step.inputs) {
     if (!hasFields(input, schema) || !isText(input.ref)) return false;
     const key = JSON.stringify([input.source, input.ref]);
     if (seen.has(key)) return false;
     seen.add(key);
-    if (input.source === 'user') return userMessages.some(message => message.includes(input.ref));
+    if (input.source === 'user' && !userMessages.some(message => message.includes(input.ref))) continue;
+    retained.push(input);
+  }
+  step.inputs = retained;
+  return true;
+}
+
+function validInputs(step, missing, referenced, userMessages) {
+  if (!normalizeInputs(step, userMessages)) return false;
+  return step.inputs.every(input => {
+    if (input.source === 'user') return true;
     if (input.source === 'result') return step.dependsOn.includes(input.ref);
     if (input.source !== 'missing' || !missing.has(input.ref)) return false;
     referenced.add(input.ref);

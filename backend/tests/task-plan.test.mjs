@@ -31,13 +31,27 @@ test('task graph derives authority from offers and validates out-of-order depend
   ] });
 });
 
+test('a paraphrase drops out of the plan without changing quotes, result references or authorization', () => {
+  const graph = proposal();
+  const expected = check(graph);
+  graph.steps[1].inputs.unshift({ source: 'user', ref: '核实北边的柜子' });
+  assert.deepEqual(check(graph), expected);
+});
+
 const invalidCases = [
   ['cycle', graph => graph.steps[0].dependsOn.push('stage'), 'dependencies'],
   ['duplicate step', graph => { graph.steps[1].id = 'read'; }, 'shape'],
   ['duplicate edge', graph => graph.steps[1].dependsOn.push('read'), 'shape'],
   ['dangling dependency', graph => graph.steps[1].dependsOn.push('unknown'), 'dependencies'],
   ['undeclared result dependency', graph => { graph.steps[1].dependsOn = []; }, 'references'],
-  ['ungrounded user input', graph => { graph.steps[0].inputs[0].ref = '南柜'; }, 'references'],
+  ['malformed user input', graph => { graph.steps[0].inputs[0].ref = ' 南柜'; }, 'references'],
+  ['extra input field', graph => graph.steps[0].inputs.push({ source: 'user', ref: '南柜', value: 1 }), 'references'],
+  ['unknown input source', graph => graph.steps[0].inputs.push({ source: 'assistant', ref: '南柜' }), 'references'],
+  ['duplicate exact quote', graph => graph.steps[0].inputs.push({ source: 'user', ref: '北柜' }), 'references'],
+  ['duplicate paraphrase', graph => {
+    const input = { source: 'user', ref: '核实北边的柜子' };
+    graph.steps[0].inputs.push(input, input);
+  }, 'references'],
   ['invented authority', graph => { graph.steps[1].authorization = 'admin'; }, 'shape'],
   ['unoffered capability', graph => { graph.steps[1].capability = 'unknown'; }, 'capability'],
   ['per-offer budget', graph => { graph.steps[1].capability = capable; }, 'budget'],
@@ -89,16 +103,17 @@ for (const protocol of ['chat', 'responses']) {
       ...Array.from({ length: 8 }, (_, index) => ({ turn: index + 2, question: '继续。', reply: '收到。' })),
     ], '请拟定一个核对方案。');
     assert.match(history[0].content, /助手编造的南柜编号/u);
-    const model = fixture(t, protocol, undefined, (_body, attempt) => {
-      const ref = attempt === 0 ? '助手编造的南柜编号' : '北柜';
-      return sendPlan(protocol, { goal: '核对资料', missing: [], steps: [step('read', 'calculate', [], [{ source: 'user', ref }])] });
-    });
+    const quote = { source: 'user', ref: '北柜' };
+    const inputs = [{ source: 'user', ref: '助手编造的南柜编号' }, quote];
+    const graph = { goal: '核对资料', missing: [], steps: [step('read', 'calculate', [], inputs)] };
+    const model = fixture(t, protocol, undefined, () => sendPlan(protocol, graph));
     const decisions = [];
     const options = { webReply: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
-    const ask = () => model.answer('请拟定一个核对方案。', history, undefined, options);
-    await assert.rejects(ask(), /未能生成有效的任务建议/u);
-    assert.match(await ask(), /北柜/u);
+    const display = await model.answer('请拟定一个核对方案。', history, undefined, options);
+    assert.match(display, /用户原文「北柜」/u);
+    assert.doesNotMatch(display, /南柜/u);
     assert.equal(decisions.length, 1);
+    assert.deepEqual(decisions[0].plan.steps[0].inputs, [quote]);
   });
 
   test(`${protocol} rejects two dependent batches after the initial generation consumes the last ordinary slot`, async t => {
@@ -110,16 +125,23 @@ for (const protocol of ['chat', 'responses']) {
     assert.deepEqual(generationBudget.snapshot(), { model_calls: 1, model_limit: 2 });
   });
 
-  test(`${protocol} first decision uses current offers and asks only for referenced input`, async t => {
-    const graph = { goal: '整理盘点', steps: [step('total', 'calculate', [], [{ source: 'missing', ref: 'amount' }])],
+  test(`${protocol} asks for missing input and saves only exact user quotes for continuation`, async t => {
+    const quote = { source: 'user', ref: '盘点' };
+    const missing = { source: 'missing', ref: 'amount' };
+    const inputs = [quote, { source: 'user', ref: '统计库存' }, missing];
+    const graph = { goal: '整理盘点', steps: [step('total', 'calculate', [], inputs)],
       missing: [{ id: 'amount', label: '盘点数量' }] };
     const model = fixture(t, protocol, undefined, body => {
       assert.ok(model.tools(body).includes(taskPlanName));
       return packet(protocol, '', [{ name: taskPlanName, id: 'proposal', args: JSON.stringify(graph) }]);
     });
     const decisions = [];
-    const webOptions = { webReply: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
+    const tasks = { pending: () => [], open: t.mock.fn(() => ({})), closeAs: t.mock.fn() };
+    const webOptions = { webReply: true, turn: {}, tasks, onTaskPlan: decision => decisions.push(decision) };
     assert.equal(await model.answer('准备盘点任务。', [], undefined, webOptions), '请补充以下信息：\n- 盘点数量');
+    const [saved] = tasks.open.mock.calls[0].arguments;
+    assert.deepEqual(saved.plan.steps[0].inputs, [quote, missing]);
+    assert.deepEqual(saved.userMessages, ['盘点']);
     assert.equal(decisions[0].plan, undefined);
     assert.equal(model.count(), 1);
   });
@@ -142,12 +164,14 @@ for (const protocol of ['chat', 'responses']) {
   });
 
   test(`${protocol} sends only the validated proposal through the normal reply review`, async t => {
-    const graph = { goal: '整理盘点', steps: [step('total', 'calculate')], missing: [] };
+    const inputs = [{ source: 'user', ref: '统计库存' }];
+    const graph = { goal: '整理盘点', steps: [step('total', 'calculate', [], inputs)], missing: [] };
     const model = fixture(t, protocol, undefined, (body, index) => {
       if (!index) return packet(protocol, '', [{ id: 'plan', name: taskPlanName, args: JSON.stringify(graph) }]);
       assert.deepEqual(model.tools(body), []);
       const { draft } = JSON.parse(model.messages(body).at(-1).content);
       assert.match(draft, /任务建议（尚未执行）[\s\S]*`total`/u);
+      assert.doesNotMatch(draft, /用户原文|统计库存/u);
       return packet(protocol, verdictText(), [], { stream: false });
     });
     const web = durableReview(t, model.answer);

@@ -54,7 +54,7 @@ for (const protocol of ['chat', 'responses']) {
       if (model.tools(body).length) {
         if (replyMode === 'text') return packet(protocol, '你好。');
         if (replyMode === 'plan') return proposal(protocol, { goal: '核对资料', steps: [advisory], missing: [] });
-        return proposal(protocol, graph([graphStep]));
+        return proposal(protocol, graph([{ ...graphStep, inputs: [{ source: 'user', ref: '立即执行盘点' }] }]));
       }
       const [scope, intent] = model.messages(body).filter(item => item.role === 'user').map(item => JSON.parse(item.content));
       assert.deepEqual(scope.completionScope.steps, [graphStep]);
@@ -93,6 +93,7 @@ for (const protocol of ['chat', 'responses']) {
       step('north', measure, { cabinet: { source: 'user', ref: '北柜' } }),
       step('south', measure, { cabinet: literal('南柜') }),
     ]);
+    plan.steps.find(item => item.id === 'north').inputs.push({ source: 'user', ref: '北侧储物柜' });
     const model = fixture(t, protocol, undefined, (body, index) => {
       if (!index) return proposal(protocol, plan);
       assert.deepEqual(model.tools(body), []);
@@ -123,7 +124,9 @@ for (const protocol of ['chat', 'responses']) {
     const regs = [registration(measure, {}, dispatch), registration(consume, { count: integer, label: string }, dispatch),
       registration(staged, {}, dispatch, { effect: 'staged_write' })];
     const first = step('first', measure);
+    const paraphrase = { source: 'user', ref: '北侧储物柜' };
     const plans = [
+      graph([{ ...step('read', consume, { count: literal(7), label: paraphrase }), inputs: [paraphrase] }]),
       graph([first, step('next', staged)]),
       graph([first, step('next', alternate)]),
       graph([first, step('next', consume, { count: literal('7'), label: result('first') }, ['first'])]),
