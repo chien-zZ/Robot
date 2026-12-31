@@ -9,6 +9,7 @@ import { approvedOffers, reserveMcp } from '../mcp-dispatch.mjs';
 import { settleMcp } from '../mcp-health.mjs';
 import { catalogSnapshot } from '../mcp-store.mjs';
 import { adminFixture } from './mcp-admin-fixture.mjs';
+import { approve, connections, endpoint, oauthApprovalTests } from './mcp-oauth-approval.mjs';
 import { packet } from './knowledge-handoff-fixture.mjs';
 import { frames } from './web-answer-delivery-fixture.mjs';
 
@@ -24,9 +25,6 @@ const enhanced = [{ ...write, _meta: { 'lab.example/action': helpers } },
 const secret = 'test-user-only';
 const other = 'test-second-only';
 const bearer = 'Bearer ' + secret;
-const connections = '/api/me/mcp';
-const endpoint = id => '/api/chat/requests/' + id + '/action';
-const approve = action => ({ actionId: action.id, expectedVersion: action.version, eventId: randomUUID(), decision: 'approve' });
 
 async function service(t, profile) {
   const state = { revision: 'one', calls: [], writes: [], catalog: [read, ...profile ? enhanced : [write]] };
@@ -35,6 +33,7 @@ async function service(t, profile) {
     res.setHeader('content-type', 'application/json');
     if (req.url === '/token') {
       state.exchange = new URLSearchParams(body);
+      if (state.outage) return res.writeHead(503).end();
       if (state.exchange.get('code') === 'bad') return res.writeHead(400).end('upstream-secret');
       return res.end(JSON.stringify({ access_token: state.access ?? other, token_type: 'Bearer', expires_in: 120,
         mcp_account: state.account, refresh_token: 'refresh-private' }));
@@ -155,6 +154,7 @@ async function setup(t, profile = false) {
   return { ...web, connect, upstream, propose, status, stream, path, revision, tools };
 }
 
+oauthApprovalTests(setup, authorize);
 test('standard unknown service binds a typed read to one individually approved mutation', async t => {
   const f = await setup(t);
   await authorize(f, f.user, firstAccount);

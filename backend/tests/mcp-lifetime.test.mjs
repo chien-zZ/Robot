@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { installTracing, openTraceStore, record, traced } from '../agent-trace.mjs';
 import { adminLogin, loginCookie } from './account-fixtures.mjs';
 import { adminFixture } from './mcp-admin-fixture.mjs';
 import { rpcFixture, rpcReply } from './mcp-fixture.mjs';
 
 const path = '/api/me/mcp';
-const tool = { name: 'lookup', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } };
+const tool = { name: 'lookup', inputSchema: { type: 'object', properties: { id: { type: 'integer' } } }, annotations: { readOnlyHint: true } };
 
 async function fixture(t) {
   const provider = { refreshes: [], sent: [] };
@@ -24,8 +26,9 @@ async function fixture(t) {
       if (provider.failure) return res.writeHead(provider.failure).end('private-provider-error');
       if (provider.reject) return res.writeHead(400).end('private-provider-error');
     }
-    res.end(JSON.stringify({ token_type: 'Bearer', expires_in: 120, access_token: renew ? 'private-new' : 'private-original',
-      refresh_token: provider.noRefresh ? undefined : renew ? 'private-rotated' : 'private-refresh' }));
+    await provider.issue?.(renew);
+    res.end(JSON.stringify({ token_type: 'Bearer', expires_in: provider.seconds ?? 120, access_token: renew ? 'private-new' : 'private-original',
+      refresh_token: provider.noRefresh ? undefined : renew ? provider.rotated ?? 'private-rotated' : 'private-refresh' }));
   }).listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const base = 'http://127.0.0.1:' + listener.address().port;
@@ -37,11 +40,22 @@ async function fixture(t) {
     if (previous === undefined) delete process.env.ROBOT_MCP_TRUSTED_ENDPOINTS;
     else process.env.ROBOT_MCP_TRUSTED_ENDPOINTS = previous;
   });
-  const f = await adminFixture(t, rpcFixture((url, options, { method }) => {
-    if (method === 'tools/list') return rpcReply(options, { tools: [tool] });
+  const f = await adminFixture(t, rpcFixture(async (url, options, { method }) => {
+    if (method === provider.rejectMethod && options.headers.authorization === 'Bearer private-original') {
+      await provider.beforeRejection?.();
+      return rpcReply(options, {}, { statusCode: 401 });
+    }
+    if (method === 'initialize' && provider.session) {
+      return rpcReply(options, undefined, { headers: { 'mcp-session-id': provider.session } });
+    }
+    if (method === 'tools/list') {
+      const tools = await provider.catalog?.(options.headers.authorization);
+      return rpcReply(options, { tools: tools ?? [tool] });
+    }
     if (method !== 'tools/call') return rpcReply(options);
     provider.sent.push(options.headers.authorization);
-    return rpcReply(options, { content: [{ type: 'text', text: 'ok' }] });
+    if (provider.business) return provider.business(options);
+    return rpcReply(options, provider.result ?? { content: [{ type: 'text', text: 'ok' }] });
   }));
   const oauth = { authorizationEndpoint: base + '/authorize', tokenEndpoint: base + '/token', clientId: 'fixture',
     redirectUri: f.origin + path + '/oauth/callback' };
@@ -65,13 +79,17 @@ async function authorize(f, name, oauthHours) {
   const { id } = server;
   const { revision } = (await f.call('/' + id + '/status', { revision: server.revision, enabled: true })).server;
   const change = (action, data) => f.post(path + '/' + id + '/' + action, { revision, accountId: f.userId, ...data }, f.user);
-  const start = await (await change('oauth')).json();
-  const state = new URL(start.authorizationUrl).searchParams.get('state');
-  const result = await fetch(f.origin + path + '/oauth/finish?code=fixture&state=' + state, { redirect: 'manual', headers: { cookie: f.user } });
-  assert.equal(result.headers.get('location'), '/?mcp=connected&mcpReturn=' + start.returnId);
+  await exchange(f, change, 'connected');
   const saved = async () => (await f.pool.query('SELECT * FROM mcp_grants WHERE server_id=$1', [id])).rows[0];
   const expire = () => f.pool.query("UPDATE mcp_grants SET access_expires_at=now()-interval '1 second' WHERE server_id=$1", [id]);
   return { config: { ...config, id, revision }, saved, expire, change };
+}
+
+async function exchange(f, change, expected) {
+  const start = await (await change('oauth')).json();
+  const state = new URL(start.authorizationUrl).searchParams.get('state');
+  const result = await fetch(f.origin + path + '/oauth/finish?code=fixture&state=' + state, { redirect: 'manual', headers: { cookie: f.user } });
+  assert.equal(result.headers.get('location'), '/?mcp=' + expected + '&mcpReturn=' + start.returnId);
 }
 
 test('independent OAuth deadlines survive policy edits, web sign-out and serialized access token rotation', async t => {
@@ -175,3 +193,172 @@ test('a delayed refresh cannot overwrite a replacement grant', { timeout: 20000 
     finish.resolve();
   }
 });
+
+async function openRead(t, f, signal = t.signal) {
+  const turn = await f.store.mcp.turn(f.actor, randomUUID(), signal);
+  t.after(turn.close);
+  return turn.offers[0];
+}
+
+test('an expired nonrenewable exchange fails without replacing a working connection', async t => {
+  const f = await fixture(t);
+  const crm = await authorize(f, 'crm');
+  const saved = await crm.saved();
+  f.provider.noRefresh = true;
+  f.provider.seconds = 1;
+  f.provider.issue = () => delay(1100);
+  await exchange(f, crm.change, 'failed');
+  assert.deepEqual(await crm.saved(), saved);
+  assert.ok((await (await openRead(t, f)).execute({})).ok);
+});
+
+for (const method of ['initialize', 'notifications/initialized', 'tools/list']) {
+  test('401 during ' + method + ' renews only proven expiry and still rejects live access', async t => {
+    const f = await fixture(t);
+    const crm = await authorize(f, 'crm');
+    f.provider.rejectMethod = method;
+    f.provider.session = 'private-old-session';
+    f.provider.beforeRejection = async () => {
+      f.provider.session = 'private-new-session';
+      await crm.expire();
+    };
+    const sessions = method === 'initialize' ? ['private-new-session'] : ['private-old-session', 'private-new-session'];
+    f.provider.result = { structuredContent: { sessions } };
+    const result = await (await openRead(t, f)).execute({});
+    assert.deepEqual(result.data.value.sessions, sessions.map(() => '[已隐藏]'));
+    await exchange(f, crm.change, 'connected');
+    f.provider.beforeRejection = undefined;
+    assert.equal((await (await openRead(t, f)).execute({})).error.code, 'MCP_AUTH');
+    assert.equal((await f.list())[0].connected, false);
+    assert.deepEqual(f.provider.refreshes, ['private-refresh']);
+    assert.deepEqual(f.provider.sent, ['Bearer private-new']);
+  });
+}
+
+test('a late 401 cannot invalidate rotated access or replay the original call', async t => {
+  const f = await fixture(t);
+  const crm = await authorize(f, 'crm');
+  const original = await crm.saved();
+  f.provider.business = async options => {
+    await crm.expire();
+    await f.list();
+    return rpcReply(options, {}, { statusCode: 401 });
+  };
+  assert.equal((await (await openRead(t, f)).execute({})).error.code, 'MCP_AUTH');
+  f.provider.business = undefined;
+  assert.equal((await crm.saved()).grant_id, original.grant_id);
+  assert.ok((await (await openRead(t, f)).execute({})).ok);
+  assert.deepEqual(f.provider.sent, ['Bearer private-original', 'Bearer private-new']);
+  assert.deepEqual(f.provider.refreshes, ['private-refresh']);
+});
+
+for (const change of ['revoke', 'expire']) {
+  test('queued personal read cannot dispatch after ' + change, { timeout: 15000 }, async t => {
+    const f = await fixture(t);
+    const crm = await authorize(f, 'crm');
+    const read = await openRead(t, f);
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    f.provider.business = async options => {
+      started.resolve();
+      await release.promise;
+      return rpcReply(options, { structuredContent: { ok: true } });
+    };
+    const first = read.execute({ id: 1 });
+    let queued;
+    try {
+      await Promise.race([started.promise, first.then(() => assert.fail('first call never submitted'))]);
+      queued = read.execute({ id: 2 });
+      const pending = () => f.pool.query("SELECT id FROM mcp_calls WHERE kind='tool' AND outcome IS NULL");
+      for (let i = 0; i < 100 && (await pending()).rowCount < 2; i++) await delay(10);
+      assert.equal((await pending()).rowCount, 2);
+      if (change === 'revoke') assert.equal((await crm.change('revoke')).status, 200);
+      else await f.pool.query('UPDATE mcp_grants SET expires_at=now()');
+    } finally {
+      release.resolve();
+      await first;
+    }
+    assert.equal((await queued).error.code, 'MCP_REVOKED');
+    assert.deepEqual(f.provider.sent, ['Bearer private-original']);
+    assert.deepEqual(f.provider.refreshes, []);
+    const calls = await f.pool.query("SELECT dispatched FROM mcp_calls WHERE kind='tool' ORDER BY id");
+    assert.deepEqual(calls.rows, [{ dispatched: true }, { dispatched: false }]);
+  });
+}
+
+test('provider latency counts against access on exchange and renewal without extending the grant', async t => {
+  const f = await fixture(t);
+  const starts = [];
+  f.provider.issue = async () => {
+    starts.push((await f.pool.query('SELECT clock_timestamp() AS start')).rows[0].start);
+    await delay(100);
+  };
+  const crm = await authorize(f, 'crm', 24);
+  const first = await crm.saved();
+  assert.ok(first.access_expires_at - starts[0] <= 120000);
+  await crm.expire();
+  assert.ok((await f.list())[0].connected);
+  const renewed = await crm.saved();
+  assert.ok(renewed.access_expires_at - starts[1] <= 120000);
+  assert.deepEqual(renewed.expires_at, first.expires_at);
+});
+
+test('catalog expiry rotates once, checks the new catalog and protects both token pairs in results and traces', async t => {
+  const f = await fixture(t);
+  const crm = await authorize(f, 'crm');
+  const catalogs = [];
+  f.provider.catalog = async auth => {
+    catalogs.push(auth);
+    if (catalogs.length === 1) await crm.expire();
+  };
+  f.provider.pause = () => delay(350);
+  f.provider.rotated = '123456789';
+  f.provider.session = 'private-new-session';
+  const values = ['private-original', 'private-refresh', 'private-new', '123456789', 123456789, f.provider.session, 7];
+  const nested = [{ ['key-' + f.provider.session]: 7, '123456789': 'hidden', password: 'hidden', count: 11 }];
+  f.provider.result = { structuredContent: { values } };
+  t.after(await installTracing(() => openTraceStore(f.pool)));
+  await traced('web', 'fixture', null, async () => {
+    const result = await (await openRead(t, f)).execute({});
+    assert.deepEqual(result.data.value.values, [...Array(6).fill('[已隐藏]'), 7]);
+    await record('tool.result', 'ok', { value: 123456789, input_tokens: 7, nested }, { values, nested });
+  });
+  const { rows: [event] } = await f.pool.query("SELECT detail,content FROM event JOIN body USING(id) WHERE stage='tool.result'");
+  assert.equal(JSON.parse(event.detail).value, '[redacted]');
+  assert.equal(JSON.parse(event.detail).input_tokens, 7);
+  assert.deepEqual(JSON.parse(event.content).values, [...Array(6).fill('[redacted]'), 7]);
+  for (const json of [event.detail, event.content]) {
+    assert.doesNotMatch(json, /private-|123456789/u);
+    assert.deepEqual(JSON.parse(json).nested, [{ password: '[redacted]', count: 11 }]);
+  }
+  assert.deepEqual(catalogs, ['Bearer private-original', 'Bearer private-new']);
+  assert.deepEqual(f.provider.refreshes, ['private-refresh']);
+  assert.deepEqual(f.provider.sent, ['Bearer private-new']);
+});
+
+for (const change of ['fingerprint', 'revoke', 'expire', 'cancel', 'outage', 'reject']) {
+  test('no business submission during preflight rotation after ' + change, async t => {
+    const f = await fixture(t);
+    const crm = await authorize(f, 'crm');
+    const controller = new AbortController();
+    const read = await openRead(t, f, controller.signal);
+    f.provider.catalog = async auth => {
+      if (auth === 'Bearer private-original') await crm.expire();
+      else if (change === 'fingerprint') return [{ ...tool, description: 'changed' }];
+    };
+    f.provider.pause = async () => {
+      if (change === 'revoke') await crm.change('revoke');
+      if (change === 'expire') await f.pool.query('UPDATE mcp_grants SET expires_at=now()');
+      if (change === 'cancel') controller.abort();
+      if (change === 'outage') f.provider.failure = 503;
+      if (change === 'reject') f.provider.reject = true;
+    };
+    assert.equal((await read.execute({})).ok, false);
+    assert.deepEqual(f.provider.sent, []);
+    assert.deepEqual(f.provider.refreshes, ['private-refresh']);
+    assert.deepEqual((await f.pool.query("SELECT dispatched FROM mcp_calls WHERE kind='tool'")).rows, [{ dispatched: false }]);
+    f.provider.pause = f.provider.failure = f.provider.catalog = undefined;
+    if (change === 'cancel') await crm.expire();
+    assert.equal((await f.list())[0].connected, !['revoke', 'expire', 'reject'].includes(change));
+    if (change === 'cancel') assert.equal(f.provider.refreshes[1], 'private-rotated');
+  });
+}

@@ -9,6 +9,25 @@ const config = { endpoint, auth_mode: 'none', connect_ms: 1000, execution_ms: 20
 const schema = { type: 'object', properties: { name: { type: 'string', minLength: 1 } }, required: ['name'] };
 const sample = { name: 'read_value', inputSchema: schema, annotations: { readOnlyHint: true, idempotentHint: true } };
 
+test('a shorter access token cannot leave the rest of a session ID in an MCP result', () => {
+  const access = 'private-new';
+  const session = access + '-session';
+  const structuredContent = { sessions: [access, session, 'received ' + session, 'keep-session'] };
+  for (const secrets of [[access, session], [session, access]]) {
+    assert.deepEqual(mcpData({ structuredContent }, secrets, 1024).value.sessions,
+      ['[已隐藏]', '[已隐藏]', 'received [已隐藏]', 'keep-session']);
+  }
+});
+
+test('only matching numeric credentials are hidden in text and structured results', () => {
+  const secrets = ['private-access', '123456789', '0'];
+  const text = [{ type: 'text', text: '123456789' }];
+  assert.equal(mcpData({ content: text }, secrets, 1024).value, '[已隐藏]');
+  const structuredContent = { 'private-access': [123456789, 1234567891, 0, 7, false, 'echo 123456789'] };
+  assert.deepEqual(mcpData({ structuredContent }, secrets, 1024).value,
+    { '[已隐藏]': ['[已隐藏]', 1234567891, '[已隐藏]', 7, false, 'echo [已隐藏]'] });
+});
+
 test('MCP paginates JSON and SSE on one pinned TLS destination and opaque session', async () => {
   const methods = [];
   const tools = await discoverMcp({ ...config, auth_mode: 'query', auth_name: 'key', credential: 'fixture-only' },
