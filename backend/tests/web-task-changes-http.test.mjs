@@ -7,6 +7,7 @@ import test from 'node:test';
 import { changeProposalName, taskPlanName } from '../task-plan.mjs';
 import { packet } from './knowledge-handoff-fixture.mjs';
 import { adminFixture } from './mcp-admin-fixture.mjs';
+import { afterReservation } from './mcp-oauth-approval.mjs';
 import { frames } from './web-answer-delivery-fixture.mjs';
 import { emitCall, empty } from './web-completion-fixture.mjs';
 
@@ -36,8 +37,13 @@ async function upstream(t, sample) {
       { name: helpers.receipt, inputSchema: schema({ operationId: { type: 'string' } }), annotations: { readOnlyHint: true } });
   }
   const server = createServer(async (req, res) => {
-    const { id, method, params } = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString());
+    const body = Buffer.concat(await Array.fromAsync(req)).toString();
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/mcp/token') {
+      if (new URLSearchParams(body).has('refresh_token')) state.renewed = true;
+      return res.end(JSON.stringify({ token_type: 'Bearer', access_token: 'personal-' + sample.name, refresh_token: 'local-refresh', expires_in: 120 }));
+    }
+    const { id, method, params } = JSON.parse(body);
     const respond = result => res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
     if (method === 'initialize') return respond({ protocolVersion: '2025-11-25' });
     if (method === 'notifications/initialized') return res.writeHead(202).end();
@@ -83,6 +89,8 @@ async function upstream(t, sample) {
 
 async function connect(web, service) {
   const config = { name: service.name, endpoint: service.endpoint, auth: { mode: 'bearer', secret: 'service-only' } };
+  if (service.oauth) config.oauth = { clientId: 'fixture', authorizationEndpoint: service.endpoint + '/authorize',
+    tokenEndpoint: service.endpoint + '/token', redirectUri: web.origin + '/api/me/mcp/oauth/callback' };
   const draft = await web.call('/test', config);
   const selections = draft.tools.map(({ name, fingerprint }) => ({ name, fingerprint, personal: true,
     ...name === service.write ? { access: 'write', risk: 'R1' } : { access: 'read' } }));
@@ -94,7 +102,14 @@ async function connect(web, service) {
   service.change = tools.find(tool => tool.name === service.write).modelName;
   const grant = (action, fields) => web.post('/api/me/mcp' + path + '/' + action,
     { accountId: web.userId, revision: enabled.server.revision, ...fields }, web.user);
-  assert.equal((await grant('connect', { secret: 'personal-' + service.name })).status, 200);
+  if (service.oauth) {
+    const start = await (await grant('oauth')).json();
+    const state = new URL(start.authorizationUrl).searchParams.get('state');
+    const response = await fetch(web.origin + '/api/me/mcp/oauth/finish?code=fixture&state=' + state,
+      { redirect: 'manual', headers: { cookie: web.user } });
+    assert.equal(response.headers.get('location'), '/?mcp=connected&mcpReturn=' + start.returnId);
+    service.expire = () => web.pool.query('UPDATE mcp_grants SET access_expires_at=now() WHERE server_id=$1', [server.id]);
+  } else assert.equal((await grant('connect', { secret: 'personal-' + service.name })).status, 200);
   service.revoke = () => grant('revoke');
 }
 
@@ -163,7 +178,8 @@ async function linkedRefresh(t, protocol, mode) {
     args: { ...examples[0].args, previous: 5 }, fields: { ...examples[0].fields, previous: { type: 'integer' } } });
   const b = await upstream(t, { ...examples[1], inputSchema: schema({ entry: { type: 'string' } }), selector: { entry: 'door-E' } });
   const previous = process.env.ROBOT_MCP_TRUSTED_ENDPOINTS;
-  process.env.ROBOT_MCP_TRUSTED_ENDPOINTS = JSON.stringify([a.endpoint, b.endpoint]);
+  a.oauth = mode.startsWith('rotate');
+  process.env.ROBOT_MCP_TRUSTED_ENDPOINTS = JSON.stringify([a.endpoint, b.endpoint, a.endpoint + '/token', a.endpoint + '/authorize']);
   t.after(() => {
     if (previous === undefined) delete process.env.ROBOT_MCP_TRUSTED_ENDPOINTS;
     else process.env.ROBOT_MCP_TRUSTED_ENDPOINTS = previous;
@@ -177,7 +193,7 @@ async function linkedRefresh(t, protocol, mode) {
   };
   a.mode = mode;
   b.direct = mode === 'direct';
-  const valid = mode === 'valid' || mode === 'flat';
+  const valid = mode === 'valid' || mode === 'flat' || mode === 'rotate';
   const first = await send('/api/chat', { lifecycle: 'durable', mode: 'model', requestId: randomUUID(), question });
   const progress = await send(endpoint(first.action), decide(first.action));
   assert.equal(progress.type, 'done', JSON.stringify(progress));
@@ -185,7 +201,13 @@ async function linkedRefresh(t, protocol, mode) {
   if (mode === 'drift') a.result.extra = 'unrelated';
   if (mode === 'downstream') b.result.stamp = 'new';
   const approval = decide(progress.action);
+  if (a.oauth) afterReservation(t, web, progress.action, async () => {
+    await a.expire();
+    if (mode === 'rotate-graph') await web.pool.query(`UPDATE web_tasks SET graph=graph || '{"changed":true}'`);
+    if (mode === 'rotate-proof') await web.pool.query(`UPDATE web_task_attempts SET receipt=receipt-'snapshot' WHERE identity->>'capability'=$1`, [a.lookup]);
+  });
   const done = await send(endpoint(progress.action), approval);
+  if (a.oauth) assert.equal(a.renewed, true);
   assert.equal(done.type, valid ? 'done' : 'error', JSON.stringify(done));
   if (valid) {
     assert.match(done.answer, /第 1 项.*回执已确认/u);

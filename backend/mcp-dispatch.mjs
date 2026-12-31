@@ -4,7 +4,7 @@ import { McpError } from './mcp-transport.mjs';
 import { getServer, requireAccess, resolveServer } from './mcp-store.mjs';
 import { redactText } from './mcp-catalog.mjs';
 import { windowUsage } from './mcp-health.mjs';
-import { liveGrant } from './mcp-connections.mjs';
+import { liveAccess, liveGrant, renewableGrant } from './mcp-connections.mjs';
 import { mcpOperationalFailures } from './tool-loop.mjs';
 
 function bindServices(offers, key) {
@@ -19,7 +19,7 @@ function bindServices(offers, key) {
   return offers.map(({ secret, personal_secret, responsibility, ...offer }) => ({ ...offer, service: services.get(offer.server_id) }));
 }
 
-export async function approvedOffers(pool, actor, { key, forModel = false } = {}) {
+export async function approvedOffers(pool, actor, { key, forModel = false, forRenewal = false } = {}) {
   const offers = await rows(pool, `SELECT t.id,t.remote_name,t.definition,t.execution_revision AS tool_revision,t.fingerprint,t.personal,t.risk,
     EXISTS (SELECT 1 FROM mcp_tools parent WHERE parent.server_id=t.server_id
       AND parent.state='approved' AND parent.risk IS NOT NULL AND t.remote_name IN
@@ -31,7 +31,7 @@ export async function approvedOffers(pool, actor, { key, forModel = false } = {}
     FROM mcp_servers s JOIN mcp_tools t ON t.server_id=s.id
     LEFT JOIN mcp_health h ON h.server_id=s.id
     LEFT JOIN mcp_grants g ON t.personal AND g.server_id=s.id AND g.account_id=$1
-      AND ${liveGrant}
+      AND ${forRenewal ? renewableGrant : liveGrant}
     WHERE (NOT t.personal OR g.grant_id IS NOT NULL) AND s.enabled AND s.deleted_at IS NULL AND t.state='approved' AND h.auth_blocked_at IS NULL
       ${forModel ? 'AND (h.cooldown_until IS NULL OR h.cooldown_until<=clock_timestamp())' : ''}
       AND t.definition->'schema'->>'type'='object'
@@ -39,7 +39,7 @@ export async function approvedOffers(pool, actor, { key, forModel = false } = {}
   return key ? bindServices(offers, key) : offers;
 }
 
-export async function liveOffer(db, offer, actor, { lock = false, dispatched = false, reuse = false } = {}) {
+export async function liveOffer(db, offer, actor, { lock = false, dispatched = false, reuse = false, preflight = false } = {}) {
   if (!await requireAccess(db, actor, false, lock)) throw new McpError('revoked');
   const server = await getServer(db, offer.server_id, lock);
   if (server?.execution_revision !== offer.server_revision) throw new McpError('revoked');
@@ -48,9 +48,10 @@ export async function liveOffer(db, offer, actor, { lock = false, dispatched = f
     FROM mcp_tools t LEFT JOIN mcp_health h USING(server_id) WHERE t.id=$1`, [offer.id]);
   if (tool?.execution_revision !== offer.tool_revision || ['held', 'missing'].includes(tool.state)) throw new McpError('revoked');
   if (offer.personal) {
-    const grant = await first(db, `SELECT secret,account_id,grant_id FROM mcp_grants g WHERE server_id=$1 AND account_id=$2 AND grant_id=$3
-      AND ${liveGrant} ${lock ? 'FOR SHARE' : ''}`, [server.id, actor.id, offer.grant_id]);
-    if (!grant || server.revision !== offer.config_revision) throw new McpError('revoked');
+    const grant = await first(db, `SELECT secret,account_id,grant_id,refresh_secret,NOT ${liveAccess} AS renewal_due
+      FROM mcp_grants g WHERE server_id=$1 AND account_id=$2 AND grant_id=$3
+      AND ${preflight ? renewableGrant : liveGrant} ${lock ? 'FOR SHARE' : ''}`, [server.id, actor.id, offer.grant_id]);
+    if (!grant || (!preflight && grant.renewal_due) || server.revision !== offer.config_revision) throw new McpError('revoked');
     Object.assign(server, grant, { auth_mode: 'bearer', auth_name: null, personal: true });
   }
   if (!dispatched || offer.personal) {
@@ -106,7 +107,7 @@ export async function reserveMcp(pool, actor, turn, offer, key, attempt, signal,
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 615063))', [turn]);
     signal.throwIfAborted();
     if (authorize) await authorize(db, signal);
-    const server = await liveOffer(db, offer, actor, { lock: true });
+    const server = await liveOffer(db, offer, actor, { lock: true, preflight: true });
     const used = await turnUsage(db, turn, offer, key, attempt);
     if (used.repeated) throw new McpError('duplicate');
     requireTurnCapacity(used, server, policy);
@@ -128,13 +129,13 @@ export async function waitForMcpSettlement(pool, turnId, { server, id }, signal)
   signal.throwIfAborted();
 }
 
-export function periodicRevocation(pool, offer, actor, controller) {
+export function periodicRevocation(pool, offer, actor, controller, dispatched) {
   let pending = false;
   const timer = setInterval(async () => {
     if (pending || controller.signal.aborted) return;
     pending = true;
     try {
-      await liveOffer(pool, offer, actor, { dispatched: true });
+      await liveOffer(pool, offer, actor, { dispatched: true, preflight: !dispatched() });
     } catch (error) {
       controller.abort(error);
     } finally {

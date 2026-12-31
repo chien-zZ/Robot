@@ -3360,3 +3360,16 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：治理树 tmp/{delegate-tests,smoke}.log，注册树 tmp/{build,test,browser}.log 和 tmp/reg-altcha-verify/ 下 16 张截图。
 - 影响：委派使用 Codex，续接校验角色和会话。注册仅改客户端反馈。未变更模型配置、数据库或服务端接口。
 - 遗留：浏览器使用本地测试接口，未发送真实邮件。CLI 指纹仅衡量新会话相似度。
+
+## MCP 个人授权刷新与已批准操作防重
+- 时间：2026-12-31 14:38 +08:00
+- 分支：fix/mcp-oauth-reliability
+- 基线：1ebde63，含 !10 和 !11
+- 目标：处理令牌在排队、目录核对和审批期间过期的情况，避免凭据进入结果或追踪记录。
+- 关键决策：沿用每项服务的授权期限和原确认单。刷新后重新校验工具、依赖与审批。只有业务提交前可重做预检。
+- 〔已否决〕覆盖主线为固定 30 天会忽略各服务的授权策略。沿用 oauthHours，刷新不延长原授权。
+- 结果：宿主 pytest 29 项通过，Node 主批次 2558 项通过、3 项跳过、0 失败。独立审查后修复了会话标识前缀重叠等问题。
+- 改动文件：backend 下的 MCP、追踪、网页任务审批和相关测试，docs/local-console.md，handoff.md。
+- 证据：tmp/delegate/20261231-143354-793679-host-backend.log、tmp/acceptance.log、tmp/cycle4.log。宿主使用项目独立测试解释器和临时 PostgreSQL。
+- 影响：无数据库结构、前端和公开接口变更。仅用本地测试服务，未改部署。
+- 遗留：审批已登记后刷新遇到临时故障时，即使未发出写请求也保留待核对状态，禁止复用审批。细分状态需另行设计。
