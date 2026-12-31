@@ -3387,3 +3387,16 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：frontend/tmp/native-search-ui/{final,legacy}/ 共 56 张截图，tmp/native-search-backend/slices.txt 记录补丁及回退检查。
 - 影响：需要查询外部信息时依赖已授权工具。未改数据库结构、部署、模型密钥或前一项的 MCP 授权实现。
 - 遗留：未调用真实模型或外部搜索，不据此判断线上召回率。独立引用与证据审核增强留待第五项。
+
+## 工具来源引用与证据审核
+- 时间：2026-12-31 16:22 +08:00
+- 分支：fix/tool-evidence-review
+- 基线：09a7085，含 !13
+- 目标：将公开引用对应到本轮已授权的成功读取，保护独立核实的部分答案。
+- 关键决策：保留原始记录位置和任务计划顺序。按调用、工具、摘录和回执核对来源，审核关闭时仍检查链接和编号。
+- 〔已否决〕截掉查询参数可能将不同记录指向相同网址。此类地址、带片段或凭据的工具地址不作为公开来源。
+- 结果：审查修复后，宿主 pytest 29 项通过，Node 主批次 2667 项通过、3 项外部服务测试跳过、0 失败。
+- 改动文件：backend/ 下的工具派发、回答、引用、审核与测试，docs/local-console.md、handoff.md。
+- 证据：tmp/delegate/20261231-161841-012792-host-backend.log、tmp/node-evidence.log、tmp/tool-evidence-review/revision-1/patches.log。
+- 影响：撤权后阻止本轮依赖结果继续派发、交付或保存。保留用户原有链接、提醒和普通列表，前端及数据库结构不变。
+- 遗留：未接真实模型或外部搜索。撤权不追溯移除已完成的历史消息，历史重放策略另行评估。

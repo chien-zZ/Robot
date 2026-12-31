@@ -10,7 +10,7 @@ import { passages } from './knowledge-handoff-fixture.mjs';
 
 const { channel, workspace, principal, attempt, requestId, question, draft, evidence } = material.paraphrase;
 const independentReview = { channel, workspace, principal, attempt, requestId, binding: { revision: 2 } };
-const url = 'https://library.example.test/hours';
+const url = 'https://library.example.org/hours';
 const excerpts = [{ url, excerpt: evidence[0].text }];
 const signal = new AbortController().signal;
 const options = { question, draft, independentReview, signal };
