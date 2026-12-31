@@ -3197,6 +3197,34 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 影响：推送功能分支并申请合入 main，保持部署设置不变。
 - 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。
 
+## 统一登录后的聊天入口
+- 时间：2026-12-31 09:39
+- 分支：feature/chat-first（独立工作树）
+- 基线：本地 main 5a1b8369cd7d2d2db4c7501e8eef85772436cc5a
+- 目标：所有角色完成登录后进入聊天页，按权限提供后台入口。
+- 关键决策：〔已否决〕按角色自动跳转会让新角色重复配置落点。复用会话与菜单，保留已登录 /admin 直达和受限演示入口。
+- 结果：正式管理员菜单可进后台，普通用户直达被拒，保留强制改密。未配置聊天地址时显示提示。
+- 改动文件：frontend/src/{app.js,auth-form.js,auth.js,chat.js,site-header.jsx,temporary-access.js}
+- 改动文件：frontend/tests/{auth,card-preview,chat-first-signin,chat-travel-isolation,model,public-header}.test.mjs
+- 改动文件：README.md、docs/local-console.md、_bmad-output/{forge-chat-first/,plan-chat-first.md}、handoff.md
+- 证据：tmp/delegate/20261231-093321-522990-host-frontend.log，构建及 261 项测试通过。命令及接口结果见计划。
+- 证据：frontend/tmp/chat-first-verify/ 共 12 张，桌面与窄屏已目检，未见新增换行、硬边框或内滚动框。
+- 影响：未修改后端及数据库。使用内存账号数据验证真实 HTTP 登录与管理接口，撤权后返回 403。
+- 回退：在本工作树执行 git apply -R --check tmp/delegate/chat-first-final.patch，核对后去掉 --check 执行。
+- 遗留：未跑真实数据库集成，未部署、提交或推送。
+
+## 同步主分支并提交聊天入口变更
+- 时间：2026-12-31 11:39
+- 分支：feature/chat-first
+- 基线：功能提交 a1d2a43，同步 origin/main 43384f1
+- 目标：按用户要求提交、推送功能分支并向 main 提交 PR。
+- 关键决策：合并远端 main，按时间保留双方交接记录。
+- 结果：合并后前端构建成功，285 项测试全部通过。
+- 改动文件：handoff.md 手动解决追加冲突，其余由 Git 自动合并。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/chat-first-pr-test.log。
+- 影响：仅推送功能分支。回退建议在合入后使用平台回退 PR。
+- 遗留：合入状态以 Gitee 为准。
+
 ## 2026-12-31 09:09 登录鉴权统一需求
 - 时间：2026-12-31 09:09
 - 分支：feature/auth-session-policy
@@ -3232,3 +3260,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/pr-20261231-113638-host-{backend,knowledge,frontend}.log 均退出 0。
 - 影响：仅测试库运行迁移，未操作部署库。首次升级需重新登录。
 - 遗留：合并与部署由后续流程处理。
+
+## 同步聊天优先登录与会话管理
+- 时间：2026-12-31 12:18
+- 分支：feature/auth-session-policy
+- 基线：8836b61 合并 origin/main 74e13cf
+- 目标：消除 PR !7 与主线的登录入口冲突。
+- 关键决策：保留主线聊天优先与按角色显示后台入口，同时接回普通账号和临时通行证的会话监测。
+- 结果：前端构建和 293 项测试通过，含身份切换、强制改密和撤权回归。保留双方交接记录。
+- 改动文件：frontend/src/app.js、frontend/src/chat.js、frontend/tests/auth-session-policy.test.mjs、docs/local-console.md、handoff.md，其余来自主线。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/20261231-121555-717359-host-frontend.log 与 tmp/auth-session-policy-ui/merge-*.png。
+- 影响：仅更新 PR !7 的源分支，后端与 8836b61 相同，沿用此前主机结果。
+- 遗留：未执行合入主线或部署。

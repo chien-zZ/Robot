@@ -324,3 +324,96 @@ test('对话端流式输出期间普通会话被管理员强制退出后立即�
   assert.equal(chat.document.querySelector('#login').hidden, false);
   assert.match(chat.document.querySelector('#login-error').textContent, /登录会话已过期/);
 });
+
+test('合并回归：对话优先登录后保留管理后台入口，后台重检正确处理身份切换、强制改密与通知页失权', async t => {
+  const cfg = { chatUrl: 'http://127.0.0.1:9090/', adminUrl: 'http://127.0.0.1:5173/admin' };
+  const adminAcc = { id: 'a1', email: 'admin@example.test', role: 'admin', mustChangePassword: false };
+  const userAcc = { id: 'u1', email: 'member@example.test', role: 'user', mustChangePassword: false };
+  let chatMe = null;
+
+  const openAccountLabels = async doc => {
+    doc.querySelector('.chat-account-trigger').click();
+    await tick();
+    return [...doc.querySelectorAll('.account-dropdown-item')].map(el => el.textContent.trim());
+  };
+
+  // 1) Chat-first admin login keeps admin in chat with 「管理后台」, handles revocation, re-login, demotion & forced password
+  const chat = mountChat(t, {
+    fetchImpl: async (url, init) => {
+      if (url === '/api/auth/config') return json(cfg);
+      if (url === '/api/me') return chatMe ? json(chatMe) : json({ message: '请登录账号' }, 401);
+      if (url === '/api/login' && init?.method === 'POST') {
+        chatMe = adminAcc;
+        return json(adminAcc);
+      }
+      if (url === '/api/me/profile') return json({ displayName: chatMe?.email || '', avatarUrl: null });
+      if (url.startsWith('/api/chat/threads')) return json({ threads: [] });
+      if (url === '/api/chat' && !init) return json({ reminders: [] });
+      return json({}, 404);
+    },
+  });
+  await tick();
+  chat.document.querySelector('#auth-email').value = adminAcc.email;
+  chat.document.querySelector('#auth-password').value = 'ValidPass-2026!';
+  chat.document.querySelector('#credentials').dispatchEvent(new chat.window.Event('submit', { cancelable: true }));
+  await tick();
+  assert.equal(chat.document.querySelector('main.chat').hidden, false);
+  assert.ok((await openAccountLabels(chat.document)).includes('管理后台'));
+
+  // Identity switches from admin -> regular user on focus recheck: 「管理后台」 disappears
+  chatMe = userAcc;
+  chat.window.dispatchEvent(new chat.window.Event('focus'));
+  await tick();
+  assert.equal((await openAccountLabels(chat.document)).includes('管理后台'), false);
+
+  // Identity switches to mustChangePassword: chat hides and shows force password gate
+  chatMe = { ...userAcc, mustChangePassword: true };
+  chat.window.dispatchEvent(new chat.window.Event('focus'));
+  await tick();
+  assert.equal(chat.document.querySelector('main.chat').hidden, true);
+  assert.match(chat.document.querySelector('#login-title').textContent, /请先更改临时密码/);
+
+  // 2) Admin /admin denied notice & root fallback notice both monitor regular sessions for 401 and identity switch
+  let adminMe = userAcc;
+  const adminDenied = mountUsersAdmin(t, {
+    url: 'http://127.0.0.1:5173/admin#users',
+    fetchImpl: async url => {
+      if (url === '/api/auth/config') return json(cfg);
+      if (url === '/api/me') return adminMe ? json(adminMe) : json({ message: '请登录账号' }, 401);
+      if (url === '/api/me/profile') return json({ displayName: adminMe?.email || '', avatarUrl: null });
+      if (url === '/api/admin/session-policy') return json({ hours: 168, options: OAUTH_HOUR_OPTIONS });
+      if (url.startsWith('/api/admin/users?')) return json({ users: [], total: 0, page: 1, pageSize: 20 });
+      return json({}, 404);
+    },
+  });
+  await tick();
+  assert.equal(adminDenied.document.querySelector('#shell').hidden, true);
+  assert.match(adminDenied.document.querySelector('#login-title').textContent, /无权访问管理台/);
+
+  // Revocation while on /admin denied notice exits to login
+  adminMe = null;
+  adminDenied.window.dispatchEvent(new adminDenied.window.Event('focus'));
+  await tick();
+  assert.match(adminDenied.document.querySelector('#login-title').textContent, /登录回声/);
+  assert.match(adminDenied.document.querySelector('#login-error').textContent, /登录会话已过期/);
+
+  // Root signed-in notice (no chatUrl) preserves 「管理后台」 and exits on 401 recheck
+  let rootMe = adminAcc;
+  const rootNotice = mountUsersAdmin(t, {
+    url: 'http://127.0.0.1:5173/',
+    fetchImpl: async url => {
+      if (url === '/api/auth/config') return json({ adminUrl: cfg.adminUrl });
+      if (url === '/api/me') return rootMe ? json(rootMe) : json({ message: '请登录账号' }, 401);
+      if (url === '/api/me/profile') return json({ displayName: adminAcc.email, avatarUrl: null });
+      return json({}, 404);
+    },
+  });
+  await tick();
+  assert.match(rootNotice.document.querySelector('#login-title').textContent, /当前账号已登录/);
+  assert.ok((await openAccountLabels(rootNotice.document)).includes('管理后台'));
+  rootMe = null;
+  rootNotice.window.dispatchEvent(new rootNotice.window.Event('focus'));
+  await tick();
+  assert.match(rootNotice.document.querySelector('#login-title').textContent, /登录回声/);
+  assert.match(rootNotice.document.querySelector('#login-error').textContent, /登录会话已过期/);
+});

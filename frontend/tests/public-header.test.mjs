@@ -241,7 +241,7 @@ test('管理端已登录顶栏支持公共展示、个人资料/头像/改密操
     html: adminHtml, bundle: adminBundle, url: 'http://127.0.0.1:8080/admin',
     fetchImpl: async (url, init) => {
       if (url === '/api/me') return currentUser ? json(currentUser) : json({ message: '请登录账号' }, 401);
-      if (url === '/api/auth/config') return json({ chatUrl: 'http://127.0.0.1:9090/' });
+      if (url === '/api/auth/config') return json({ adminUrl: 'http://127.0.0.1:8080/admin' });
       if (url === '/api/knowledge/library') return json({ breadcrumbs: [], folders: [], documents: [], can_write: true });
       if (url === '/api/me/profile' && (!init || !init.method || init.method === 'GET')) {
         profileGets += 1;

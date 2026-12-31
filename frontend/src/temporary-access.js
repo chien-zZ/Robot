@@ -29,6 +29,13 @@ export function isRegularAdmin(account) {
   return account?.role === 'admin' && !isTemporaryAccount(account);
 }
 
+export function adminConsoleCrossEntry(account, config) {
+  if (!config?.adminUrl) return null;
+  if (isRegularAdmin(account)) return { label: '管理后台', href: config.adminUrl, icon: 'console' };
+  if (isDemoAdmin(account)) return { label: '打开演示管理台', href: config.adminUrl };
+  return null;
+}
+
 export function isSameSessionIdentity(prev, next) {
   if (!prev || !next) return false;
   return prev.id === next.id
