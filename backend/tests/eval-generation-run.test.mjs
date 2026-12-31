@@ -8,7 +8,7 @@ const base = 'https://synthetic.invalid/v1';
 const model = 'private-model';
 
 function fixture(protocol, fetch) {
-  const candidate = { base, model, protocol, webSearch: true, reasoningEffort: 'high', secret: 'private-key' };
+  const candidate = { base, model, protocol, reasoningEffort: 'high', secret: 'private-key' };
   return {
     fetch,
     settings: {

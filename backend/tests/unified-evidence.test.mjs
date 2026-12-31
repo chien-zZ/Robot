@@ -11,7 +11,7 @@ const third = { filename: '设施说明.md', text: '接待台统一回收损坏�
 const receipt = { filename: '差旅制度.md', text: '住宿发票遗失时，须提交情况说明，复印件要求见票据补办细则。' };
 const replacement = { filename: '票据补办细则.md', text: '遗失的住宿发票复印件须加盖开票方发票专用章。' };
 const competing = { filename: '住宿报销规定.md', text: '住宿发票遗失时，只接受未加盖发票专用章的复印件。' };
-const candidate = { id: 'pinned', base: 'https://pinned.example.test', model: 'test-model', protocol: 'responses', webSearch: true };
+const candidate = { id: 'pinned', base: 'https://pinned.example.test', model: 'test-model', protocol: 'responses' };
 
 function ranked(...items) {
   const citations = items.map(item => {
@@ -77,7 +77,7 @@ function fixture(t, answers, {
   const citationOrigin = 'https://echo.example.test';
   const run = responder({ reply: { mode, citationOrigin } }, { pool: [candidate], knowledge });
   const ask = () => run(mode === 'model' ? '查知识库：' + originalQuestion : originalQuestion, [], undefined, {
-    includeKnowledge: true, webSearch: true, outputFormat: 'markdown',
+    includeKnowledge: true, outputFormat: 'markdown',
     turn: { step: text => progress.push(text), correct: () => progress.push('更正'), delta: () => assert.fail('unreviewed draft') },
   });
   return { ask, calls, checks, lookups, progress };

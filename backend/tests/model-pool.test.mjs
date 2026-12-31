@@ -72,8 +72,8 @@ test('回合起手故障切换并整轮锁死（含 preference/answer/review）�
   t.after(() => { stopTracing(); resetPoolCooldown(); });
 
   const pool = [
-    { id: 'c1', label: '主模型', base: 'https://primary.test/v1', model: 'm1', apiKey: 'secret-one', protocol: 'responses', webSearch: true, enabled: true },
-    { id: 'c2', label: '备模型', base: 'https://backup.test/v1', model: 'm2', apiKey: 'secret-two', protocol: 'chat', webSearch: false, enabled: true },
+    { id: 'c1', label: '主模型', base: 'https://primary.test/v1', model: 'm1', apiKey: 'secret-one', protocol: 'responses', enabled: true },
+    { id: 'c2', label: '备模型', base: 'https://backup.test/v1', model: 'm2', apiKey: 'secret-two', protocol: 'chat', enabled: true },
   ];
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -143,8 +143,8 @@ test('TTFT 超时、429 Retry-After、401 长冷却与全冷却最先到期放�
 test('跨协议本地工具调用：主模型 responses 故障切换至 chat 备选，支持流式 tool_calls 分片与 role: tool 回执', async t => {
   const cooldown = createCooldownStore();
   const pool = [
-    { id: 'r1', label: 'Responses主', base: 'https://r1.test/v1', model: 'r-model', protocol: 'responses', webSearch: true, enabled: true },
-    { id: 'c2', label: 'Chat备', base: 'https://c2.test/v1', model: 'c-model', protocol: 'chat', webSearch: false, enabled: true },
+    { id: 'r1', label: 'Responses主', base: 'https://r1.test/v1', model: 'r-model', protocol: 'responses', enabled: true },
+    { id: 'c2', label: 'Chat备', base: 'https://c2.test/v1', model: 'c-model', protocol: 'chat', enabled: true },
   ];
   const requests = [];
   const sse = frames => new Response(frames.map(f => `data: ${typeof f === 'string' ? f : JSON.stringify(f)}\n\n`).join(''), {
@@ -191,7 +191,7 @@ test('跨协议本地工具调用：主模型 responses 故障切换至 chat 备
   const turn = { delta: text => deltas.push(text), step() {}, block() { throw Error('blocked'); }, preparing: false };
   const answer = responder(config, { pool });
   const text = await answer('现在几点？', [], undefined, {
-    webSearch: true, turn, cooldown, now: () => Date.parse('2026-11-24T06:30:00Z'),
+    webReply: true, turn, cooldown, now: () => Date.parse('2026-11-24T06:30:00Z'),
   });
   assert.match(text, /14:30:00/u);
   assert.doesNotMatch(deltas.join(''), /<think>|计算中/u);
@@ -284,9 +284,9 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
     pool: [
       {
         id: 'down-1', label: '不可达主模型', base: 'http://127.0.0.1:1', model: 'm1',
-        apiKey: 'key-1', protocol: 'responses', webSearch: true, enabled: true, ttftTimeoutMs: 12000,
+        apiKey: 'key-1', protocol: 'responses', enabled: true, ttftTimeoutMs: 12000,
       },
-      { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: 'key-2', protocol: 'chat', webSearch: false, enabled: true },
+      { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: 'key-2', protocol: 'chat', enabled: true },
     ],
   }, true);
   assert.equal(saved.revision, 1);
@@ -303,8 +303,8 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
     mode: 'model',
     text: '固定',
     pool: [
-      { id: 'down-1', label: '不可达主模型', base: 'http://127.0.0.1:2', model: 'm1', apiKey: '', protocol: 'responses', webSearch: true, enabled: true },
-      { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: '', protocol: 'chat', webSearch: false, enabled: true },
+      { id: 'down-1', label: '不可达主模型', base: 'http://127.0.0.1:2', model: 'm1', apiKey: '', protocol: 'responses', enabled: true },
+      { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: '', protocol: 'chat', enabled: true },
     ],
   }, true), { status: 422 });
   assert.equal((await store.model()).revision, 1);
@@ -315,7 +315,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
     revision: 1,
     candidate: {
       id: 'down-1', label: '不可达主模型', base: 'http://127.0.0.1:1', model: 'm1',
-      apiKey: '', protocol: 'responses', webSearch: true, ttftTimeoutMs: 3000,
+      apiKey: '', protocol: 'responses', ttftTimeoutMs: 3000,
     },
   }, false), { status: 502 });
   assert.equal((await store.model()).revision, 1);
@@ -324,7 +324,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   // Single-candidate test on up-2 reusing stored encrypted key -> 200 ok
   const tested = await store.configure({
     revision: 1,
-    candidate: { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: '', protocol: 'chat', webSearch: false },
+    candidate: { id: 'up-2', label: '健康备选', base: goodBase, model: 'm2', apiKey: '', protocol: 'chat' },
   }, false);
   assert.equal(tested.ok, true);
   assert.equal(tested.candidateId, 'up-2');
@@ -333,7 +333,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
   const legacy = normalizePool({ base: 'https://api.nbility.ai/v1/', model: 'gpt-4.1', secret: 'enc' });
   assert.equal(legacy.length, 1);
   assert.equal(legacy[0].protocol, 'responses');
-  assert.equal(legacy[0].webSearch, true);
+  assert.equal(Object.hasOwn(legacy[0], 'webSearch'), false);
 
   // Verify HTTP API body limit > 16KB allowed (200) and > 64KB rejected (413) for /api/model/save
   const dir = mkdtempSync(join(tmpdir(), 'console-api-limit-'));
@@ -352,7 +352,7 @@ test('保存解耦不探测、逐候选加密、改 base 未填 key 拒 422、�
 
   const largePool = Array.from({ length: 10 }, (_, i) => ({
     id: `cand_${i}`, label: `候选_${i}`, base: goodBase, model: `m-${i}`,
-    apiKey: 'k'.repeat(200), protocol: 'chat', webSearch: false, enabled: true,
+    apiKey: 'k'.repeat(200), protocol: 'chat', enabled: true,
   }));
   const largeBody = JSON.stringify({
     revision: 1, mode: 'model', text: '固定'.repeat(500),

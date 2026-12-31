@@ -48,7 +48,6 @@ function initialCandidates(current, role) {
       hasKey: Boolean(item.hasKey),
       protocol: item.protocol === 'responses' ? 'responses' : 'chat',
       reasoningEffort: normalizeReasoningEffort(item.reasoningEffort),
-      webSearch: item.protocol === 'responses' && Boolean(item.webSearch),
       enabled: item.enabled !== false,
       ttftTimeoutMs: item.ttftTimeoutMs ? String(item.ttftTimeoutMs) : '',
       testing: false,
@@ -71,9 +70,8 @@ function initialCandidates(current, role) {
       hasKey: Boolean(current.hasKey),
       protocol,
       reasoningEffort: normalizeReasoningEffort(current.reasoningEffort),
-      webSearch: protocol === 'responses' && Boolean(current.webSearch),
       enabled: true,
-      ttftTimeoutMs: '',
+      ttftTimeoutMs: current.ttftTimeoutMs ? String(current.ttftTimeoutMs) : '',
       testing: false,
       testToken: 0,
       statusText: '',
@@ -96,7 +94,6 @@ function blankCandidate() {
     hasKey: false,
     protocol: 'chat',
     reasoningEffort: 'none',
-    webSearch: false,
     enabled: true,
     ttftTimeoutMs: '',
     testing: false,
@@ -120,7 +117,6 @@ function serializeCandidate(item) {
     ...(item.apiKey && { apiKey: item.apiKey }),
     protocol: item.protocol,
     reasoningEffort: item.reasoningEffort,
-    webSearch: item.protocol === 'responses' && item.webSearch,
     enabled: item.enabled,
     ...(timeout ? { ttftTimeoutMs: Number.isFinite(parsed) ? parsed : timeout } : {}),
   };
@@ -225,7 +221,7 @@ function buildTestReport(payload) {
 }
 
 const TEST_INVALIDATING_FIELDS = new Set([
-  'base', 'protocol', 'model', 'apiKey', 'reasoningEffort', 'webSearch', 'ttftTimeoutMs',
+  'base', 'protocol', 'model', 'apiKey', 'reasoningEffort', 'ttftTimeoutMs',
 ]);
 
 function invalidateCandidateTest(item) {
@@ -294,7 +290,6 @@ function listActions(state, poolList, undoBar, renderPool) {
 function createPoolActions(state, poolList, undoBar, ui, renderPool) {
   return {
     ...listActions(state, poolList, undoBar, renderPool),
-    role: state.role,
     async test(item) {
       if (!ui.fresh() || item.testing || state.source?.value === 'inherit') return;
       const candidateId = item.id;

@@ -2,6 +2,7 @@ import { createCooldownStore } from '../model-pool.mjs';
 import assert from 'node:assert/strict';
 import { knowledgeToolName } from '../assistant-tools.mjs';
 import { passageFingerprint } from '../knowledge-history.mjs';
+import { toolSuccess } from '../tool-result.mjs';
 import { problem } from '../http-errors.mjs';
 import { safetyNotice } from '../model-adapter.mjs';
 import { reviewReply } from '../reply-review.mjs';
@@ -93,8 +94,22 @@ export function packet(protocol, text, calls = [], { stream = true, refused = fa
   return new Response(wire, { headers: { 'Content-Type': 'text/event-stream' } });
 }
 
-export function fixture(t, protocol, knowledge, respond, webSearch = false) {
-  const pool = ['primary', 'secondary'].map(id => ({ id, protocol, webSearch, base: `https://${id}.model.test`, model: id }));
+export function lookupFixture(t, value) {
+  const name = 'mcp_' + '9'.repeat(32);
+  const call = { name, id: 'lookup', args: '{}' };
+  const execute = t.mock.fn(async (_args, { takeDispatch }) => {
+    takeDispatch();
+    return toolSuccess(name, value);
+  });
+  const offer = { external: true, effect: 'read', execute, definition: {
+    type: 'function', name, description: '查询公开公告', parameters: { type: 'object', properties: {} },
+  } };
+  const mcp = () => ({ assertDelivery() {}, offers: [offer] });
+  return { call, execute, mcp };
+}
+
+export function fixture(t, protocol, knowledge, respond) {
+  const pool = ['primary', 'secondary'].map(id => ({ id, protocol, base: `https://${id}.model.test`, model: id }));
   const respondWithPool = responder({ reply }, { pool, knowledge });
   const reviewCooldown = createCooldownStore();
   const cooldown = createCooldownStore();

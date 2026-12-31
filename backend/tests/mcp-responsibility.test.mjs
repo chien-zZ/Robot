@@ -26,6 +26,64 @@ async function provider(t, reply) {
   return origin;
 }
 
+for (const route of ['chat', 'responses', 'fallback', 'revoked']) {
+  test('real HTTP ' + route + ' limits arbitrary functions to the current offer on every attempt', async t => {
+    const protocol = route === 'chat' ? 'chat' : 'responses';
+    const calls = [];
+    const name = 'folio_73';
+    const execute = t.mock.fn(async (args, { takeDispatch }) => {
+      takeDispatch();
+      assert.deepEqual(args, { topic: '展馆' });
+      return toolSuccess(name, { fact: '周三开放。' });
+    });
+    const offer = { external: true, effect: 'read', execute, definition: { type: 'function', name,
+      description: '按主题查阅最新公开公告。', parameters: { type: 'object', properties: { topic: { type: 'string' } } } } };
+    const live = () => new Set(route !== 'revoked' || !calls.length ? [offer] : []);
+    const mcpTurn = { offers: [offer], modelOffers: live, assertDelivery() {} };
+    const { origin } = await accountClient(t, createServer(async (req, res) => {
+      const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)).toString());
+      calls.push({ path: req.url, body });
+      if (route === 'fallback' && calls.length === 1) return res.writeHead(400).end('{"error":{"param":"include"}}');
+      if (route === 'fallback' && calls.length === 2 || route === 'revoked' && calls.length === 1) {
+        return res.writeHead(404).end('{}');
+      }
+      const chat = req.url === '/chat/completions';
+      const last = (body.messages ?? body.input).at(-1);
+      const observed = last.role === 'tool' || last.type === 'function_call_output';
+      const result = observed ? { text: '展馆周三开放。' } : { call: { id: 'r7', name, args: { topic: '展馆' } } };
+      res.end(JSON.stringify(modelPacket(chat ? 'chat' : 'responses', result)));
+    }));
+    const candidate = { base: origin, model: 'synthetic', protocol, webSearch: true };
+    const answer = responder({ reply: { mode: 'model' } }, { pool: [candidate] });
+    const observations = [];
+    const result = await answer('查证展馆最新公告。', [], undefined, {
+      webReply: true, mcpTurn, onMcpResult: row => observations.push(row), onSources: assert.fail,
+    });
+    const revoked = route === 'revoked';
+    assert.equal(result, revoked ? '本轮工具调用未完成，请重试。' : '展馆周三开放。');
+    assert.equal(execute.mock.callCount(), revoked ? 0 : 1);
+    assert.deepEqual(observations.map(row => row.result.data), revoked ? [] : [{ fact: '周三开放。' }]);
+    const paths = { chat: ['chat', 'chat'], responses: ['responses', 'responses'],
+      fallback: ['responses', 'responses', 'chat', 'chat'], revoked: ['responses', 'chat'] };
+    assert.deepEqual(calls.map(({ path }) => path), paths[route].map(p => p === 'chat' ? '/chat/completions' : '/responses'));
+    for (const [index, { path, body }] of calls.entries()) {
+      assert.equal(body.model, 'synthetic');
+      assert.equal(body.web_search_options, undefined);
+      assert.equal(body.webSearch, undefined);
+      assert.deepEqual(body.include, path === '/responses' && (!index || route !== 'fallback') ? ['reasoning.encrypted_content'] : undefined);
+      assert.doesNotMatch(body.instructions ?? body.messages[0].content, /无法访问网络|无法联网/u);
+      assert.ok(body.tools.every(tool => tool.type === 'function'));
+      assert.equal(body.tools.some(tool => (tool.function ?? tool).name === name), !revoked || !index);
+    }
+    if (!revoked) {
+      const { messages, input } = calls.at(-1).body;
+      const feedback = (messages ?? input).at(-1);
+      assert.equal(feedback.call_id ?? feedback.tool_call_id, 'r7');
+      assert.deepEqual(JSON.parse(feedback.output ?? feedback.content), toolSuccess(name, { fact: '周三开放。' }));
+    }
+  });
+}
+
 test('admin suggestions bind the tested draft, fail over without tools and leave all edits for explicit save', async t => {
   let catalog = [tool('lookup'), { ...tool('unknown'), annotations: {}, description: '范围 fixture-secret' }, tool('gone')];
   let businessCalls = 0;
@@ -146,7 +204,7 @@ test('personal grants survive editorial saves while old offers, cooldown and dis
   assert.equal((await old.offers[0].execute({})).error.code, 'MCP_REVOKED');
   const turn = await open();
   const settings = await f.store.model();
-  const ask = () => f.store.answer(settings, '查天气', [], undefined, { webSearch: true, mcpTurn: turn });
+  const ask = () => f.store.answer(settings, '查天气', [], undefined, { webReply: true, mcpTurn: turn });
   await ask();
   assert.match(JSON.stringify(seen.at(-1)), /查询预报/u);
   assert.doesNotMatch(JSON.stringify(seen.at(-1)), /private/u);
@@ -154,7 +212,7 @@ test('personal grants survive editorial saves while old offers, cooldown and dis
   assert.equal((await offer.execute({})).ok, true);
   await f.pool.query("UPDATE mcp_health SET cooldown_until=now()+interval '1 minute' WHERE server_id=$1", [server.id]);
   const cooling = await open();
-  await f.store.answer(settings, '查天气', [], undefined, { webSearch: true, mcpTurn: cooling });
+  await f.store.answer(settings, '查天气', [], undefined, { webReply: true, mcpTurn: cooling });
   assert.doesNotMatch(JSON.stringify(seen.at(-1)), /查询预报|MCP 服务目录|mcp_/u);
   assert.equal((await cooling.offers[0].execute({})).error.code, 'MCP_COOLDOWN');
   await f.pool.query('UPDATE mcp_health SET cooldown_until=NULL WHERE server_id=$1', [server.id]);
@@ -274,7 +332,7 @@ for (const protocol of ['chat', 'responses']) {
     const snapshots = new Map(offers.map(item => [item.definition.name, { server_id: item.service.id }]));
     const mcpTurn = { offers, modelOffers,
       describeAccess: (actions, visible = offers) => describeAccess(visible, actions, snapshots, new Map()) };
-    await run('查一下', [], undefined, { webSearch: true, onTaskPlan() {}, tasks: { actions: true, pending: () => [] }, mcpTurn });
+    await run('查一下', [], undefined, { webReply: true, onTaskPlan() {}, tasks: { actions: true, pending: () => [] }, mcpTurn });
     assert.equal(seen.length, 2);
     const [body] = seen;
     const system = body.instructions ?? body.messages[0].content;
@@ -307,7 +365,7 @@ for (const protocol of ['chat', 'responses']) {
     assert.equal(choice.description, next.find(item => item.name === 'a').description);
     assert.equal(JSON.stringify(seen[1]).split('预报天气').length, 2);
     assert.deepEqual(offers.map(taskCapability), revisions);
-    await run('查一下', [], undefined, { webSearch: true, mcpTurn: { offers: [offers[3]] } });
+    await run('查一下', [], undefined, { webReply: true, mcpTurn: { offers: [offers[3]] } });
     assert.doesNotMatch(JSON.stringify(seen[2]), /预报天气|MCP 服务目录/u);
   });
 }

@@ -119,7 +119,7 @@ test('hostile intent advice cannot open a protected task or dispatch a staged wr
     return packet('chat', hostile, [], { stream: false });
   });
   await assert.rejects(model.answer(goal, [], undefined, {
-    webSearch: true, signal: turn.signal, turn: {}, independentReview, modelSession: turn.modelSession, generationBudget: turn.budget,
+    webReply: true, signal: turn.signal, turn: {}, independentReview, modelSession: turn.modelSession, generationBudget: turn.budget,
     localToolRegistrations: [effect.registration], tasks: { actions: true, pending: () => [], open }, onTaskPlan: assert.fail,
   }), { status: 422, message: /无法确认是否需要实际执行/u });
   assert.deepEqual(scope.confirmationRequired, [step.id]);

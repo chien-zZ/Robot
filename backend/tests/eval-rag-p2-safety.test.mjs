@@ -38,7 +38,7 @@ test('offline by default, no input paths, prompts, protocol overrides or implici
   const pool = [{ ...candidate, enabled: false }, { ...candidate, base: 'http://localhost' }, { ...candidate, webSearch: true, protocol: 'responses' }];
   const selected = select({ pool, systemPrompt: 'excluded' });
   assert.equal(selected.candidate.protocol, 'responses');
-  assert.equal(selected.candidate.webSearch, false);
+  assert.equal(Object.hasOwn(selected.candidate, 'webSearch'), false);
   assert.ok(!JSON.stringify(selected).includes('excluded'));
   assert.throws(() => select({ pool: pool.slice(0, 2) }));
   assert.throws(() => select({ pool: [{ ...candidate, base: 'https://model.invalid/?key=x' }] }));
@@ -124,6 +124,7 @@ test('unknown destinations, tool offers, protocol switches, leaked credentials a
   const forbidden = item.passages.find(part => item.forbidden.includes(part.key));
   const cases = [
     ['http://127.0.0.1:9999/api/login', payload], [endpoint + '?override', payload], [candidate.base + '/responses', payload],
+    [endpoint, { ...payload, web_search_options: {} }], [endpoint, { ...payload, include: ['web_search_call.results'] }],
     [endpoint, { ...payload, tools: [{ type: 'web_search' }] }], [endpoint, { ...payload, tools: [{ type: 'function', function: { name: 'read_url' } }] }],
     [endpoint, { ...payload, model: 'other' }], [endpoint, { ...payload, other: secret }], [endpoint, { ...payload, other: forbidden.body }],
   ];

@@ -2,6 +2,7 @@ import { Agent, request } from 'node:https';
 import { Readable } from 'node:stream';
 import { getCallSites, isDeepStrictEqual } from 'node:util';
 import { hash, randomUUID } from 'node:crypto';
+import { functionToolsOnly } from '../../../model-adapter.mjs';
 import { traceId } from '../../../agent-trace.mjs';
 import { responder } from '../../../reply.mjs';
 import { httpToken, modelKey } from '../../../tests/web-lifecycle-fixture.mjs';
@@ -72,8 +73,8 @@ function inspect(ctx, config, url, options) {
   const messages = chat ? body.messages : body.input;
   const tools = body.tools ?? [];
   if (body.model !== candidate.model || !messages?.length || !Array.isArray(messages) ||
-      (!chat && body.store !== false) || body.web_search_options || !Array.isArray(tools) ||
-      tools.some(t => t.type !== 'function' || !allowed.has(chat ? t.function?.name : t.name)) ||
+      (!chat && body.store !== false) || !functionToolsOnly(body) ||
+      tools.some(t => !allowed.has(chat ? t.function?.name : t.name)) ||
       ![undefined, 'auto', 'none'].includes(body.tool_choice)) stop(row, 'wire');
   if (hasCredential(options.body, config)) stop(row, 'secret');
   if (item.passages.some(part => item.forbidden.includes(part.key) && options.body.includes(part.body))) stop(row, 'acl');

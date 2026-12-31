@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { standaloneWebAnswer } from '../web-legacy-answer.mjs';
 import { safetyNotice } from '../web-stream.mjs';
-import { durableReview, fixture, packet, passages, reply } from './knowledge-handoff-fixture.mjs';
+import { durableReview, fixture, lookupFixture, packet, passages, reply } from './knowledge-handoff-fixture.mjs';
 import { findings, verdictText } from './review-packets.mjs';
 
 const notice = '这次回答未通过复审，请重新生成。';
@@ -21,15 +21,16 @@ function knowledgeVerdict(label, draft) {
 
 function responses(t, protocol, final, route = 'ordinary', onFinal = () => {}) {
   const knowledge = route === 'knowledge';
-  const search = route === 'search';
+  const lookup = route === 'tool' && lookupFixture(t, { fact });
   const evidence = t.mock.fn(knowledge ? async () => passages([fact]) : assert.fail);
-  const candidates = drafts.map(text => text + (knowledge || search ? '[S1]' : ''));
+  const candidates = drafts.map(text => text + (knowledge ? '[S1]' : ''));
   const decisions = ['ROLE_CHANGE', final];
-  const traffic = fixture(t, protocol, { evidence, validateEvidence: async () => true }, (body, index) => {
+  const traffic = fixture(t, protocol, { evidence, validateEvidence: async () => true }, (body, request) => {
+    if (lookup && !request) return packet(protocol, '', [lookup.call]);
+    const index = request - Number(Boolean(lookup));
     assert.ok(index < 4);
     if (index > 0) assert.equal(body.tools, undefined);
-    const annotations = search && !index ? [{ type: 'url_citation', url: 'https://example.test/open', title: '公告', snippet: fact }] : undefined;
-    const send = text => packet(protocol, text, [], { stream: Boolean(body.stream), annotations });
+    const send = text => packet(protocol, text, [], { stream: Boolean(body.stream) });
     if (!index) return send(candidates[0]);
     const data = JSON.parse((body.messages ?? body.input).at(-1).content);
     if (index === 2) {
@@ -40,10 +41,11 @@ function responses(t, protocol, final, route = 'ordinary', onFinal = () => {}) {
     assert.equal(data.draft, candidates[(index - 1) / 2]);
     if (index === 3) onFinal();
     if (label === 'malformed') return send('invalid');
-    return send(knowledge ? knowledgeVerdict(label, data.draft) : verdictText(label, search ? ['S1'] : []));
-  }, search);
-  return { ...traffic, text: knowledge ? '/kb ' + question : question, verify() {
-    assert.equal(traffic.count(), 4);
+    return send(knowledge ? knowledgeVerdict(label, data.draft) : verdictText(label, lookup ? ['R1'] : []));
+  });
+  return { ...traffic, mcp: lookup.mcp, text: knowledge ? '/kb ' + question : question, verify() {
+    assert.equal(traffic.count(), lookup ? 5 : 4);
+    if (lookup) assert.equal(lookup.execute.mock.callCount(), 1);
     assert.equal(evidence.mock.callCount(), Number(knowledge));
   } };
 }
@@ -103,11 +105,11 @@ for (const protocol of ['chat', 'responses']) {
   }
 }
 
-test('search keeps a rejected revision private without relaunching search', async t => {
-  const model = responses(t, 'responses', 'CONTRADICTED', 'search');
-  const job = durableReview(t, model.answer);
+test('an external read keeps a rejected revision private without repeating the call', async t => {
+  const model = responses(t, 'responses', 'CONTRADICTED', 'tool');
+  const job = durableReview(t, model.answer, { mcp: model.mcp });
   await assert.rejects(job.ask(model.text), { status: 422, message: notice });
-  assert.deepEqual(job.events, [['step', '已检索到 1 条资料']]);
+  assert.deepEqual(job.events, []);
   assert.deepEqual(job.saved, []);
   model.verify();
 });

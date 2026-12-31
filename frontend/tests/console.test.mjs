@@ -121,11 +121,26 @@ test('请求正文仅展开后读取，失败可重试，收起后移除正文',
   assert.match(ui.view.textContent, /登录已失效/u);
 });
 
-test('模型加载仅显示密钥状态，单候选测试失败时保留输入并允许重试', async t => {
+test('旧单模型仅显示密钥状态，连接测试失败后保留输入，测试与保存沿用首字超时并忽略旧搜索设置', async t => {
   const ui = setup(t);
-  globalThis.fetch = async (_, opt) => opt.method ? response({ message: '模型连接测试失败' }, 502)
-    : response({ mode: 'model', text: 'OK', model: 'demo', base: 'https://example.test/v1', revision: 1, hasKey: true });
+  let probe;
+  let saved;
+  globalThis.fetch = async (url, opt) => {
+    if (!opt.method) return response({
+      mode: 'model', text: 'OK', model: 'demo', base: 'https://example.test/v1', revision: 1,
+      hasKey: true, protocol: 'responses', ttftTimeoutMs: 42000, webSearch: true,
+    });
+    if (url === '/api/model/save') {
+      saved = JSON.parse(opt.body);
+      const { apiKey, ...candidate } = saved.pool[0];
+      return response({ ...saved, revision: 2, pool: [{ ...candidate, hasKey: Boolean(apiKey) }] });
+    }
+    probe = JSON.parse(opt.body);
+    return response({ message: '模型连接测试失败' }, 502);
+  };
   await model(ui);
+  const timeout = () => ui.view.querySelector('[data-field=ttftTimeoutMs]').value;
+  assert.equal(timeout(), '42000');
   const secret = document.querySelector('[type=password]');
   assert.equal(secret.value, '');
   assert.match(secret.placeholder, /已配置/);
@@ -133,8 +148,17 @@ test('模型加载仅显示密钥状态，单候选测试失败时保留输入�
   secret.oninput();
   [...document.querySelectorAll('.pool-card button')].find(btn => btn.textContent === '测试连接').click();
   await tick();
+  assert.equal(probe.candidate.protocol, 'responses');
+  assert.equal(probe.candidate.ttftTimeoutMs, 42000);
+  assert.equal(Object.hasOwn(probe.candidate, 'webSearch'), false);
   assert.equal(document.querySelector('[type=password]').value, 'new-key');
   assert.match(document.querySelector('.pool-card-status').textContent, /失败/);
+
+  ui.view.querySelector('[type=submit]').click();
+  await tick();
+  assert.deepEqual(saved.pool, [probe.candidate]);
+  assert.equal(ui.view.querySelector('.model-feedback').dataset.tone, 'success');
+  assert.equal(timeout(), '42000');
 });
 
 test('回复模式仅提供大模型与知识库，未启用初始配置可引导保存且不暴露固定回复控件', async t => {
@@ -181,6 +205,7 @@ test('回复模式仅提供大模型与知识库，未启用初始配置可引�
   assert.equal(testUrl, '/api/model/test');
   assert.equal(testBody.systemPrompt, prompt.value);
   assert.equal(testBody.candidate.id, 'p1');
+  assert.equal(Object.hasOwn(testBody.candidate, 'webSearch'), false);
   assert.equal(saved.revision, 1);
   assert.match(ui.view.querySelector('.pool-card-status').textContent, /42 ms/);
   prompt.value = '';
@@ -188,6 +213,7 @@ test('回复模式仅提供大模型与知识库，未启用初始配置可引�
   await tick();
   const [saveUrl, saveBody] = submitted.pop();
   assert.equal(saveUrl, '/api/model/save');
+  assert.equal(Object.hasOwn(saveBody.pool[0], 'webSearch'), false);
   assert.equal(saveBody.mode, 'knowledge');
   assert.equal(saveBody.text, '收到');
   assert.equal(saveBody.systemPrompt, '');
@@ -196,7 +222,7 @@ test('回复模式仅提供大模型与知识库，未启用初始配置可引�
   assert.match(ui.view.querySelector('.model > [role=status]').textContent, /已保存/);
 });
 
-test('模型池支持添加、排序、协议切换联动、删除与 401 登录失效处理', async t => {
+test('模型池支持添加、排序、协议切换、删除与 401 登录失效处理', async t => {
   const ui = setup(t);
   let authFailure;
   ui.fail = error => { authFailure = error; };
@@ -232,23 +258,14 @@ test('模型池支持添加、排序、协议切换联动、删除与 401 登录
   setVal(cards[1], 'input[placeholder*="gpt-4.1"]', 'm-second');
   setVal(cards[1], 'input[type=password]', 'k-second');
 
-  // Switch candidate 2 to responses and enable webSearch, then verify switching back to chat resets webSearch
-  const proto2 = cards[1].querySelector('select');
-  const webSearch2 = cards[1].querySelector('.pool-capability input[type=checkbox]');
-  assert.equal(webSearch2.disabled, true);
-  proto2.value = 'responses';
-  proto2.onchange();
-  assert.equal(webSearch2.disabled, false);
-  webSearch2.checked = true;
-  webSearch2.onchange();
-  proto2.value = 'chat';
-  proto2.onchange();
-  assert.equal(webSearch2.checked, false);
-  assert.equal(webSearch2.disabled, true);
-  proto2.value = 'responses';
-  proto2.onchange();
-  webSearch2.checked = true;
-  webSearch2.onchange();
+  const proto2 = cards[1].querySelector('[data-field=protocol]');
+  assert.equal(proto2.value, 'chat');
+  for (const protocol of ['responses', 'chat', 'responses']) {
+    proto2.value = protocol;
+    proto2.dispatchEvent(new document.defaultView.Event('change', { bubbles: true }));
+    assert.equal(cards[1].querySelectorAll('[role=switch]').length, 1);
+    assert.doesNotMatch(cards[1].textContent, /联网搜索|web_search/);
+  }
 
   cards[1].querySelector('button[aria-label="上移候选 2"]').click();
   const reordered = ui.view.querySelectorAll('.pool-card');
@@ -265,7 +282,8 @@ test('模型池支持添加、排序、协议切换联动、删除与 401 登录
   assert.equal(savedPayload.pool.length, 1);
   assert.equal(savedPayload.pool[0].model, 'm-second');
   assert.equal(savedPayload.pool[0].protocol, 'responses');
-  assert.equal(savedPayload.pool[0].webSearch, true);
+  assert.equal(Object.hasOwn(savedPayload.pool[0], 'webSearch'), false);
+  assert.equal(savedPayload.pool[0].apiKey, 'k-second');
   assert.equal(ui.view.querySelectorAll('.pool-card')[0].querySelector('[type=password]').value, '');
 
   // Trigger 401 on test
@@ -282,8 +300,8 @@ test('模型表单关闭原生校验、TTFT 步长为 1，且单候选测试就�
       return response({
         revision: 1, mode: 'model', text: '收到', systemPrompt: '',
         pool: [
-          { id: 'c1', label: '主模型', base: 'https://a.test/v1', model: 'm1', protocol: 'chat', webSearch: false, enabled: true, hasKey: true },
-          { id: 'c2', label: '备选', base: 'https://b.test/v1', model: 'm2', protocol: 'chat', webSearch: false, enabled: true, hasKey: false },
+          { id: 'c1', label: '主模型', base: 'https://a.test/v1', model: 'm1', protocol: 'chat', enabled: true, hasKey: true },
+          { id: 'c2', label: '备选', base: 'https://b.test/v1', model: 'm2', protocol: 'chat', enabled: true, hasKey: false },
         ],
       });
     }

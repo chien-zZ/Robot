@@ -69,7 +69,7 @@ function modelFixture(t, store, respond) {
 
 function answerOptions(job, { knowledgeHandoff }) {
   const { signal, modelSession, budget } = job.modelTurn;
-  return { webSearch: true, includeKnowledge: true, knowledgeHandoff, signal, modelSession, generationBudget: budget };
+  return { webReply: true, includeKnowledge: true, knowledgeHandoff, signal, modelSession, generationBudget: budget };
 }
 
 function selectKnowledge(wire, question) {

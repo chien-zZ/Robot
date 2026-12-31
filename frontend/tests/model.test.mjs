@@ -31,12 +31,12 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const samplePool = [
   {
     id: 'cand-1', label: '主用 Responses', base: 'https://primary.test/v1',
-    model: 'gpt-4.1', protocol: 'responses', webSearch: true, enabled: true,
+    model: 'gpt-4.1', protocol: 'responses', enabled: true,
     ttftTimeoutMs: 12000, hasKey: true,
   },
   {
     id: 'cand-2', label: '备选 Chat', base: 'https://backup.test/v1',
-    model: 'deepseek-chat', protocol: 'chat', webSearch: false, enabled: true,
+    model: 'deepseek-chat', protocol: 'chat', enabled: true,
     hasKey: true,
   },
 ];

@@ -180,6 +180,17 @@ const searchEvent = (item_id, output_index) => ({ type: 'response.web_search_cal
 const finishedResponse = (...output) => ({ type: 'response.completed', response: { status: 'completed', output } });
 const excessiveSearches = Array.from({ length: 129 }, (_, index) => ({ ...searchCall, id: `search-${index}` }));
 const malformedProposals = [
+  ...['mcp_call_arguments', 'custom_tool_call_input'].map(kind => ['responses', kind + ' delta omitted at completion',
+    [{ type: 'response.' + kind + '.delta', output_index: 1, delta: '{}' }, finishedResponse(responsesCall)]]),
+  ['chat', 'non-function call beside a valid function', { choices: [{ finish_reason: 'tool_calls',
+    message: { tool_calls: [modernCall, searchCall] } }] }],
+  ['chat', 'operation embedded in streamed content', [chatEvent({ content: [searchCall] }), chatEvent({ tool_calls: [modernCall] }, 0, 'tool_calls')]],
+  ['chat', 'provider operation in content', { choices: [{ finish_reason: 'stop',
+    message: { content: [{ type: 'openrouter:web_search' }, { type: 'text', text: '已查询。' }] } }] }],
+  ['responses', 'operation embedded in a content event', [
+    { type: 'response.content_part.added', output_index: 0, part: searchCall }, finishedResponse(responsesCall)]],
+  ['responses', 'operation only observed in a provider-specific output item', [
+    addedItem({ type: 'openrouter:web_search' }, 0), finishedResponse(responsesCall)]],
   ['chat', 'JSON modern call with no finish reason', { choices: [{ message: { tool_calls: [modernCall] } }] }],
   ['chat', 'separate competing choice', [chatEvent({ content: '其他决定' }, 1), chatEvent({ tool_calls: [modernCall] }, 0, 'tool_calls')]],
   ['chat', 'legacy delta beside a modern call', [chatEvent({ function_call: { name: 'probe', arguments: '{"count":1}' } }),
@@ -243,14 +254,24 @@ for (const [protocol, scenario, payload] of malformedProposals) {
       assert.ok(!names.includes('consult_knowledge'));
       return streaming ? toolStream(protocol, payload) : Response.json(payload);
     });
-    assert.equal(await reply('计算样例', [], undefined, { webSearch: true, ...(streaming && { turn: { delta: assert.fail } }),
+    assert.equal(await reply('计算样例', [], undefined, { webReply: true, ...(streaming && { turn: { delta: assert.fail } }),
       localToolRegistrations: [registration] }), '本轮工具调用未完成，请重试。');
     assert.equal(run.mock.callCount(), 0);
     assert.equal(post.mock.callCount(), 1);
   });
 }
 
-test('Responses retains two valid searches and a function with optional fields omitted from snapshots', async () => {
+test('Responses keeps matching function argument deltas callable', async () => {
+  const events = [addedItem({ ...identifiedCall, arguments: '' }, 0),
+    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: identifiedCall.id, delta: identifiedCall.arguments },
+    { type: 'response.function_call_arguments.done', output_index: 0, item_id: identifiedCall.id, arguments: identifiedCall.arguments },
+    finishedResponse(identifiedCall)];
+  const parsed = parseResponsesResponse(await attachUpstreamStream(toolStream('responses', events), '/responses').json());
+  assert.equal(parsed.invalidToolCalls, false);
+  assert.deepEqual(parsed.toolCalls.map(call => call.raw), [identifiedCall]);
+});
+
+test('Responses rejects a function alongside unoffered operations with optional fields omitted from snapshots', async () => {
   const second = { ...searchCall, id: 'also-retained' };
   const secondFinal = { ...second, id: undefined };
   const events = [addedItem({ ...searchCall, status: 'in_progress' }, 0), searchEvent(searchCall.id, 0), searchEvent(second.id),
@@ -258,7 +279,7 @@ test('Responses retains two valid searches and a function with optional fields o
     { type: 'response.function_call_arguments.delta', output_index: 2, item_id: identifiedCall.id, delta: identifiedCall.arguments },
     doneItem(responsesCall, 2), finishedResponse(searchCall, secondFinal, responsesCall)];
   const parsed = parseResponsesResponse(await attachUpstreamStream(toolStream('responses', events), '/responses').json());
-  assert.equal(parsed.invalidToolCalls, false);
+  assert.equal(parsed.invalidToolCalls, true);
   assert.deepEqual(parsed.output, [searchCall, { type: second.type, status: second.status }, responsesCall]);
 });
 
@@ -287,7 +308,7 @@ test('explicit null tool arguments fail while an explicit empty clock object suc
     const stream = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('');
     return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
   });
-  const result = await answer('现在几点？', [], undefined, { webSearch: true, now: () => 0,
+  const result = await answer('现在几点？', [], undefined, { webReply: true, now: () => 0,
     turn: { progress, delta: text => deltas.push(text) } });
   assert.equal(result, expected);
   assert.deepEqual(deltas, []);
@@ -313,7 +334,7 @@ test('a programmatic extension result cannot substitute for a private reminder l
     return completed(proposal('list_reminders', 'list', '{}'));
   });
   const reminderSession = { run: name => toolSuccess(name, { reminders: [] }) };
-  assert.equal(await answer('提醒列表', [], undefined, { webSearch: true, localToolRegistrations: [tool], reminderSession }),
+  assert.equal(await answer('提醒列表', [], undefined, { webReply: true, localToolRegistrations: [tool], reminderSession }),
     '这个会话里没有待发送或待核对的提醒。');
   assert.equal(requests, 2);
   assert.equal(assistantToolRegistry.names.includes('probe'), false);
@@ -328,11 +349,14 @@ test('a tool-free protocol downgrade refuses a proposal from the failed route', 
       assert.ok(request.tools.some(tool => tool.name === 'probe'));
       return Response.json({}, { status: 404 });
     }
-    assert.equal(request.tools, undefined);
+    if (request.tools) {
+      assert.ok(request.tools.some(tool => tool.function.name === 'probe'));
+      return Response.json({ error: { message: 'unsupported tools' } }, { status: 422 });
+    }
     const tool = { id: 'old-offer', function: { name: 'probe', arguments: '{"count":2}' } };
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [tool], content: '猜测日期' } }] });
   });
-  assert.equal(await answer('你好', [], undefined, { webSearch: true, localToolRegistrations: [registration] }),
+  assert.equal(await answer('你好', [], undefined, { webReply: true, localToolRegistrations: [registration] }),
     '本轮工具调用未完成，请重试。');
   assert.equal(calls, 0);
 });

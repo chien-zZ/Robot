@@ -74,7 +74,7 @@ function fixture(t, protocol, receive, agentPolicy) {
     return receive(JSON.parse(body), index++, new URL(url).pathname);
   });
   return {
-    ask: (text, options) => answer(text, [], undefined, { webSearch: true, ...options }),
+    ask: (text, options) => answer(text, [], undefined, { webReply: true, ...options }),
     count: () => fetch.mock.callCount(),
   };
 }
@@ -227,7 +227,7 @@ for (const protocol of ['responses', 'chat']) {
     const call = proposal(toolName, 'reused-provider-id', '{"count":2}');
     const rejected = () => Response.json({ error: { message: 'unsupported tools' } }, { status: 400 });
     const model = fixture(t, protocol, (body, round, path) => {
-      assert.equal(path, round === 3 ? paths.chat : paths[protocol]);
+      assert.equal(path, paths[protocol]);
       if (round === 0 || round === 4) return packet(protocol, { calls: [call] });
       if (round === 1 || round === 5) {
         const results = feedback(protocol, body);
@@ -236,12 +236,12 @@ for (const protocol of ['responses', 'chat']) {
       }
       if (round === 2) {
         assert.ok(declarations(protocol, body).some(tool => tool.name === toolName));
-        return protocol === 'responses' ? Response.json({}, { status: 404 }) : rejected();
+        return rejected();
       }
       assert.equal(round, 3);
       assert.equal(body.tools, undefined);
-      assert.deepEqual(feedback('chat', body), []);
-      return packet('chat', { calls: [call], text: '样例合计 14' });
+      assert.deepEqual(feedback(protocol, body), []);
+      return packet(protocol, { calls: [call], text: '样例合计 14' });
     });
     const options = { localToolRegistrations: [registration] };
     assert.equal(await model.ask('计算样例', options), '样例合计 14');
@@ -533,7 +533,7 @@ test('generation limit counts failed candidates and keeps its reserved request o
     assert.equal(feedback('chat', body)[0][1].data.count, 7);
     return packet('chat', { text: '已核实 7。' });
   });
-  assert.equal(await answer('查询计数', [], undefined, { webSearch: true, localToolRegistrations: [registration] }), '已核实 7。');
+  assert.equal(await answer('查询计数', [], undefined, { webReply: true, localToolRegistrations: [registration] }), '已核实 7。');
   assert.deepEqual(dispatches, ['https://first.test/responses', 'https://second.test/chat/completions', 'https://second.test/chat/completions']);
 });
 

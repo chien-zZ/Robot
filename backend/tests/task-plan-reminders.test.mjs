@@ -82,7 +82,7 @@ for (const protocol of ['chat', 'responses']) {
     });
     for (const [question, steps, reuseReads, accepted] of cases) {
       const decisions = [];
-      const options = { webSearch: true, turn: {}, toolLoop: toolLoop({ reuseReads }), reminderSession: { run }, readUrl, mcpTurn,
+      const options = { webReply: true, turn: {}, toolLoop: toolLoop({ reuseReads }), reminderSession: { run }, readUrl, mcpTurn,
         onTaskPlan: decision => { decisions.push(decision.plan); } };
       const reply = model.answer(question, [], undefined, options);
       if (accepted) {
@@ -111,7 +111,7 @@ for (const protocol of ['chat', 'responses']) {
       return packet(protocol, '', [{ name: taskPlanName, id: 'proposal', args: JSON.stringify(graph) }]);
     });
     const reviewed = [];
-    const options = { webSearch: true, turn: {}, reminderSession: { run }, readUrl,
+    const options = { webReply: true, turn: {}, reminderSession: { run }, readUrl,
       onTaskPlan: decision => { reviewed.push(decision.plan); } };
     for (const [question, steps, accepted] of cases) {
       const before = reviewed.length;

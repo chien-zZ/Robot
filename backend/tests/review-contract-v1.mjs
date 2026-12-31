@@ -12,17 +12,17 @@ function freeze(value) {
 export const version = 1;
 export const purposes = freeze({
   generation: ['answer', 'knowledge_answer', 'tool_summary', 'preference', 'web_intent', 'travel_plan',
-    'task_intent', 'completion_check', 'completion_verify', 'search_supplement', 'rewrite', 'completion_repair', 'mcp_responsibility'],
+    'task_intent', 'completion_check', 'completion_verify', 'rewrite', 'completion_repair', 'mcp_responsibility'],
   review: ['audit', 'reaudit'],
   probe: ['connection_test'],
 });
 
 const candidate = {
   id: 'same', label: '生成', base: 'https://generate.invalid/v1', model: 'writer', protocol: 'responses',
-  webSearch: true, reasoningEffort: 'none', enabled: true, hasKey: true,
+  reasoningEffort: 'none', enabled: true, hasKey: true,
 };
 const reviewer = {
-  ...candidate, label: '审核', base: 'https://review.invalid/v1', model: 'judge', protocol: 'chat', webSearch: false,
+  ...candidate, label: '审核', base: 'https://review.invalid/v1', model: 'judge', protocol: 'chat',
 };
 const { hasKey, ...draft } = reviewer;
 const legacy = {

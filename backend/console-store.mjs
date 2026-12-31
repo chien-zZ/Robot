@@ -83,9 +83,6 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   const reasoningEffort = raw.reasoningEffort === undefined ? 'none' : raw.reasoningEffort;
   if (!validEffort(reasoningEffort)) throw invalid('reasoningEffort', '请选择有效的推理强度');
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw invalid('enabled', '启用状态无效');
-  if (raw.webSearch !== undefined && typeof raw.webSearch !== 'boolean') throw invalid('webSearch', '联网搜索状态无效');
-  const searchDefault = protocol === prev?.protocol ? prev?.webSearch : nbility;
-  const webSearch = fieldName === 'pool' && protocol === 'responses' && Boolean(raw.webSearch ?? searchDefault);
   const enabled = raw.enabled !== false;
   let ttftTimeoutMs;
   if (raw.ttftTimeoutMs !== undefined && raw.ttftTimeoutMs !== null && raw.ttftTimeoutMs !== '') {
@@ -105,7 +102,7 @@ function validateCandidate(raw, prevById, key, location = { candidateIndex: 0 },
   if (prev?.secret && base !== prevBase && !apiKey) throw invalid('apiKey', '更换基础地址后请重新输入 API Key');
   const secret = apiKey ? seal(key, apiKey) : (prev?.secret || '');
   return {
-    id, label, base, model, secret, protocol, webSearch, enabled, reasoningEffort,
+    id, label, base, model, secret, protocol, enabled, reasoningEffort,
     ...(ttftTimeoutMs !== undefined ? { ttftTimeoutMs } : {}),
   };
 }
@@ -135,6 +132,19 @@ function validatePool(input, field, previous, key) {
   return pool;
 }
 
+function currentSettings({ webSearch, ...settings }) {
+  for (const field of ['pool', 'reviewPool']) {
+    if (Array.isArray(settings[field])) {
+      settings[field] = settings[field].map(item => {
+        if (!item || !Object.hasOwn(item, 'webSearch')) return item;
+        const { webSearch, ...candidate } = item;
+        return candidate;
+      });
+    }
+  }
+  return settings;
+}
+
 function publicCandidate({ secret, apiKey, ...candidate }) {
   return { ...candidate, hasKey: Boolean(secret) };
 }
@@ -148,8 +158,7 @@ function singleCandidate(input, previous) {
     model: input.model,
     apiKey: input.apiKey,
     protocol: input.protocol,
-    webSearch: input.webSearch,
-    ttftTimeoutMs: input.ttftTimeoutMs,
+    ttftTimeoutMs: Object.hasOwn(input, 'ttftTimeoutMs') ? input.ttftTimeoutMs : primary?.ttftTimeoutMs,
     reasoningEffort: input.reasoningEffort,
     enabled: true,
   };
@@ -185,7 +194,7 @@ export class ConsoleStore {
   async model() {
     const result = await this.pool.query('SELECT revision,settings FROM console_model WHERE singleton');
     const { revision, settings } = result.rows[0];
-    return { systemPrompt: '', ...settings, agentPolicy: agentPolicy(settings.agentPolicy), revision };
+    return { systemPrompt: '', ...currentSettings(settings), agentPolicy: agentPolicy(settings.agentPolicy), revision };
   }
 
   publicModel(settings) {

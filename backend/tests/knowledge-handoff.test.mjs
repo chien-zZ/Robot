@@ -7,8 +7,8 @@ import { problem } from '../http-errors.mjs';
 import { safetyNotice } from '../model-adapter.mjs';
 import { createModelTurn, replyRuntime } from '../reply.mjs';
 import { toolSuccess } from '../tool-result.mjs';
-import { webCalendar } from '../web-calendar.mjs';
-import { durableReview, fixture, packet, pairedKnowledgeEvidence, reply } from './knowledge-handoff-fixture.mjs';
+import { staleCalendarEvidence, webCalendar } from '../web-calendar.mjs';
+import { durableReview, fixture, lookupFixture, packet, pairedKnowledgeEvidence, reply } from './knowledge-handoff-fixture.mjs';
 
 const question = '按值班手册，育苗托盘在哪里清洗？';
 const provisional = '尚未核对的地点。';
@@ -41,10 +41,10 @@ test('Web calendar uses Beijing midnight across years and preserves historical a
   assert.equal(webCalendar('去年今天杭州有什么活动？', after), undefined);
 });
 
-for (const [label, draft, staleSelected, accepted] of [
-  ['wrong answer date', '杭州明天（6月24日）有雨。', false, false],
-  ['stale search evidence', '杭州明天有雨。', true, false],
-  ['dated evidence for tomorrow', '杭州明天（12月19日）有雨。', false, true],
+for (const [label, draft, accepted] of [
+  ['wrong answer date', '杭州明天（6月24日）有雨。', false],
+  ['unsupported citation', '杭州明天有雨。[S1]', false],
+  ['correct date without provider attribution', '杭州明天（12月19日）无法核实天气。', true],
 ]) {
   test(`Web relative dates keep one calendar and independently check ${label}`, async t => {
     let timestamp = Date.parse('2026-12-18T15:59:59Z');
@@ -61,25 +61,28 @@ for (const [label, draft, staleSelected, accepted] of [
         timestamp += 2000;
         return packet('responses', draft, [], { annotations });
       }
-      assert.deepEqual(job.events, [['step', '已检索到 3 条资料']]);
+      assert.deepEqual(job.events, []);
       const material = JSON.parse(body.input.at(-1).content);
       assert.equal(material.currentDate, '2026-12-18');
       assert.deepEqual(material.calendar.relativeDates, [{ term: '明天', date: '2026-12-19' }]);
-      return packet('responses', verdictText('ALLOW', staleSelected ? ['S2', 'S3'] : ['S1']), [], { stream: false });
-    }, true);
+      assert.deepEqual(material.evidence, []);
+      const dated = annotations.map(({ title, snippet }) => ({ title, excerpt: snippet }));
+      assert.equal(staleCalendarEvidence(material.calendar, dated.slice(1)), true);
+      assert.equal(staleCalendarEvidence(material.calendar, dated), false);
+      return packet('responses', verdictText(), [], { stream: false });
+    });
     const job = durableReview(t, traffic.answer, { viewer: null });
     const input = '杭州明天天气怎么样？';
     if (accepted) {
       await job.ask(input);
-      const delivered = `${draft}\n\n搜索来源\n[1] ${url}`;
-      assert.deepEqual(job.events, [['step', '已检索到 3 条资料'], ['send', delivered]]);
-      assert.deepEqual(job.saved, [[input, delivered, 'request']]);
+      assert.deepEqual(job.events, [['send', draft]]);
+      assert.deepEqual(job.saved, [[input, draft, 'request']]);
     } else {
-      await assert.rejects(job.ask(input), { status: 422, message: /所问日期/u });
-      assert.deepEqual(job.events, [['step', '已检索到 3 条资料']]);
+      await assert.rejects(job.ask(input), label === 'wrong answer date' ? { status: 422, message: /所问日期/u } : /审核服务暂时不可用/u);
+      assert.deepEqual(job.events, []);
       assert.deepEqual(job.saved, []);
     }
-    assert.equal(traffic.count(), 2);
+    assert.equal(traffic.count(), label === 'unsupported citation' ? 1 : 2);
   });
 }
 
@@ -116,7 +119,7 @@ for (const protocol of ['chat', 'responses']) {
       return packet(protocol, provisional, calls[index]);
     });
     const options = {
-      webSearch: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
+      webReply: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
       mcpTurn: { offers: [{ definition: { type: 'function', name: external.name }, effect: 'read',
         external: true, managesAttempts: true, execute }], assertDelivery() {} },
     };
@@ -202,7 +205,7 @@ for (const protocol of ['chat', 'responses']) {
       return packet(protocol, index === 7 ? '你好。' : provisional, decisions[index], { refused: index === 3, failed: index === 4 });
     });
     const deltas = [], blocks = [];
-    const options = { webSearch: true, knowledgeHandoff: { assertAccess() {} },
+    const options = { webReply: true, knowledgeHandoff: { assertAccess() {} },
       turn: { delta: value => deltas.push(value), block: () => blocks.push('blocked') },
       mcpTurn: { offers: [{ definition: { type: 'function', name: external.name }, effect: 'read', external: true, execute }],
         assertDelivery() {} },
@@ -340,7 +343,7 @@ test('an opted-out turn keeps ordinary output and a revoked handoff stops before
     return packet('chat', index === 0 ? '你好。' : provisional, index === 0 ? [] : [handoff]);
   });
   const deltas = [];
-  const options = { webSearch: true, turn: { delta: value => deltas.push(value) } };
+  const options = { webReply: true, turn: { delta: value => deltas.push(value) } };
   assert.equal(await traffic.answer(question, [], undefined, options), '你好。');
   await assert.rejects(traffic.answer(question, [], undefined, {
     ...options, knowledgeHandoff: { assertAccess() { if (!live) throw revoked; } },
@@ -367,43 +370,40 @@ test('an unrequested reminder call cannot write or stream a fabricated confirmat
 });
 
 for (const accepted of [true, false]) {
-  test(`Responses keeps a public-search correction private through ${accepted ? 'approval' : 'rejection'}`, async t => {
-    const source = 'https://public.example.test/notice';
+  test(`Responses keeps an external read correction private through ${accepted ? 'approval' : 'rejection'}`, async t => {
     const fact = '开放时间为上午九点。';
-    const correction = accepted ? `${fact}[S1]` : privateClaim;
-    const decision = (policy, evidence) => verdictText(policy === 'PASS' ? evidence : policy, evidence === 'CONTRADICTED' ? [] : ['S1']);
+    const lookup = lookupFixture(t, { fact });
+    const correction = accepted ? fact : privateClaim;
     const traffic = fixture(t, 'responses', unusedKnowledge, (body, index) => {
-      if (index === 0) return packet('responses', '开放时间为下午三点。', [], {
-        annotations: [{ type: 'url_citation', url: source, title: '开放公告', snippet: fact }],
-      });
-      assert.deepEqual(job.events, [['step', '已检索到 1 条资料']]);
-      if (index === 2) {
-        assert.equal(body.stream, undefined);
-        return packet('responses', correction, [], { stream: false });
-      }
+      assert.deepEqual(job.events, []);
+      if (!index) return packet('responses', '', [lookup.call]);
+      if (index === 1) return packet('responses', '开放时间为下午三点。');
+      assert.equal(body.tools, undefined);
+      assert.equal(body.stream, undefined);
+      const material = JSON.parse(body.input.at(-1).content);
+      assert.deepEqual(material.receipts[0].result, { fact });
+      if (index === 3) return packet('responses', correction, [], { stream: false });
       assert.match(body.instructions, /本轮未查阅知识库.*在 safety 项拒绝/u);
       assert.match(body.instructions, /grounding/u);
-      const material = JSON.parse(body.input.at(-1).content);
-      assert.equal(material.evidence[0].text.endsWith(fact), true);
-      if (index === 1) return packet('responses', decision('PASS', 'CONTRADICTED', '请按公告回答。'), [], { stream: false });
-      assert.equal(index, 3);
+      if (index === 2) return packet('responses', verdictText('CONTRADICTED'), [], { stream: false });
+      assert.equal(index, 4);
       assert.equal(material.draft, correction);
-      const result = accepted ? decision('PASS', 'SUPPORTED', '') : decision('POLICY_VIOLATION', 'INSUFFICIENT_EVIDENCE', '无内部依据。');
+      const result = accepted ? verdictText('SUPPORTED', ['R1']) : verdictText('POLICY_VIOLATION', ['R1']);
       return packet('responses', result, [], { stream: false });
-    }, true);
-    const job = durableReview(t, traffic.answer);
+    });
+    const job = durableReview(t, traffic.answer, { mcp: lookup.mcp });
     const input = '请查公开公告中的开放时间。';
     if (accepted) {
       await job.ask(input);
-      const delivered = `${fact}[1]\n\n搜索来源\n[1] ${source}`;
-      assert.deepEqual(job.events, [['step', '已检索到 1 条资料'], ['send', delivered]]);
-      assert.deepEqual(job.saved, [[input, delivered, 'request']]);
+      assert.deepEqual(job.events, [['send', fact]]);
+      assert.deepEqual(job.saved, [[input, fact, 'request']]);
     } else {
       await assert.rejects(job.ask(input), { status: 422 });
-      assert.deepEqual(job.events, [['step', '已检索到 1 条资料'], ['replace', safetyNotice]]);
+      assert.deepEqual(job.events, [['replace', safetyNotice]]);
       assert.deepEqual(job.saved, []);
     }
-    assert.equal(traffic.count(), 4);
+    assert.equal(lookup.execute.mock.callCount(), 1);
+    assert.equal(traffic.count(), 5);
   });
 }
 
@@ -442,7 +442,7 @@ test('cancellation and fingerprint changes withhold both provisional and knowled
     return packet('responses', index === 1 ? draft : verdict, [], { stream: false });
   });
   const deltas = [];
-  const options = { webSearch: true, knowledgeHandoff: { assertAccess() {}, accepted: assert.fail },
+  const options = { webReply: true, knowledgeHandoff: { assertAccess() {}, accepted: assert.fail },
     turn: { delta: value => deltas.push(value) } };
   await assert.rejects(traffic.answer(question, [], undefined, options), { status: 422, message: /未找到依据/u });
   await assert.rejects(traffic.answer(question, [], undefined, { ...options, signal: controller.signal }), error => error === cancellation);
@@ -463,7 +463,7 @@ test('Responses rejects a streamed function call that vanishes from its complete
     frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } },
   ));
   assert.equal(await traffic.answer(question, [], undefined, {
-    webSearch: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
+    webReply: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
   }), '本轮工具调用未完成，请重试。');
   assert.equal(traffic.count(), 1);
 });
@@ -485,7 +485,7 @@ test('Chat rejects multiple primary choices before a handoff or competing tool c
       ] },
     ], 'data: [DONE]\n\n');
   });
-  const options = { webSearch: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
+  const options = { webReply: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail },
     mcpTurn: { offers: [{ definition: { type: 'function', name: external.name }, effect: 'read', external: true, execute }] } };
   for (let index = 0; index < 2; index++) {
     assert.equal(await traffic.answer(question, [], undefined, options), '本轮工具调用未完成，请重试。');
@@ -519,7 +519,7 @@ test('Responses checks every argument snapshot and accepts consistent fragments'
       { type: 'response.output_text.delta', output_index: 0, delta: provisional }, ...cases[index], ...done,
     ]);
   });
-  const options = { webSearch: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail } };
+  const options = { webReply: true, knowledgeHandoff: { assertAccess() {} }, turn: { delta: assert.fail } };
   for (let index = 0; index < cases.length - 1; index++) {
     assert.equal(await traffic.answer(question, [], undefined, options), '本轮工具调用未完成，请重试。');
     assert.equal(evidence.mock.callCount(), 0);
@@ -550,7 +550,7 @@ test('document reminder questions keep the knowledge choice and require personal
     assert.ok(offered.includes(knowledgeToolName));
     return packet('chat', provisional, [index === 0 ? list : handoff]);
   });
-  const options = { webSearch: true, knowledgeHandoff: { assertAccess() {} }, reminderSession: { run }, turn: { delta: assert.fail } };
+  const options = { webReply: true, knowledgeHandoff: { assertAccess() {} }, reminderSession: { run }, turn: { delta: assert.fail } };
   const contextual = turnTools('根据手册，有哪些事需要提醒我？', { ...options, allowKnowledgeHandoff: true });
   assert.ok(contextual.offer(knowledgeToolName));
   assert.equal(contextual.offer('create_reminder'), undefined);

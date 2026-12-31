@@ -41,7 +41,7 @@ function remainingTools(state, loop, proposal) {
 export function reconsiderGoal(state, options, parsed, goal, inventory) {
   const { tasks, generationBudget, workSignal, toolLoop: loop } = options;
   if (!tasks.mayRepairDirect || !options.onTaskPlan || !validToolSummary(parsed) || parsed.invalidDecision ||
-      state.readFailure || state.corrections?.size || state.searched || workSignal.aborted || loop.exhausted() ||
+      state.readFailure || state.corrections?.size || workSignal.aborted || loop.exhausted() ||
       state.round >= loop.policy.toolBatches || !generationBudget?.canGenerateWithFollowup()) return;
   const phase = state.successfulReads.size ? 'after_read' : 'before_read';
   const checks = state.goalChecks ??= new Set();
@@ -54,7 +54,6 @@ export function reconsiderGoal(state, options, parsed, goal, inventory) {
   if (options.turn) options.turn.preparing = true;
   // Keep the exact user messages and paired tool outputs. A discarded draft has no authority.
   state.body = { ...state.body, tools };
-  if (state.body.include) state.body.include = state.body.include.filter(field => !field.startsWith('web_search_call.'));
   const reminder = coverage(proposal);
   if (state.protocol === 'responses') return { ...state.body, instructions: state.body.instructions + '\n' + reminder };
   const [system, ...messages] = state.body.messages;

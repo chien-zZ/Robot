@@ -240,7 +240,7 @@ test('重复或混合的提醒写入批次不暂存也不写入提醒库', async
   const answer = responder(config, settings);
   for (const [index] of batches.entries()) {
     const session = runtime.reminders.session(event(question));
-    assert.match(await answer(question, [], undefined, { webSearch: true, reminderSession: session }), /本轮没有更改提醒/u);
+    assert.match(await answer(question, [], undefined, { webReply: true, reminderSession: session }), /本轮没有更改提醒/u);
     assert.equal(session.pending, false);
     await session.commit();
     assert.deepEqual((await session.run('list_reminders', {})).data.reminders, []);

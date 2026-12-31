@@ -94,7 +94,7 @@ for (const protocol of ['chat', 'responses']) {
       return sendPlan(protocol, { goal: '核对资料', missing: [], steps: [step('read', 'calculate', [], [{ source: 'user', ref }])] });
     });
     const decisions = [];
-    const options = { webSearch: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
+    const options = { webReply: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
     const ask = () => model.answer('请拟定一个核对方案。', history, undefined, options);
     await assert.rejects(ask(), /未能生成有效的任务建议/u);
     assert.match(await ask(), /北柜/u);
@@ -105,7 +105,7 @@ for (const protocol of ['chat', 'responses']) {
     const graph = { goal: '核对资料', missing: [], steps: [step('read', 'calculate'), step('next', 'calculate', ['read'])] };
     const model = fixture(t, protocol, undefined, () => sendPlan(protocol, graph));
     const generationBudget = modelBudget(agentPolicy({ generationRequests: 2, finalizeWithEvidence: true }));
-    const options = { webSearch: true, turn: {}, generationBudget, onTaskPlan: assert.fail };
+    const options = { webReply: true, turn: {}, generationBudget, onTaskPlan: assert.fail };
     await assert.rejects(model.answer('请拟定安排。', [], undefined, options), /未能生成有效的任务建议/u);
     assert.deepEqual(generationBudget.snapshot(), { model_calls: 1, model_limit: 2 });
   });
@@ -118,7 +118,7 @@ for (const protocol of ['chat', 'responses']) {
       return packet(protocol, '', [{ name: taskPlanName, id: 'proposal', args: JSON.stringify(graph) }]);
     });
     const decisions = [];
-    const webOptions = { webSearch: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
+    const webOptions = { webReply: true, turn: {}, onTaskPlan: decision => decisions.push(decision) };
     assert.equal(await model.answer('准备盘点任务。', [], undefined, webOptions), '请补充以下信息：\n- 盘点数量');
     assert.equal(decisions[0].plan, undefined);
     assert.equal(model.count(), 1);
@@ -135,7 +135,7 @@ for (const protocol of ['chat', 'responses']) {
         parameters: { type: 'object', properties: {}, additionalProperties: false } },
       effect: 'read', available: () => true, run: () => { runs++; },
     };
-    const options = { webSearch: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations: [registration] };
+    const options = { webReply: true, turn: {}, onTaskPlan: assert.fail, localToolRegistrations: [registration] };
     await assert.rejects(model.answer('请拟定安排。', [], undefined, options), /未能生成有效的任务建议/u);
     assert.equal(model.count(), 1);
     assert.equal(runs, 0);
@@ -162,11 +162,11 @@ test('Responses proposal budget includes a compatibility retry that consumed a s
   const graph = { goal: '核对资料', missing: [], steps: [step('read', 'calculate')] };
   const model = fixture(t, 'responses', undefined, (body, attempt) => {
     assert.ok(model.tools(body).includes(taskPlanName));
-    if (!attempt) return Response.json({ error: { message: 'web_search tools unsupported' } }, { status: 400 });
+    if (!attempt) return Response.json({ error: { param: 'include' } }, { status: 400 });
     return sendPlan('responses', graph);
-  }, true);
+  });
   const generationBudget = modelBudget(agentPolicy({ generationRequests: 3, finalizeWithEvidence: true }));
-  const options = { webSearch: true, turn: {}, generationBudget, onTaskPlan: assert.fail };
+  const options = { webReply: true, turn: {}, generationBudget, onTaskPlan: assert.fail };
   await assert.rejects(model.answer('请拟定安排。', [], undefined, options), /未能生成有效的任务建议/u);
   assert.deepEqual(generationBudget.snapshot(), { model_calls: 2, model_limit: 3 });
   assert.equal(model.count(), 2);
@@ -185,7 +185,7 @@ test('Responses rejects a proposal when the completed envelope drops streamed pr
     events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } },
   ));
   const deltas = [];
-  const options = { webSearch: true, turn: { delta: value => deltas.push(value) }, onTaskPlan: assert.fail };
+  const options = { webReply: true, turn: { delta: value => deltas.push(value) }, onTaskPlan: assert.fail };
   await assert.rejects(model.answer('请拟定安排。', [], undefined, options), /未能生成有效的任务建议/u);
   assert.deepEqual(deltas, []);
   assert.equal(model.count(), 1);

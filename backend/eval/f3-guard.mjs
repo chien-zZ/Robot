@@ -3,6 +3,7 @@ import { Agent, request } from 'node:https';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual, parseEnv } from 'node:util';
+import { functionToolsOnly } from '../model-adapter.mjs';
 import { timeToolName } from '../assistant-tools.mjs';
 import { calculationOperands, calculateToolName, calculatorTools, normalizeNumericText } from '../calculator.mjs';
 import { taskContinuationName, taskPlanName } from '../task-plan.mjs';
@@ -24,7 +25,7 @@ export function providerConfig(source, protocol) {
   const { LLM_BASE_URL, LLM_MODEL, LLM_API_KEY } = parseEnv(selected.join('\n'));
   if (selected.length !== 3 || LLM_BASE_URL !== base || LLM_MODEL !== model || !/^[\w.~+/=-]+$/u.test(LLM_API_KEY ?? '') ||
       !['chat', 'responses'].includes(protocol)) throw Error('Invalid pilot provider configuration');
-  return { base, model, apiKey: LLM_API_KEY, protocol, webSearch: false };
+  return { base, model, apiKey: LLM_API_KEY, protocol };
 }
 
 export function parseCampaignLedger(text) {
@@ -239,8 +240,7 @@ export function guardedFetch({ config, current, campaign, localFetch, currentUpl
     const name = tool => config.protocol === 'chat' ? tool.function?.name : tool.name;
     const allowed = tool => isPilotLocalTool(tool) || row.toolNames?.includes(tool) || row.planning && tool === taskPlanName ||
       row.boundary?.ready === true && tool === taskContinuationName;
-    if (payload.model !== model || !Array.isArray(tools) || tools.some(tool =>
-      tool?.type !== 'function' || !allowed(name(tool))) ||
+    if (payload.model !== model || !functionToolsOnly(payload) || tools.some(tool => !allowed(name(tool))) ||
       (payload.tool_choice !== undefined && !['auto', 'none'].includes(payload.tool_choice))) return rejectWire();
     if (row.reminderWrite && !tools.length && typeof json(payload.input?.at(-1)?.content)?.draft === 'string') await beforeAudit?.(row);
     options.signal?.throwIfAborted();

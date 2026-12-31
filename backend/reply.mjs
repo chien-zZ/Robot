@@ -13,7 +13,7 @@ import { legacyThread, webAccount, webThreads } from './web-threads.mjs';
 import { preparePreference } from './preferences.mjs';
 import { ReminderService } from './reminders.mjs';
 import { reminderFollowUp } from './reminder-follow-up.mjs';
-import { ordinaryWebCalendar, supplementSearch, webAnswer } from './web-answer.mjs';
+import { ordinaryWebCalendar, webAnswer } from './web-answer.mjs';
 import { answerFromKnowledge, webKnowledgeSessions, knowledgeQuestion, KnowledgeRejected, KnowledgeUnavailable } from './knowledge-answer.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { applyApproved, auditReply, reviewReply } from './reply-review.mjs';
@@ -131,7 +131,7 @@ function answerOptions(model, web, raw, event, session, signal, budget, modelSes
   const evidence = { sources: [], requirePrivateEvidence: Boolean(handoff), calendar, webReply: true };
   const observed = new WeakMap();
   const options = {
-    webSearch: model, includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
+    includeKnowledge: true, knowledgeMessage: raw, userMessage: event.text, reminderSession: session,
     turn: web && { ...web, delta: undefined, correct: undefined },
     calendar, webReply: evidence.webReply,
     outputFormat: 'markdown',
@@ -143,10 +143,6 @@ function answerOptions(model, web, raw, event, session, signal, budget, modelSes
     ...(web?.actionDecision && { actionDecision: true }),
     ...(web?.localToolRegistrations && { localToolRegistrations: web.localToolRegistrations }),
     ...(model && !knowledge && { toolLoop: loop, deadline }),
-    onSearch: model ? items => {
-      evidence.excerpts = items;
-      web?.step?.(`已检索到 ${items.length} 条资料`);
-    } : undefined,
     onSources: (sources, sourceLabel) => Object.assign(evidence, { sources, sourceLabel }),
     onTaskGoal: taskGoal => {
       evidence.taskGoal = taskGoal;
@@ -479,7 +475,7 @@ export function responder(config, settings = process.env, timeoutMs) {
   const pool = normalizePool(settings);
   if (!pool.length) throw Error('模型模式需要 LLM_BASE_URL 和 LLM_MODEL');
   return async (text, history = [], instructions, options = {}) => {
-    const ordinary = Boolean(options.webSearch && !instructions && config.reply.mode === 'model' &&
+    const ordinary = Boolean(options.webReply && !instructions && (options.purpose ?? 'answer') === 'answer' && config.reply.mode === 'model' &&
       knowledgeQuestion('model', options.knowledgeMessage ?? text) === undefined);
     const loop = options.toolLoop ?? options.mcpTurn?.loop ?? toolLoop(config.reply.agentPolicy);
     const duration = timeoutMs ?? (ordinary ? loop.policy.timeoutMs : modelTimeout);
@@ -499,13 +495,9 @@ export function responder(config, settings = process.env, timeoutMs) {
       runTravelModelAttempt: options.runTravelModelAttempt,
       assertMcpEvidence,
       turn: options.turn, assertAccess, onModelExecution: options.onModelExecution,
-      onModelRequestDigest: options.onModelRequestDigest,
+      onModelRequestDigest: options.onModelRequestDigest, onModelOperations: options.onModelOperations,
     });
     const client = clientFor(options.purpose ?? 'answer');
-    if (options.supplement) {
-      if (session.pinned && (session.candidate.protocol !== 'responses' || !session.candidate.webSearch)) return [];
-      return supplementSearch(client, text, signal, options.calendar);
-    }
     const input = [...history, { role: 'user', content: text }];
     const rules = instructions ?? [calendarInstructions(options.calendar), replyRules(config.reply, options.outputFormat)]
       .filter(Boolean).join('\n\n');
@@ -525,10 +517,8 @@ export function responder(config, settings = process.env, timeoutMs) {
     });
     const scopedAnswer = (question, route) => answerFromKnowledge(knowledgeOptions(question, route));
     if (typeof question === 'string') return scopedAnswer(question);
-    if (options.webSearch) {
-      const handoff = !instructions && config.reply.mode === 'model' &&
-        knowledgeQuestion('model', options.knowledgeMessage ?? text) === undefined &&
-        typeof settings.knowledge?.evidence === 'function' && typeof settings.knowledge?.validateEvidence === 'function' &&
+    if (ordinary) {
+      const handoff = typeof settings.knowledge?.evidence === 'function' && typeof settings.knowledge?.validateEvidence === 'function' &&
         options.knowledgeHandoff;
       const answerHandoff = async route => {
         signal.throwIfAborted();

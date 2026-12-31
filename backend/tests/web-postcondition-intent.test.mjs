@@ -45,7 +45,7 @@ for (const protocol of ['chat', 'responses']) {
     const mcpTurn = { offers: [{ definition, effect: 'staged_write', resolveAction: assert.fail, execute: assert.fail }] };
     const tasks = { actions: true, pending: () => [], open: assert.fail };
     for (const goal of ['只报告 A-4 的情况。', '现在提交 A-4 并核实结果。']) {
-      await model.answer(goal, [], undefined, { webSearch: true, mcpTurn, tasks, onTaskPlan: assert.fail });
+      await model.answer(goal, [], undefined, { webReply: true, mcpTurn, tasks, onTaskPlan: assert.fail });
     }
     assert.equal(seen.length, 2);
     assert.deepEqual(seen[0].tools, seen[1].tools);
@@ -112,7 +112,7 @@ for (const protocol of ['chat', 'responses']) {
       seen.push({ text: messages.at(-1).content, rules: body.instructions ?? messages[0].content });
       return packet(protocol, '暂无依据。', [], { stream: Boolean(body.stream) });
     });
-    await model.answer(goal, [], undefined, { webSearch: true, mcpTurn: { offers: [] } });
+    await model.answer(goal, [], undefined, { webReply: true, mcpTurn: { offers: [] } });
     assert.equal(seen.length, 1);
     assert.equal(seen[0].text, goal);
     assert.match(seen[0].rules, /按参数定义.*原样截取对应值.*不猜测缺失值/u);

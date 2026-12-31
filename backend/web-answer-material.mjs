@@ -1,10 +1,9 @@
-import { record } from './agent-trace.mjs';
 import { clockUnavailable } from './assistant-tools.mjs';
-import { answerLimit as limit, completedSearchCall, isSearchCall, toChatTools } from './model-adapter.mjs';
+import { answerLimit as limit, toChatTools } from './model-adapter.mjs';
 import { isTaskDecision } from './task-plan.mjs';
 import { ordinaryToolPhase, toolAllowedInBatch } from './tool-phase.mjs';
 import { changeTool } from './web-task-changes.mjs';
-import { toolEvidenceData, toolFailureReason, toolScalarIn, toolScalars } from './tool-result.mjs';
+import { toolFailureReason } from './tool-result.mjs';
 
 const readFallbacks = {
   timeout: '本轮未能及时核实所问信息，请重试。', no_data: '本轮未找到所需信息，请检查查询条件。',
@@ -41,19 +40,7 @@ export function removeFailurePrefix(message, errors) {
   return text;
 }
 
-function citationLinks(parts) {
-  return parts.flatMap(part => part.annotations ?? [])
-    .filter(annotation => annotation.type === 'url_citation' && !annotation.uncited)
-    .map(annotation => annotation.url).filter(publicLink);
-}
-
-function textParts(output) {
-  return output.filter(item => item.type === 'message' && item.phase !== 'commentary')
-    .flatMap(item => item.content ?? [])
-    .filter(part => part.type === 'output_text' && typeof part.text === 'string');
-}
-
-function publicLink(value) {
+export function publicLink(value) {
   if (typeof value !== 'string' || /[\s<>]/u.test(value) || !URL.canParse(value)) return false;
   const url = new URL(value);
   return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
@@ -78,65 +65,17 @@ export function withSources(text, links, label = '搜索来源') {
   return body.trim().slice(0, limit - footer.length).trimEnd() + footer;
 }
 
-export function searchMaterial(output) {
-  const calls = output.filter(isSearchCall);
-  const annotations = textParts(output).flatMap(part => part.annotations ?? []).filter(item => item.type === 'url_citation');
-  const results = calls.filter(completedSearchCall).flatMap(call => Array.isArray(call.results) ? call.results : []);
-  const excerpts = [...results, ...annotations].filter(item => publicLink(item?.url) && typeof (item.snippet ?? item.content) === 'string')
-    .map(item => ({
-      url: item.url,
-      title: typeof item.title === 'string' ? item.title.slice(0, 240) : '',
-      excerpt: (item.snippet ?? item.content).trim().slice(0, 2400),
-    })).filter(item => item.excerpt);
-  return { searched: calls.length > 0 || annotations.length > 0, excerpts };
-}
-
-export function hasSearchEvidence(output, reviewed) {
-  return searchMaterial(output).excerpts.length > 0 || (!reviewed &&
-    (citationLinks(textParts(output)).length > 0 || searchSourceLinks(output).length > 0));
-}
-
-function searchSourceLinks(output) {
-  return output.filter(completedSearchCall).flatMap(item => Array.isArray(item.action?.sources) ? item.action.sources : [])
-    .map(source => source?.url).filter(publicLink);
-}
-
-export function readResponsesAnswer(data, options, earlierOutput, requiredNotice, readLinks, successfulReads) {
-  if (data.finishReason !== 'completed' || !Array.isArray(data.output)) throw Error('模型回答未完成');
-  const texts = textParts(data.output);
-  const text = answerText(data.text, requiredNotice);
-  const calls = [...earlierOutput, ...data.output].filter(isSearchCall);
-  if (options.onSearch) {
-    const { searched, excerpts } = searchMaterial([...earlierOutput, ...data.output]);
-    if (searched) {
-      record('search.evidence', 'collected', { count: excerpts.length });
-      options.onSearch(excerpts);
-      return text.slice(0, limit);
-    }
-  }
-  const citations = citationLinks(texts);
-  if (!citations.length) citations.push(...citationLinks(textParts(earlierOutput)));
-  if (!calls.length && !citations.length && !readLinks.length) return text.slice(0, limit);
-  const links = [...new Set(citations)];
-  if (!links.length) links.push(...new Set(searchSourceLinks(calls)));
-  for (const url of readLinks) if (!links.includes(url)) links.push(url);
-  if (!links.length) {
-    const warning = '本次搜索未返回可核对的来源链接，暂时无法核实搜索结果。';
-    const body = stripSearchCitations(text);
-    const supported = [...successfulReads].some(result => [...toolScalars(toolEvidenceData(result))].some(value => toolScalarIn(body, value)));
-    if (!supported) return '本次搜索未返回可核对的来源链接，暂时无法核实答案。';
-    const namesGap = /(?:无法|未能|不能|没能)(?:核实|确认|查证)|(?:could not|unable to) (?:verify|confirm)/iu.test(body);
-    return (namesGap ? body : warning + '\n' + body).slice(0, limit);
-  }
-  const label = readLinks.length ? '网页来源' : '搜索来源';
-  options.onSources?.(links, label);
-  return withSources(text, links, label);
-}
-
 export function stripSearchCitations(text, keepEvidenceIds = false) {
   return text.replace(/\n\n(?:搜索|网页)来源\n[\s\S]*$/u, '')
     .replace(/\[([^\]\n]*)\]\(https?:\/\/[^\s)]+\)/gu, '$1')
     .replace(/https?:\/\/[^\s<>()]+/gu, '').replace(keepEvidenceIds ? /\[\d+\]/gu : /\[(?:S)?\d+\]/gu, '').trim();
+}
+
+export function unsolicitedAttribution({ text, output }) {
+  const citation = /\[\d+\]|\[[^\]\n]*\]\(\s*<?https?:\/\//iu.test(text);
+  return output?.some(item => item.type === 'message' && Array.isArray(item.content) && item.content.some(part =>
+    Array.isArray(part?.annotations) && part.annotations.some(note => note?.type === 'url_citation' &&
+      (citation || (typeof note.url === 'string' && note.url && text.includes(note.url))))));
 }
 
 function answerText(message, requiredNotice) {
@@ -145,8 +84,8 @@ function answerText(message, requiredNotice) {
   return requiredNotice && !text.includes(requiredNotice) ? requiredNotice + '\n' + text : text;
 }
 
-export function readChatAnswer(parsed, options, requiredNotice, readLinks = []) {
-  const text = answerText(parsed.text, requiredNotice);
+export function readToolAnswer(message, options, requiredNotice, readLinks = []) {
+  const text = answerText(message, requiredNotice);
   if (!readLinks.length) return text.slice(0, limit);
   options.onSources?.(readLinks, '网页来源');
   return withSources(text, readLinks, '网页来源');

@@ -7,7 +7,7 @@ import { packet, reply } from './knowledge-handoff-fixture.mjs';
 import { actionNames, registrations } from './web-action-test-adapters.mjs';
 import { emitCall, marker } from './web-completion-fixture.mjs';
 
-const sol = { base: 'https://api.nbility.ai/v1', model: 'gpt-6.1-sol', protocol: 'responses', webSearch: true };
+const sol = { base: 'https://api.nbility.ai/v1', model: 'gpt-6.1-sol', protocol: 'responses' };
 const other = { ...sol, base: 'https://other.test/v1' };
 const goal = '申请预留 5 格，先提交确认。';
 const step = { id: 'reserve', capability: actionNames[1], goal, criterion: '等待批准', inputs: [], dependsOn: [],
@@ -35,8 +35,8 @@ function setup(t, pool, respond) {
   const turn = createModelTurn();
   const checkpoint = { attempts: new Map(), reserveAction: write, propose: (step, offer, args) => proposed.push([step.id, args]) };
   const tasks = { actions: true, pending: () => [], open: graph => ({ graph, checkpoint, signal: turn.signal, deadline: turn.deadline }) };
-  const options = { webSearch: true, tasks, signal: turn.signal, generationBudget: turn.budget, cooldown: createCooldownStore(),
-    localToolRegistrations: registrations({ query: write }, write), onTaskPlan() {}, onSearch() {},
+  const options = { webReply: true, tasks, signal: turn.signal, generationBudget: turn.budget, cooldown: createCooldownStore(),
+    localToolRegistrations: registrations({ query: write }, write), onTaskPlan() {},
     turn: { delta: assert.fail, progress: { begin: kind => ({ finish: status => progress.push([kind, status]) }) } } };
   t.mock.method(globalThis, 'fetch', async (url, { body, signal }) => {
     const data = JSON.parse(body);
@@ -109,16 +109,16 @@ for (const denied of [true, false]) test(`intent ${denied ? 'denial' : 'outage'}
   assert.deepEqual(f.proposed, []);
 });
 
-test('route retries recompute streaming for include, tools, search-only and chat fallback', async t => {
+test('route retries recompute streaming for include, tools and chat fallback', async t => {
   const f = setup(t, [sol], (data, n) => {
     if (n === 1) return Response.json({ error: { param: 'include' } }, { status: 400 });
-    if (n <= 3) return Response.json({ error: { message: 'tools unsupported' } }, { status: 422 });
-    if (n === 4) return new Response(null, { status: 404 });
+    if (n === 2) return Response.json({ error: { message: 'tools unsupported' } }, { status: 422 });
+    if (n === 3) return new Response(null, { status: 404 });
     return packet('chat', '无法处理。');
   });
   assert.equal(await f.run(), '无法处理。');
   const url = sol.base + '/responses';
-  assert.deepEqual(f.posts, [[url, false, true], [url, false, true], [url, false, true], [url, true, false],
+  assert.deepEqual(f.posts, [[url, false, true], [url, false, true], [url, true, false],
     [sol.base + '/chat/completions', true, false]]);
 });
 

@@ -104,7 +104,7 @@ function scenario(t, protocol, mode) {
       deadline: actionDecision && mode === 'expired' ? performance.now() - 1 : turn.deadline });
     const tasks = { actions: true, pending: () => [], open(value) { graph = structuredClone(value); return active(); },
       adopt: () => ({ ...active(), approvedStep: cards.at(-1).step.id }) };
-    return model.answer(actionDecision ? '已确认本次操作。' : question, [], undefined, { webSearch: true, tasks, actionDecision,
+    return model.answer(actionDecision ? '已确认本次操作。' : question, [], undefined, { webReply: true, tasks, actionDecision,
       calendar: webCalendar(question), signal: turn.signal, turn: {}, onTaskPlan() {}, localToolRegistrations: registrations,
       mcpTurn: { offers: [remote], validateProposal() {} } });
   };

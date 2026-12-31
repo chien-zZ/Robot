@@ -169,7 +169,7 @@ test('planned receipt verification accepts values resolved from a dependency and
 function turnOptions(program, planned, extra) {
   const turn = createModelTurn(undefined, { generationRequests: 10 });
   const checkpoint = { attempts: new Map(), reserve: () => true, settle: () => true };
-  return { webSearch: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, generationBudget: turn.budget, toolLoop: turn.loop,
+  return { webReply: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, generationBudget: turn.budget, toolLoop: turn.loop,
     tasks: { pending: () => [], mayRepairDirect: true, actions: program.registrations.some(tool => tool.authorization),
       ...(planned && { open: graph => ({ goal: program.goal, graph, checkpoint,
       signal: turn.signal, deadline: turn.deadline }) }) }, localToolRegistrations: program.registrations, ...extra };

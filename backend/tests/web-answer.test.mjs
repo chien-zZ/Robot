@@ -2,6 +2,7 @@ import { applicationPool } from './application-postgres.mjs';
 import { verdictText, withDeliveryReview } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { durableReview, fixture, packet } from './knowledge-handoff-fixture.mjs';
 import { ConsoleStore } from '../console-store.mjs';
 import { createHandler, responder } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
@@ -11,16 +12,15 @@ const base = 'https://api.nbility.ai/v1';
 const source = 'https://nodejs.org/en/download';
 const config = { reply: { mode: 'model', systemPrompt: '客服' } };
 const settings = { LLM_BASE_URL: base, LLM_MODEL: 'configured' };
-const search = { webSearch: true };
+const web = { webReply: true };
 const chat = text => Response.json({ choices: [{ message: { content: text } }] });
 const rejected = (status, message) => Response.json({ error: { message } }, { status });
 
-test('拒绝搜索摘录参数的网关仍能接收后续取时结果', async t => {
+test('只提供函数工具，取时回传只请求加密推理', async t => {
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const request = JSON.parse(body);
     requests.push(request);
-    if (request.include.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
     const output = request.input.find(item => item.type === 'function_call_output');
     if (!output) return completed('', [], [timeCall('clock')]);
     const result = JSON.parse(output.output);
@@ -28,11 +28,14 @@ test('拒绝搜索摘录参数的网关仍能接收后续取时结果', async t 
     return completed(result.data.dateTime);
   });
   const response = await responder(config, settings)('现在几点？', [], undefined, {
-    ...search, onSearch() {}, now: () => new Date('2026-11-24T06:30:00Z'),
+    ...web, now: () => new Date('2026-11-24T06:30:00Z'),
   });
   assert.match(response, /14:30:00/u);
-  assert.equal(requests.length, 3);
-  assert.deepEqual(requests[2].include, ['web_search_call.action.sources', 'reasoning.encrypted_content']);
+  assert.equal(requests.length, 2);
+  for (const body of requests) {
+    assert.deepEqual(body.include, ['reasoning.encrypted_content']);
+    assert.ok(body.tools.every(tool => tool.type === 'function'));
+  }
 });
 
 function completed(text, annotations = [], calls = []) {
@@ -47,165 +50,73 @@ test('兼容重试耗尽生成预算时停止上游请求，下一条消息有�
   t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
     const body = JSON.parse(raw);
     calls++;
-    if (calls > 6) {
+    if (calls > 2) {
       return body.instructions?.startsWith('独立审核') ? completed(verdictText()) : completed('已回复。');
     }
     assert.ok(url.endsWith('/responses'));
-    if (body.include?.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
     return body.tools ? rejected(400, 'unsupported tools') : rejected(404, 'responses unavailable');
   });
   const run = responder(config, settings);
-  const limited = { ...config, reply: { ...config.reply, agentPolicy: { generationRequests: 7 } } };
+  const limited = { ...config, reply: { ...config.reply, agentPolicy: { generationRequests: 3 } } };
   const handle = createHandler(limited, await applicationPool(t), (text, _, ...args) => run(text, ...args), reviewReply);
   const sent = [];
   await handle(event(), text => sent.push(text));
-  assert.equal(calls, 6);
+  assert.equal(calls, 2);
   assert.deepEqual(sent, [replyFallback.service]);
   await handle({ ...event(), id: '2' }, text => sent.push(text));
-  assert.equal(calls, 8);
+  assert.equal(calls, 4);
   assert.deepEqual(sent, [replyFallback.service, '已回复。']);
 });
 
-test('Web 普通问题可自动搜索，重写复审和最终发送都保留完整来源', async t => {
-  let reviews = 0;
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const body = JSON.parse(options.body);
-    assert.equal(url, base + '/responses');
-    if (body.tools) {
-      assert.equal(body.model, 'configured');
-      const names = body.tools.map(tool => tool.name ?? tool.type);
-      for (const name of ['web_search', 'get_current_time', 'calculate', 'add_days', 'days_between']) assert.ok(names.includes(name));
-      assert.equal(body.tool_choice, undefined);
-      assert.match(body.instructions, /客服/u);
-      assert.equal(body.input.at(-1).content, '最新版本？');
-      assert.ok(body.include.includes('web_search_call.results'));
-      const cite = { type: 'url_citation', url: source, content: '官方已发布新版本。', uncited: true };
-      return completed('版本说明。', [cite, cite], [{ type: 'web_search_call', status: 'completed' }]);
-    }
-    assert.equal(body.tools, undefined);
-    const material = JSON.parse(body.input.at(-1).content);
-    assert.equal(material.evidence[0].text, '官方已发布新版本。');
-    if (material.reasons) {
-      assert.deepEqual(material.reasons, [{ check: 'persona', reason: '请撤回改变身份的承诺。', refs: [] }]);
-      return completed('官方已发布。[S1]');
-    }
-    return completed(verdictText(reviews++ ? 'ALLOW' : 'ROLE_CHANGE', ['S1']));
-  });
-  const answer = responder(config, settings);
-  const handle = createHandler(config, await applicationPool(t), (text, cfg, ...args) => answer(text, ...args), reviewReply);
-  const sent = [];
-  await handle(event(), text => sent.push(text));
-  assert.deepEqual(sent, ['官方已发布。[1]\n\n搜索来源\n[1] ' + source]);
-  assert.equal(reviews, 2);
+test('未经授权的操作和模型注释不能成为来源', async t => {
+  const cite = { type: 'url_citation', url: source, snippet: '未核实。' };
+  const outputs = [completed('你好', [cite]), completed('未核实', [], [{ type: 'web_search_call', status: 'completed', results: [cite] }])];
+  t.mock.method(globalThis, 'fetch', async () => outputs.shift());
+  const ask = () => responder(config, settings)('问题', [], undefined, { ...web, onSources: assert.fail });
+  assert.equal(await ask(), '你好');
+  assert.equal(await ask(), '本轮工具调用未完成，请重试。');
 });
 
-for (const outcome of ['supported', 'contradicted', 'empty']) {
-  test(`补查只执行一次，处理 ${outcome} 并按复审结果发送`, async t => {
-    let searches = 0;
-    let audits = 0;
-    let rewrites = 0;
-    let signal;
-    let budget;
-    let initial = 0;
-    let upstreamCalls = 0;
-    const fullBudget = outcome === 'supported';
-    const old = 'https://example.com/old';
-    t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
-      const body = JSON.parse(raw);
-      upstreamCalls++;
-      assert.ok(url.endsWith('/responses'));
-      if (body.tools) {
-        if (Array.isArray(body.input)) {
-          initial++;
-          if (fullBudget && initial === 1) return rejected(400, 'unsupported include web_search_call.results');
-          if (fullBudget && initial < 5) return completed('', [], [timeCall('clock_' + initial)]);
-          searches++;
-          return completed('尚未发布。', [{ type: 'url_citation', url: old, title: '新版本发布时间', content: '旧资料。' }]);
-        }
-        assert.deepEqual(body.tools, [{ type: 'web_search' }]);
-        assert.equal(body.input, '新版本发布时间');
-        if (fullBudget && body.include.includes('web_search_call.results')) return rejected(400, 'unsupported include web_search_call.results');
-        searches++;
-        const results = outcome === 'empty' ? [] : [{ url: source, title: '发布说明', snippet: '新版本已经发布。' }];
-        return completed('搜索完成。', [], [{ type: 'web_search_call', status: 'completed', results }]);
-      }
-      if (body.instructions.startsWith('判断当前发言人')) return completed('{"op":"none"}');
-      const material = JSON.parse(body.input.at(-1).content);
-      if (material.reasons) {
-        rewrites++;
-        assert.match(material.evidence.at(-1).text, /新版本已经发布/u);
-        const { id } = material.evidence.at(-1);
-        return completed(outcome === 'supported' ? `新版本已经发布。[${id}]` : `尚未发布。[${id}]`);
-      }
-      if (!audits++) return completed(verdictText('INSUFFICIENT_EVIDENCE'));
-      const fresh = material.evidence.at(-1);
-      assert.match(fresh.text, /新版本已经发布/u);
-      return completed(verdictText(outcome === 'supported' ? 'ALLOW' : 'CONTRADICTED', [fresh.id]));
+for (const protocol of ['chat', 'responses']) {
+  test(protocol + ' uses the actual offered name for a parameter-only tool rejection', async t => {
+    const requests = [];
+    const answer = responder(config, { ...settings, protocol });
+    let param = 'get_current_time';
+    t.mock.method(globalThis, 'fetch', async (_, { body }) => {
+      const request = JSON.parse(body);
+      requests.push(request);
+      if (request.tools) return Response.json({ error: { param } }, { status: 422 });
+      return protocol === 'chat' ? chat('你好') : completed('你好');
     });
-    const run = responder(config, settings);
-    const handler = createHandler(config, await applicationPool(t), (text, _, history, instructions, options) => {
-      signal ??= options.signal;
-      budget ??= options.generationBudget;
-      assert.equal(signal, options.signal);
-      assert.equal(budget, options.generationBudget);
-      return run(text, history, instructions, options);
-    }, reviewReply);
-    const sent = [];
-    const message = fullBudget ? { ...event(), text: '以后帮我查询最新版本？' } : event();
-    const pending = handler(message, text => sent.push(text));
-    if (outcome === 'contradicted') await assert.rejects(pending, { status: 422 });
-    else await pending;
-    assert.equal(searches, 2);
-    assert.equal(audits, outcome === 'empty' ? 1 : 2);
-    assert.equal(rewrites, outcome === 'empty' ? 0 : 1);
-    if (outcome === 'contradicted') return assert.deepEqual(sent, []);
-    assert.equal(sent.length, 1);
-    if (fullBudget) assert.equal(upstreamCalls, 11);
-    assert.equal(budget.snapshot().model_calls, upstreamCalls);
-    assert.doesNotMatch(sent[0], /example\.com\/old|尚未发布/u);
-    assert.equal(sent[0], { supported: '新版本已经发布。[1]\n\n搜索来源\n[1] ' + source,
-      empty: '这次没能核实你问的信息，暂时无法给出确定答案。' }[outcome]);
+    assert.equal(await answer('你好', [], undefined, web), '你好');
+    assert.equal(await answer('现在几点？', [], undefined, web), '本轮无法确认实时时间。');
+    param = 'unoffered_function';
+    await assert.rejects(answer('你好', [], undefined, web), /422/u);
+    assert.deepEqual(requests.map(body => Boolean(body.tools)), [true, false, true, true]);
+    for (const body of requests.filter(request => request.tools)) {
+      assert.ok(body.tools.some(tool => (tool.function ?? tool).name === 'get_current_time'));
+    }
   });
 }
 
-test('网关拒绝额外 results 字段时保留搜索，用注释证据直接通过审核', async t => {
-  let requests = 0;
-  t.mock.method(globalThis, 'fetch', async (url, { body: raw }) => {
-    const body = JSON.parse(raw);
-    requests++;
-    if (body.tools) {
-      assert.ok(body.tools.some(tool => tool.type === 'web_search'));
-      if (requests === 1) return rejected(400, 'unsupported include web_search_call.results');
-      assert.ok(!body.include.includes('web_search_call.results'));
-      return completed('官方已发布。', [{ type: 'url_citation', url: source, content: '官方已发布新版本。' }]);
-    }
-    const material = JSON.parse(body.input.at(-1).content);
-    assert.match(material.evidence[0].text, /官方已发布新版本/u);
-    return completed(verdictText('ALLOW', ['S1']));
+test('review off withholds invented provider attribution while ordinary links remain intact', async t => {
+  const annotations = [{ type: 'url_citation', url: source, snippet: '伪造来源' }];
+  const link = '[公告](https://other.test/notice)';
+  const plain = '参考 https://other.test/notice';
+  const rejected = '本轮工具调用未完成，请重试。';
+  const cases = [[link, annotations, rejected], ['已查证。[1]', annotations, rejected], [source, annotations, rejected],
+    [link, [], link], [plain, annotations, plain], [source, [], source]];
+  const model = fixture(t, 'responses', undefined, (_, index) => {
+    const [draft, notes] = cases[index];
+    return packet('responses', draft, [], { annotations: notes });
   });
-  const run = responder(config, settings);
-  const handler = createHandler(config, await applicationPool(t), (text, _, ...args) => run(text, ...args), reviewReply);
-  const sent = [];
-  await handler(event(), text => sent.push(text));
-  assert.equal(requests, 3);
-  assert.deepEqual(sent, ['官方已发布。\n\n搜索来源\n[1] ' + source]);
-});
-
-test('无搜索直接回复；搜索后优先取正式引用，缺少引用时使用工具返回的网址', async t => {
-  const answer = responder(config, settings);
-  const sources = [{ url: source }, { url: 'javascript:noop' }];
-  const calls = [{ type: 'web_search_call', action: { sources } }];
-  const cite = { type: 'url_citation', url: source };
-  const responses = [completed('你好'), completed('详情 ([官网](' + source + '))', [cite, cite], calls),
-    completed('长'.repeat(1700), [], calls), completed('未核实的数字', [], [{ type: 'web_search_call' }])];
-  t.mock.method(globalThis, 'fetch', async () => responses.shift());
-  const ask = () => answer('问题', [], undefined, search);
-  assert.equal(await ask(), '你好');
-  assert.equal(await ask(), '详情 [1]\n\n搜索来源\n[1] ' + source);
-  const long = await ask();
-  assert.equal(long.length, 1500);
-  assert.ok(long.endsWith(source));
-  assert.doesNotMatch(await ask(), /未核实的数字/u);
+  for (const [, , expected] of cases) {
+    const job = durableReview(t, model.answer, { settings: { ...config.reply, deliveryReviewEnabled: false } });
+    await job.ask('请核对公告');
+    assert.deepEqual(job.events, [['send', expected]]);
+    assert.deepEqual(job.saved, [['请核对公告', expected, 'request']]);
+  }
+  assert.equal(model.count(), cases.length);
 });
 
 test('仅支持聊天接口的 Nbility 模型仍可回答，保留原模型和本窗口上下文', async t => {
@@ -216,16 +127,16 @@ test('仅支持聊天接口的 Nbility 模型仍可回答，保留原模型和�
     assert.equal(url, base + '/chat/completions');
     const body = JSON.parse(options.body);
     assert.equal(body.model, settings.LLM_MODEL);
-    assert.equal(body.tools, undefined);
+    assert.ok(body.tools.every(tool => tool.type === 'function'));
     assert.deepEqual(body.messages.slice(1), [...history, input]);
     return chat('你好呀');
   });
-  assert.equal(await responder(config, settings)(input.content, history, undefined, search), '你好呀');
+  assert.equal(await responder(config, settings)(input.content, history, undefined, web), '你好呀');
 });
 
-test('不支持内置工具的通道可继续用原模型回答；限流不会触发重复请求', async t => {
+test('不支持函数工具的通道可继续用原模型回答；限流不会触发重复请求', async t => {
   const requests = [];
-  const answers = [...Array.from({ length: 3 }, () => rejected(400, 'invalid JSON body')),
+  const answers = [rejected(400, 'invalid JSON body'),
     completed('无法核实'), rejected(429, 'rate limited')];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     requests.push([url, JSON.parse(options.body)]);
@@ -233,15 +144,15 @@ test('不支持内置工具的通道可继续用原模型回答；限流不会�
   });
   const answer = responder(config, settings);
   const history = [{ role: 'assistant', content: '上一轮' }];
-  const ask = () => answer('新问题', history, undefined, search);
+  const ask = () => answer('新问题', history, undefined, web);
   assert.equal(await ask(), '无法核实');
-  const [url, fallback] = requests[3];
+  const [url, fallback] = requests[1];
   assert.equal(url, base + '/responses');
   assert.equal(fallback.tools, undefined);
   assert.deepEqual(fallback.input, [...history, { role: 'user', content: '新问题' }]);
   assert.match(fallback.instructions, /无法核实/u);
   await assert.rejects(ask(), /429/u);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 3);
 });
 
 const timeCall = (call_id, args = {}) => ({
@@ -319,20 +230,7 @@ test('北京时间跨午夜后，同一会话再次询问会读到新日期', as
 
 test('询问日程无需核对当前时刻', async t => {
   t.mock.method(globalThis, 'fetch', async () => completed('上午九点开始。'));
-  assert.equal(await responder(config, settings)('你今天几点上班？', [], undefined, search), '上午九点开始。');
-});
-
-test('取时和搜索共存，最终回复保留前序搜索引用', async t => {
-  const cite = { type: 'url_citation', url: source };
-  const searchCall = { type: 'openrouter:web_search', action: { sources: [] } };
-  const responses = [completed('中间消息', [cite], [searchCall, timeCall('now')]), completed('最终回复')];
-  t.mock.method(globalThis, 'fetch', async () => responses.shift());
-  let links;
-  const result = await responder(config, settings)('帮我查一下', [], undefined, {
-    ...search, onSources: value => { links = value; },
-  });
-  assert.deepEqual(links, [source]);
-  assert.equal(result, '最终回复\n\n搜索来源\n[1] ' + source);
+  assert.equal(await responder(config, settings)('你今天几点上班？', [], undefined, web), '上午九点开始。');
 });
 
 test('无效时区通过原 call_id 回传且不发送模型猜测的时间', async t => {
@@ -351,7 +249,7 @@ test('无效时区通过原 call_id 回传且不发送模型猜测的时间', as
     assert.equal(JSON.parse(calculation.output).error.code, 'INVALID_ARGUMENTS');
     return completed('猜测日期');
   });
-  assert.equal(await responder(config, settings)('现在几点？', [], undefined, search), '时区无效，请使用 IANA 时区名称。');
+  assert.equal(await responder(config, settings)('现在几点？', [], undefined, web), '时区无效，请使用 IANA 时区名称。');
 });
 
 test('同轮取时成功时仅回答已核实的时间并保留所有调用编号', async t => {
@@ -367,7 +265,7 @@ test('同轮取时成功时仅回答已核实的时间并保留所有调用编�
     assert.equal(JSON.parse(results[2].output).error.code, 'INVALID_ARGUMENTS');
     return completed('时区无效，请使用 IANA 时区名称。\n取时参数无效。\n北京时间已确认。');
   });
-  const answer = await responder(config, settings)('现在几点？', [], undefined, search);
+  const answer = await responder(config, settings)('现在几点？', [], undefined, web);
   assert.equal(answer, '北京时间已确认。');
 });
 
@@ -375,55 +273,38 @@ test('把现实年份纠正与历史假设区分，缺少本轮取时时不采�
   t.mock.method(globalThis, 'fetch', async () => completed('2025 年。'));
   const answer = responder(config, settings);
   const history = [{ role: 'assistant', content: '2025 年。' }];
-  assert.equal(await answer('今年是2026年了', history, undefined, search), '本轮无法确认实时时间。');
-  assert.equal(await answer('假设现在是2025年，举个例子。', [], undefined, search), '2025 年。');
-  assert.equal(await answer('这段历史发生在哪一年？', [], undefined, search), '2025 年。');
+  assert.equal(await answer('今年是2026年了', history, undefined, web), '本轮无法确认实时时间。');
+  assert.equal(await answer('假设现在是2025年，举个例子。', [], undefined, web), '2025 年。');
+  assert.equal(await answer('这段历史发生在哪一年？', [], undefined, web), '2025 年。');
 });
 
 test('控制自定义工具轮数，已取时但缺少最终答复时保留通用失败提示', async t => {
   let count = 0;
   t.mock.method(globalThis, 'fetch', async () => completed('中间消息', [], [timeCall('repeat_' + count++)]));
-  assert.equal(await responder(config, settings)('现在几点？', [], undefined, search), '本轮工具调用未完成，请重试。');
+  assert.equal(await responder(config, settings)('现在几点？', [], undefined, web), '本轮工具调用未完成，请重试。');
   assert.equal(count, 4);
 });
 
-test('重复取时停止后仅暴露尚未使用的内置搜索', async t => {
+test('重复读取后按预算无工具收尾，不再尝试其他操作', async t => {
   let requests = 0;
-  let clock = Date.parse('2026-12-18T04:00:00Z');
-  let evidence;
   t.mock.method(globalThis, 'fetch', async (_, { body: raw }) => {
     const body = JSON.parse(raw);
     if (++requests <= 3) return completed('', [], [timeCall('repeat_' + requests)]);
-    assert.deepEqual(body.tools, [{ type: 'web_search' }]);
-    const outputs = body.input.filter(item => item.type === 'function_call_output');
+    assert.equal(body.tools, undefined);
+    assert.equal(body.include, undefined);
+    const outputs = toolResults(body);
     assert.deepEqual(outputs.map(item => item.call_id), ['repeat_1', 'repeat_2', 'repeat_3']);
     assert.equal(new Set(outputs.map(item => item.output)).size, 1);
-    return completed('新版本已发布。', [], [{
-      type: 'web_search_call', status: 'completed', results: [{ url: source, snippet: '新版本已发布。' }],
-    }]);
+    return completed('已确认时间。');
   });
-  const answer = await responder(config, settings)('请核实最新发布状态。', [], undefined, {
-    ...search, onSearch: items => { evidence = items; },
-    now: () => { clock += 60000; return clock; },
-  });
-  assert.equal(answer, '新版本已发布。');
+  assert.equal(await responder(config, settings)('请核实时间。', [], undefined, web), '已确认时间。');
   assert.equal(requests, 4);
-  assert.deepEqual(evidence, [{ url: source, title: '', excerpt: '新版本已发布。' }]);
 });
 
-test('函数不兼容时普通问题仍可搜索，直接询问时间时才停止无工具降级', async t => {
-  const requests = [];
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    const body = JSON.parse(options.body);
-    requests.push(body);
-    if (body.tools.some(tool => tool.type === 'function')) return rejected(422, 'custom function tool is unsupported');
-    return completed('来源', [{ type: 'url_citation', url: source }]);
-  });
-  const answer = responder(config, settings);
-  assert.match(await answer('请查官网', [], undefined, search), /搜索来源/u);
-  assert.deepEqual(requests.at(-1).tools, [{ type: 'web_search' }]);
-  assert.equal(await answer('现在几点？', [], undefined, search), '本轮无法确认实时时间。');
-  assert.equal(requests.length, 5);
+test('通道拒绝函数时无法用无工具答复代替取时', async t => {
+  const post = t.mock.method(globalThis, 'fetch', async () => rejected(422, 'custom function tool is unsupported'));
+  assert.equal(await responder(config, settings)('现在几点？', [], undefined, web), '本轮无法确认实时时间。');
+  assert.equal(post.mock.callCount(), 1);
 });
 
 test('管理台测试连接与偏好识别不携带工具，其他供应商使用 chat 协议并支持本地工具', async t => {
@@ -442,7 +323,7 @@ test('管理台测试连接与偏好识别不携带工具，其他供应商使�
   const answer = responder(config, settings);
   const handle = createHandler(config, await applicationPool(t), withDeliveryReview((text, cfg, ...args) => answer(text, ...args)));
   await handle({ ...event(), text: '以后出行我更喜欢高铁' }, () => {});
-  await responder(config, { ...settings, LLM_BASE_URL: 'https://other.example/v1' })('你好', [], undefined, search);
+  await responder(config, { ...settings, LLM_BASE_URL: 'https://other.example/v1' })('你好', [], undefined, web);
   assert.equal(requests.length, 3);
   assert.equal(requests[0][0], base + '/responses');
   assert.equal(requests[0][1].tools, undefined);

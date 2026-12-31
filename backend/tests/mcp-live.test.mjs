@@ -5,7 +5,6 @@ import { reviewReply } from '../reply-review.mjs';
 import { normalizeCatalog, mcpData } from '../mcp-catalog.mjs';
 import { callMcp, discoverMcp } from '../mcp-transport.mjs';
 import { toolFailure, toolSuccess } from '../tool-result.mjs';
-import { searchMaterial } from '../web-answer-material.mjs';
 import { modelPacket, weatherModel } from './mcp-fixture.mjs';
 
 const allowed = new Set(['geocode_location', 'get_weather_forecast', 'get_air_quality']);
@@ -38,7 +37,7 @@ for (const protocol of ['chat', 'responses']) {
       pool: [{ id: 'synthetic', base: 'https://model.example.test', model: 'fixture', protocol }],
     });
     const reply = await answer('请查杭州实时天气。', [], undefined, {
-      webSearch: true, mcpTurn: { offers, assertDelivery() {} },
+      webReply: true, mcpTurn: { offers, assertDelivery() {} },
     });
     assert.match(reply, /^杭州当前气温 -?\d+(\.\d+)? °C。$/u);
     assert.deepEqual(invoked, ['geocode_location', 'get_weather_forecast']);
@@ -79,7 +78,7 @@ async function mixedResult(t, failRemote) {
     pool: [{ id: 'synthetic', base: 'https://model.example.test', model: 'fixture', protocol: 'chat' }],
   });
   const reply = await answer(failRemote ? '查询该城市的天气并计算 6×7。' : '查询杭州的天气。', [], undefined, {
-    webSearch: true, mcpTurn: { offers: [offer], assertDelivery() {}, take: () => assert.fail('local tools must not consume MCP slots') },
+    webReply: true, mcpTurn: { offers: [offer], assertDelivery() {}, take: () => assert.fail('local tools must not consume MCP slots') },
     onMcpResult: result => outcomes.push(result),
   });
   assert.equal(reply, failRemote ? '6 × 7 等于 42。天气暂时无法核实。' : '杭州气温 7 °C。');
@@ -101,10 +100,10 @@ test('Web offers clock instructions without an MCP registry', async t => {
   const answer = responder({ reply: { mode: 'model' } }, {
     pool: [{ id: 'synthetic', base: 'https://model.example.test', model: 'fixture', protocol: 'chat' }],
   });
-  assert.equal(await answer('打个招呼。', [], undefined, { webSearch: true }), '你好。');
+  assert.equal(await answer('打个招呼。', [], undefined, { webReply: true }), '你好。');
 });
 
-test('mixed native search reconstructs only validated citations with successful or failed MCP results', async () => {
+test('mixed excerpt review reconstructs only validated citations with successful or failed MCP results', async () => {
   const url = 'https://official.example.org/notice';
   const excerpts = [{ url, excerpt: '发布会明天举行。' }];
   for (const ok of [true, false]) {
@@ -124,13 +123,8 @@ test('mixed native search reconstructs only validated citations with successful 
   }
 });
 
-test('empty native search can pass strict review only on independent evidence and cannot certify a citation', async () => {
-  const { searched, excerpts } = searchMaterial([
-    { type: 'web_search_call', status: 'completed', results: null, query: '发布状态', durationMs: 12 },
-    { type: 'web_search_call', status: 'failed', results: [{ url: 'https://example.org/failed', snippet: '发布会明天举行。' }] },
-  ]);
-  assert.equal(searched, true);
-  assert.deepEqual(excerpts, []);
+test('empty source material can pass strict review only on independent evidence and cannot certify a citation', async () => {
+  const excerpts = [];
   const draft = '计算结果是 7，发布状态暂时无法核实。';
   const result = toolSuccess('fixture', { result: 7 });
   const complete = async (input, instructions, purpose) => {
@@ -156,7 +150,7 @@ test('empty native search can pass strict review only on independent evidence an
   }), { fallback: 'service' });
 });
 
-test('unrelated native excerpts do not require a citation for a supported partial tool answer', async () => {
+test('unrelated excerpts do not require a citation for a supported partial tool answer', async () => {
   const draft = '计算结果是 42。杭州天气暂时无法核实。';
   const options = {
     question: '查杭州天气并计算 6×7。', draft,
@@ -196,7 +190,7 @@ test('ordinary and search audits can distinguish which city recovered from the s
   for (const city of cities) {
     available = city;
     const mcpEvidence = [];
-    await run(question, [], undefined, { webSearch: true, mcpTurn: { offers: [offer], assertDelivery() {} },
+    await run(question, [], undefined, { webReply: true, mcpTurn: { offers: [offer], assertDelivery() {} },
       onMcpResult: item => mcpEvidence.push(item) });
     assert.deepEqual(mcpEvidence.map(item => [item.subjects, item.result.ok]), cities.map(subject => [[subject], subject === city]));
     assert.doesNotMatch(JSON.stringify(mcpEvidence), /private/u);

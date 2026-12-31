@@ -135,7 +135,7 @@ async function observe(t, protocol, planned, program, control) {
   const turn = createModelTurn(t.signal, { generationRequests: program.expected.maxGenerated });
   const checkpoint = { attempts: new Map(), reserve: () => true, settle: () => true };
   let completion;
-  const options = { webSearch: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, generationBudget: turn.budget, toolLoop: turn.loop,
+  const options = { webReply: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, generationBudget: turn.budget, toolLoop: turn.loop,
     tasks: { pending: () => [], actions: true, mayRepairDirect: true,
       ...(planned && { open: graph => ({ goal: program.goal, graph, checkpoint, signal: turn.signal, deadline: turn.deadline }) }) },
     localToolRegistrations: program.registrations, onCompletionReview: value => { completion = value; },

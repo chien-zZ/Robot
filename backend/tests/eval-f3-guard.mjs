@@ -60,6 +60,7 @@ test('one campaign charges failures, redirects and both protocol invocations up 
       const target = endpoint + (protocol === 'chat' ? '/chat/completions' : '/responses');
       for (const [url, options] of [
         [target + '?q=1', payload()], [target.replace('/v1', ''), payload()], [target, { ...payload(), redirect: 'follow' }],
+        [target, payload({ web_search_options: {} })], [target, payload({ include: ['web_search_call.action.sources'] })],
         [endpoint + '/other', payload()], [target, payload({ tools: [{ type: 'web_search' }] })],
         [target, payload({ tools: [{ type: 'function', name: taskPlanName, function: { name: taskPlanName } }] })],
         [target, payload({ tools: [{ type: 'function', name: 'read_url', function: { name: 'read_url' } }] })],

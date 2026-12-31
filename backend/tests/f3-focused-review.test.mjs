@@ -30,7 +30,7 @@ async function review(model, goal, draft, turn, extra) {
 
 function modelTurnOptions(extra) {
   const turn = createModelTurn(undefined, { generationRequests: 10 });
-  return { turn, options: { webSearch: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, toolLoop: turn.loop,
+  return { turn, options: { webReply: true, turn: {}, onTaskPlan: assert.fail, signal: turn.signal, toolLoop: turn.loop,
     generationBudget: turn.budget, modelSession: turn.modelSession, tasks: { pending: () => [] }, ...extra } };
 }
 

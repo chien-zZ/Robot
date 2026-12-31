@@ -2,15 +2,14 @@ import { hash } from 'node:crypto';
 import { modelPost } from './agent-trace.mjs';
 import { upstreamStream } from './web-stream.mjs';
 import {
-  buildChatRequest, buildResponsesRequest, completedSearchCall, isSearchCall, parseChatResponse, parseResponsesResponse,
-  upstreamErrorPayload, UpstreamFailoverError,
+  buildChatRequest, buildResponsesRequest, functionToolsOnly, parseChatResponse, parseResponsesResponse,
+  offeredFunctionNames, upstreamErrorPayload, UpstreamFailoverError,
 } from './model-adapter.mjs';
 import { DEFAULT_NON_STREAM_TIMEOUT_MS, executeWithPool, isFailoverHttpStatus, modelRoleForPurpose, modelRoute } from './model-pool.mjs';
 import { reasoningWire, requestsChatUsage } from './model-reasoning.mjs';
 import { modelExecution, modelPurposeStage } from './model-execution.mjs';
-import { progressFailure, withProgress } from './web-progress.mjs';
+import { withProgress } from './web-progress.mjs';
 import { validToolSummary } from './tool-closeout.mjs';
-import { toolFailureReason } from './tool-result.mjs';
 
 const protocolFallbackStatus = new Set([400, 404, 405, 422]);
 export const structuredTravelPurpose = purpose => purpose === 'travel_plan' || purpose === 'web_intent';
@@ -42,30 +41,28 @@ async function validateModelInputs(assertMcpEvidence, validateEvidence, session,
 
 export function candidatePoster({
   role, pool, acceptsCandidate, secrets, session, takeModelCall, runTravelModelAttempt, turn, assertAccess, assertMcpEvidence,
-  onModelExecution, onModelRequestDigest,
+  onModelExecution, onModelRequestDigest, onModelOperations,
 }) {
   function postCandidate(candidate, path, data, purpose, attemptCtx, { stream = false, validateEvidence, protocolFallback } = {}) {
     attemptCtx.signal.throwIfAborted();
-    if (role !== undefined && role !== modelRoleForPurpose(purpose, role)) throw Error('模型请求用途与候选角色不符');
+    const expectedRole = modelRoleForPurpose(purpose, role);
+    if (role !== undefined && role !== expectedRole) throw Error('模型请求用途与候选角色不符');
     const allowed = acceptsCandidate ? acceptsCandidate(candidate) : !pool || pool.includes(candidate) && candidate.enabled !== false;
     if (!allowed || (pool || acceptsCandidate) && data.model !== candidate.model) throw Error('模型不属于当前候选池');
     const decision = role === 'review' || purpose === 'task_intent' || purpose === 'completion_check';
     if (decision && (stream || data.stream || data.tools?.length || data.previous_response_id || data.conversation)) {
       throw Error('审核请求不能使用流式输出、工具或历史会话');
     }
+    if (!functionToolsOnly(data)) throw Error('仅支持函数工具');
     const send = () => sendCandidate(candidate, path, data, purpose, { ...attemptCtx, protocolFallback }, stream, validateEvidence);
     // The checklist wraps the whole assessment, including proof validation, in its own generation step.
     const kind = modelPurposeStage(purpose);
-    if (!turn?.progress || purpose === 'completion_check' || !['generation', 'search'].includes(kind)) return send();
+    if (!turn?.progress || purpose === 'completion_check' || kind !== 'generation') return send();
     return withProgress(turn.progress, kind, attemptCtx.signal, send, result => {
       const { parsed } = result;
       if (purpose === 'tool_summary') return validToolSummary(parsed) ? 'completed' : 'failed';
       if (!parsed || parsed.refused || parsed.invalidToolCalls ||
           (parsed.protocol === 'responses' ? parsed.finishReason !== 'completed' : parsed.finishReason === 'length')) return 'failed';
-      if (kind === 'search') {
-        const calls = parsed.output?.filter(isSearchCall);
-        if (!calls?.length || !calls.every(completedSearchCall)) return 'failed';
-      }
       return 'completed';
     });
   }
@@ -77,7 +74,6 @@ export function candidatePoster({
     const chatUsage = stream && path === '/chat/completions' && requestsChatUsage(candidate.base);
     const wireBody = { ...data, ...wire.fields, ...(stream && { stream: true }),
       ...(chatUsage && { stream_options: { include_usage: true } }) };
-    const progress = purpose === 'answer' && path === '/responses' ? searchProgress(turn?.progress) : undefined;
     const body = JSON.stringify(wireBody);
     const travelAttempt = structuredTravelPurpose(purpose) && runTravelModelAttempt;
     const submit = (hookSignal = attemptCtx.signal) => {
@@ -89,24 +85,17 @@ export function candidatePoster({
         if (persisted && session?.assertHistory) await session.assertHistory();
         const activeSignal = taskSignal instanceof AbortSignal ? AbortSignal.any([signal, taskSignal]) : signal;
         activeSignal.throwIfAborted();
-        return dispatch(candidate, path, wireBody, body, purpose, { ...attemptCtx, signal: activeSignal }, stream, wire, execution, progress);
+        return dispatch(candidate, path, wireBody, body, purpose, { ...attemptCtx, signal: activeSignal }, stream, wire, execution);
       };
       return persisted ? Promise.resolve(persisted).then(send) : send();
     };
-    try {
-      await validateModelInputs(assertMcpEvidence, validateEvidence, session, attemptCtx.signal);
-      const result = travelAttempt
-        ? await travelAttempt(submit, attemptCtx.signal, Math.max(attemptCtx.ttftTimeoutMs, DEFAULT_NON_STREAM_TIMEOUT_MS))
-        : await submit();
-      await progress?.finish(result.parsed?.output, result.parsed?.refused ? 'failed' : 'completed');
-      return result;
-    } catch (error) {
-      await progress?.finish(undefined, progressFailure(attemptCtx.signal, error), toolFailureReason(error));
-      throw error;
-    }
+    await validateModelInputs(assertMcpEvidence, validateEvidence, session, attemptCtx.signal);
+    return travelAttempt
+      ? travelAttempt(submit, attemptCtx.signal, Math.max(attemptCtx.ttftTimeoutMs, DEFAULT_NON_STREAM_TIMEOUT_MS))
+      : submit();
   }
 
-  async function dispatch(candidate, path, wireBody, body, purpose, attemptCtx, stream, wire, execution, progress) {
+  async function dispatch(candidate, path, wireBody, body, purpose, attemptCtx, stream, wire, execution) {
     const response = await modelPost(path, wireBody, purpose, async () => {
       onModelRequestDigest?.(path, purpose, hash('sha256', body));
       const res = await fetch(candidate.base + path, {
@@ -119,17 +108,13 @@ export function candidatePoster({
       });
       if (!res.ok) return res;
       if (stream) {
-        let searched = false;
-        const answerTurn = turn && purpose === 'answer' && path === '/responses'
-          ? { ...turn, get preparing() { return searched || turn.preparing; } } : turn;
-        return upstreamStream(res, path, answerTurn, {
+        return upstreamStream(res, path, turn, {
           ttftTimeoutMs: attemptCtx.ttftTimeoutMs,
           idleTimeoutMs: attemptCtx.idleTimeoutMs,
           firstOutput: execution.firstOutput,
           noteThought: execution.noteThought,
           observe: execution.observe,
           keepReasoning: wire.deepSeekChat,
-          onSearch: event => { searched = true; progress?.observe(event); },
           onConnected: () => { attemptCtx.clearTtft(); attemptCtx.pin(); },
         });
       }
@@ -169,47 +154,13 @@ export function candidatePoster({
     // A malformed verdict must never turn into a request for a different judge.
     if (role === 'review' && (raw?.output?.length || raw?.choices?.length || !upstreamErrorPayload(raw))) attemptCtx.pin();
     const parsed = path === '/responses' ? parseResponsesResponse(raw) : parseChatResponse(raw);
+    if (onModelOperations) {
+      const offered = offeredFunctionNames(parsed.protocol, wireBody);
+      onModelOperations(parsed.invalidToolCalls || parsed.toolCalls.some(call => !offered.includes(call.name)));
+    }
     await assertAccess?.();
     if (role === 'generation' && !parsed.refused) session.effectiveProtocol = parsed.protocol;
     return { response, parsed };
   }
   return postCandidate;
-}
-
-function searchProgress(progress) {
-  if (!progress) return;
-  const steps = new Map();
-  const indexes = new Map();
-  function key(id, index) {
-    if (id === undefined && index === undefined) return;
-    const known = indexes.get(index);
-    if (known !== undefined) return known;
-    const value = id ?? index;
-    if (index !== undefined) indexes.set(index, value);
-    return value;
-  }
-  return {
-    observe(event) {
-      const id = key(event.item_id ?? event.item?.id, event.output_index);
-      if (id === undefined) return;
-      const running = steps.get(id);
-      const step = running ?? progress.begin('search');
-      steps.set(id, step);
-      if (event.type === 'response.web_search_call.completed' || event.item?.status === 'completed') {
-        step?.finish('completed', Boolean(running));
-      } else if (event.item?.status === 'failed') step?.finish('failed', Boolean(running), 'unavailable');
-    },
-    async finish(output = [], fallback, reason = 'unavailable') {
-      for (const [index, item] of output.entries()) {
-        if (!isSearchCall(item)) continue;
-        const id = steps.has(item.id) ? item.id : key(item.id, index);
-        const running = steps.get(id);
-        const step = running ?? progress.begin('search');
-        steps.set(id, step);
-        const status = completedSearchCall(item) ? 'completed' : 'failed';
-        await step?.finish(status, Boolean(running), reason);
-      }
-      for (const step of steps.values()) await step?.finish(fallback === 'completed' ? 'failed' : fallback, true, reason);
-    },
-  };
 }

@@ -74,6 +74,7 @@ test('候选模型独立配置推理强度：旧池默认 none、支持换序保
   ui.view.querySelector('button[type=submit]').click();
   await tick();
   const lastSaved = savedBodies.at(-1);
+  for (const item of lastSaved.pool) assert.equal(Object.hasOwn(item, 'webSearch'), false);
   assert.deepEqual(lastSaved.pool.map(item => [item.id, item.reasoningEffort]), [
     ['cand-b', 'low'],
     ['cand-a', 'provider_default'],
@@ -137,7 +138,7 @@ test('单候选测试连接区分 confirmed、provider_default、unconfirmed、m
         pool: [{
           id: 'cand-1', label: 'DeepSeek Flash', base: 'https://api.deepseek.com/v1',
           model: 'deepseek-flash', protocol: 'chat', reasoningEffort: 'xhigh',
-          webSearch: false, enabled: true, hasKey: true,
+          enabled: true, hasKey: true,
         }],
       });
     }
@@ -214,12 +215,12 @@ test('修改候选推理强度/地址/协议/模型/密钥/提示词立即失效
     {
       id: 'cand-1', label: '主用', base: 'https://api.openai.com/v1',
       model: 'gpt-5', protocol: 'responses', reasoningEffort: 'low',
-      webSearch: true, enabled: true, hasKey: true,
+      enabled: true, hasKey: true,
     },
     {
       id: 'cand-2', label: '备选', base: 'https://api.deepseek.com/v1',
       model: 'deepseek-flash', protocol: 'chat', reasoningEffort: 'high',
-      webSearch: false, enabled: true, hasKey: true,
+      enabled: true, hasKey: true,
     },
   ];
   globalThis.fetch = async (_url, options) => {

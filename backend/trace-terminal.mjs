@@ -14,7 +14,7 @@ const stages = new Map(Object.entries({
     timeout: 'ERROR 请求超时', cancelled: 'WARN 请求取消', provider_error: 'ERROR 上游返回错误', invalid_json: 'ERROR 响应格式无效',
     refused: 'WARN 上游拒答', partial: 'WARN 响应不完整' }],
   'model.failover': ['模型切换', { attempt_failed: 'WARN 候选不可用', switched: 'INFO 已切换候选' }],
-  'model.route': ['模型协议', { responses_unavailable: 'WARN Responses 接口不可用', search_results_include_rejected: 'WARN 上游拒绝搜索摘录参数',
+  'model.route': ['模型协议', { responses_unavailable: 'WARN Responses 接口不可用', include_rejected: 'WARN 上游拒绝附加字段',
     chat_only: 'WARN 上游仅支持 Chat 接口', tools_rejected: 'WARN 上游拒绝工具', chat_fallback: 'INFO 改用 Chat 接口' }],
   'model.budget': ['模型预算', { exhausted: 'WARN 已用尽' }],
   'tool.request': ['工具请求', { requested: 'DEBUG 模型请求调用工具' }],

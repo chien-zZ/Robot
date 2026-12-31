@@ -42,9 +42,10 @@ export async function standaloneWebAnswer(store, settings, question, { session, 
   const assertAccess = () => viewer?.assertLive();
   let answer;
   try {
+    // This standalone channel has no ordinary tool session. Keep Web review for knowledge answers.
     answer = await store.answer(settings, question, history, undefined, {
       includeKnowledge: true, outputFormat, independentReview, assertAccess,
-      turn: turn && { ...turn, delta: undefined, correct: undefined }, signal: modelSignal, calendar, modelSession, webReply: true,
+      turn: turn && { ...turn, delta: undefined, correct: undefined }, signal: modelSignal, calendar, modelSession, webReply: knowledge,
       generationBudget: budget,
     });
   } catch (error) {

@@ -34,6 +34,5 @@ export async function assertTemporaryAccount(db, id, version) {
 
 export function interviewReplySettings(settings, viewer, id) {
   if (!viewer?.temporary || !settings) return settings;
-  return { ...settings, interviewAccountId: id, systemPrompt: '', webSearch: false,
-    ...(Array.isArray(settings.pool) && { pool: settings.pool.map(candidate => ({ ...candidate, webSearch: false })) }) };
+  return { ...settings, interviewAccountId: id, systemPrompt: '' };
 }

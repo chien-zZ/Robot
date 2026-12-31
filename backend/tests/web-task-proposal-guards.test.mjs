@@ -70,7 +70,7 @@ function scenario(t, protocol) {
     const active = () => ({ graph, checkpoint, goal, inputs: {}, signal: turn.signal, deadline: turn.deadline });
     const tasks = { actions: true, pending: () => [], open(value) { graph = structuredClone(value); return active(); },
       adopt: () => ({ ...active(), approvedStep: cards.at(-1).step.id }) };
-    return model.answer(goal, [], undefined, { webSearch: true, tasks, actionDecision: Boolean(graph), signal: turn.signal,
+    return model.answer(goal, [], undefined, { webReply: true, tasks, actionDecision: Boolean(graph), signal: turn.signal,
       turn: {}, onTaskPlan() {}, localToolRegistrations: tools });
   };
   return { run, calls, writes, cards, attempts };

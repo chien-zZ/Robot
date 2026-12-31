@@ -5,7 +5,7 @@ import { calculateToolName } from '../calculator.mjs';
 import { createCooldownStore } from '../model-pool.mjs';
 import { responder } from '../reply.mjs';
 import { taskPlanName } from '../task-plan.mjs';
-import { finishRecoveryPost } from '../eval/f3-diagnostics.mjs';
+import { pilotObservers, score } from '../eval/f3-pilot.mjs';
 import { guardedFetch, providerConfig } from '../eval/f3-guard.mjs';
 import { durableReview, packet, reply } from './knowledge-handoff-fixture.mjs';
 
@@ -27,14 +27,33 @@ function scripted(t, protocol, post, { recoveryTurn, reasoningEffort } = {}) {
   }));
   const run = responder({ reply }, { pool: [{ ...config, reasoningEffort }] });
   return { row, answer: (text, history, rules, options) => run(text, history, rules, {
-    ...options, onModelExecution(execution) {
-      assert.ok(row.activePost);
-      Object.assign(row.activePost, execution);
-      finishRecoveryPost(row.activePost, execution.status);
-      delete row.activePost;
-    },
+    ...options, ...pilotObservers(row),
   }) };
 }
+
+test('pilot records a rejected stream operation without retaining its arguments or response body', async t => {
+  const { row, answer } = scripted(t, 'responses', () => {
+    const frames = [
+      { type: 'response.mcp_call_arguments.delta', output_index: 1, delta: privateText },
+      { type: 'response.completed', response: { status: 'completed', output: [
+        { type: 'message', content: [{ type: 'output_text', text: privateText }] },
+      ] } },
+    ];
+    return new Response(frames.map(item => 'data: ' + JSON.stringify(item) + '\n\n').join(''), {
+      headers: { 'Content-Type': 'text/event-stream' },
+    });
+  });
+  assert.equal(await answer(question, [], undefined, { webReply: true, turn: {} }), '本轮工具调用未完成，请重试。');
+  assert.deepEqual(row.posts.map(post => post.unsupportedOperation), [true]);
+  assert.doesNotMatch(JSON.stringify(row), /private-provider-text|synthetic-key/u);
+  const successful = { ...row, status: 'completed', savedOnce: true, audit: ['ALLOW'], firstProgressMs: 1, approvedBodyMs: 2,
+    failures: [], executions: [], requests: [], planStages: [], finalAnswer: '欢迎' };
+  const rate = posts => score({ ...successful, posts }, { id: 'welcome' });
+  assert.equal(rate(row.posts), 'unsupported_operation');
+  assert.equal(rate([{ status: 'received' }]), 'evidence_incomplete');
+  assert.equal(rate([]), 'evidence_incomplete');
+  assert.equal(rate([{ status: 'received', unsupportedOperation: false }]), 'goal_met');
+});
 
 test('Chat retries a recognized tool rejection once and records only allowed rejection metadata', async t => {
   const { row, answer } = scripted(t, 'chat', (body, index) => {
@@ -46,12 +65,13 @@ test('Chat retries a recognized tool rejection once and records only allowed rej
     assert.equal(body.messages.some(message => message.role === 'tool'), false);
     return packet('chat', '当前无法核对算式。');
   });
-  const result = await answer(question, [], undefined, { webSearch: true, turn: {}, onTaskPlan: assert.fail });
+  const result = await answer(question, [], undefined, { webReply: true, turn: {}, onTaskPlan: assert.fail });
   assert.equal(result, '当前无法核对算式。');
   assert.deepEqual(row.posts[0].chatFields, ['model', 'messages', 'tools', 'stream']);
   assert.deepEqual(row.posts[0].chatRejection, { code: 'unsupported_parameter', param: 'tools' });
   assert.deepEqual(row.posts.map(post => post.http), [400, 200]);
   assert.deepEqual(row.posts[1].offers, []);
+  assert.equal(row.posts[1].unsupportedOperation, false);
   assert.deepEqual(row.wireBlocks, []);
   assert.doesNotMatch(JSON.stringify(row), /private-provider-text|synthetic-key|37\*24/u);
 });
@@ -62,7 +82,7 @@ for (const param of ['reasoning_effort', privateText]) {
       assert.equal(body.reasoning_effort, 'low');
       return Response.json({ error: { code: privateText, param, message: privateText } }, { status: 400 });
     }, { reasoningEffort: 'low' });
-    await assert.rejects(answer(question, [], undefined, { webSearch: true, turn: {}, onTaskPlan: assert.fail }), /HTTP 400/u);
+    await assert.rejects(answer(question, [], undefined, { webReply: true, turn: {}, onTaskPlan: assert.fail }), /HTTP 400/u);
     assert.equal(row.posts.length, 1);
     assert.deepEqual(row.posts[0].chatRejection, { code: null, param: param === privateText ? null : param });
     assert.equal(row.posts[0].reasoningStatus, param === privateText ? 'unconfirmed' : 'unsupported');
@@ -73,7 +93,7 @@ for (const param of ['reasoning_effort', privateText]) {
 
 test('Chat keeps a non-JSON 400 opaque and does not retry it', async t => {
   const { row, answer } = scripted(t, 'chat', () => new Response(privateText, { status: 400 }));
-  await assert.rejects(answer(question, [], undefined, { webSearch: true, turn: {} }), /HTTP 400/u);
+  await assert.rejects(answer(question, [], undefined, { webReply: true, turn: {} }), /HTTP 400/u);
   assert.deepEqual(row.posts.map(post => post.http), [400]);
   assert.equal(row.posts[0].chatRejection, undefined);
   assert.doesNotMatch(JSON.stringify(row), /private-provider-text/u);
@@ -115,7 +135,7 @@ test('a configured Responses candidate applies each wire rule to its actual POST
     return packet('chat', '已核对。');
   });
   const answer = responder({ reply }, { pool: [{ ...target, protocol: 'responses' }] });
-  assert.equal(await answer('请核对。', [], undefined, { webSearch: true, turn: {}, onModelExecution: e => execution.push(e) }), '已核对。');
+  assert.equal(await answer('请核对。', [], undefined, { webReply: true, turn: {}, onModelExecution: e => execution.push(e) }), '已核对。');
   assert.deepEqual(posts.map(({ url }) => url), [target.base + '/responses', target.base + '/chat/completions']);
   assert.deepEqual(posts[0].data.reasoning, { effort: 'none' });
   assert.equal(Object.hasOwn(posts[0].data, 'reasoning_effort'), false);

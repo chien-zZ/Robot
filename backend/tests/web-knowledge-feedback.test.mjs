@@ -251,8 +251,7 @@ test('Responses requests encrypted reasoning only during calculation and replays
   const traffic = fixture(t, 'responses', { evidence: async () => passages([quote]), validateEvidence: async () => true }, (body, index) => {
     assert.equal(body.store, false);
     if (index === 0) {
-      assert.ok(body.include.includes('web_search_call.action.sources'));
-      assert.ok(body.include.includes(include));
+      assert.deepEqual(body.include, [include]);
       return withReasoning(packet('responses', '', [call], noStream), reasoning[0], true);
     }
     if (index === 1) {
@@ -269,7 +268,7 @@ test('Responses requests encrypted reasoning only during calculation and replays
     }
     assert.equal(index, 3);
     return mixed.audit(JSON.parse(body.input.at(-1).content));
-  }, true);
+  });
   const job = durableReview(t, traffic.answer, { policy: { generationRequests: 3 } });
   await job.ask(composition.question);
   assert.equal(traffic.count(), 4);

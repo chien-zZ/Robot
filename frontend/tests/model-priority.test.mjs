@@ -36,7 +36,7 @@ function cardSnapshot(card) {
     base: card.querySelector('input[data-field="base"]').value,
     model: card.querySelector('input[data-field="model"]').value,
     protocol: card.querySelector('select[data-field="protocol"]').value,
-    webSearch: card.querySelector('.pool-capability input[type=checkbox]').checked,
+    reasoningEffort: card.querySelector('select[data-field=reasoningEffort]').value,
     ttft: card.querySelector('input[data-field="ttftTimeoutMs"]').value,
     apiKey: card.querySelector('input[data-field="apiKey"]').value,
     keyPlaceholder: card.querySelector('input[data-field="apiKey"]').placeholder,
@@ -51,15 +51,15 @@ function sampleThreePool() {
   return [
     {
       id: 'primary', label: '主模型', base: 'https://a.test/v1', model: 'gpt-4.1',
-      protocol: 'responses', webSearch: true, enabled: true, ttftTimeoutMs: 12000, secret: 'sec-a',
+      protocol: 'responses', reasoningEffort: 'high', enabled: true, ttftTimeoutMs: 12000, secret: 'sec-a',
     },
     {
       id: 'cand-b', label: '备选模型 1', base: 'https://b.test/v1', model: 'deepseek-chat',
-      protocol: 'chat', webSearch: false, enabled: true, ttftTimeoutMs: 18000, secret: 'sec-b',
+      protocol: 'chat', reasoningEffort: 'low', enabled: true, ttftTimeoutMs: 18000, secret: 'sec-b',
     },
     {
       id: 'cand-c', label: '公司备用网关', base: 'https://c.test/v1', model: 'qwen-plus',
-      protocol: 'responses', webSearch: false, enabled: true, ttftTimeoutMs: 25000, secret: 'sec-c',
+      protocol: 'responses', enabled: true, ttftTimeoutMs: 25000, secret: 'sec-c',
     },
   ];
 }
@@ -99,7 +99,7 @@ function createFakeModelBackend(initialPool) {
           base: item.base,
           model: item.model,
           protocol: item.protocol,
-          webSearch: item.protocol === 'responses' && Boolean(item.webSearch),
+          reasoningEffort: item.reasoningEffort,
           enabled: item.enabled !== false,
           ...(item.ttftTimeoutMs !== undefined ? { ttftTimeoutMs: item.ttftTimeoutMs } : {}),
           secret: item.apiKey || prev?.secret || '',
@@ -134,13 +134,13 @@ test('主用下移与备选上移均交换完整配置与角色，并保持焦�
   assert.deepEqual(afterDown[0], {
     id: 'cand-b', enabled: true, rank: '#1 主用', role: 'primary', primary: true,
     title: 'deepseek-chat', label: '', base: 'https://b.test/v1', model: 'deepseek-chat',
-    protocol: 'chat', webSearch: false, ttft: '18000', apiKey: 'draft-key-b',
+    protocol: 'chat', reasoningEffort: 'low', ttft: '18000', apiKey: 'draft-key-b',
     keyPlaceholder: '已配置 · 留空沿用当前密钥',
   });
   assert.deepEqual(afterDown[1], {
     id: 'primary', enabled: true, rank: '#2 备选', role: 'backup', primary: false,
     title: 'gpt-4.1', label: '', base: 'https://a.test/v1', model: 'gpt-4.1',
-    protocol: 'responses', webSearch: true, ttft: '12000', apiKey: '',
+    protocol: 'responses', reasoningEffort: 'high', ttft: '12000', apiKey: '',
     keyPlaceholder: '已配置 · 留空沿用当前密钥',
   });
   assert.equal(document.activeElement, ui.view.querySelector('.pool-card[data-id="primary"] button[data-move="down"]'));
@@ -170,6 +170,7 @@ test('换序后保存并重载持久化 B,A,C 顺序、ID、密钥绑定与自�
   await tick();
 
   assert.deepEqual(backend.savedRequests.at(-1).pool.map(item => item.id), ['cand-b', 'primary', 'cand-c']);
+  for (const item of backend.savedRequests.at(-1).pool) assert.equal(Object.hasOwn(item, 'webSearch'), false);
   assert.deepEqual(backend.getState().pool.map(item => [item.id, item.label, item.secret]), [
     ['cand-b', 'deepseek-chat', 'draft-key-b'],
     ['primary', 'gpt-4.1', 'sec-a'],
@@ -179,10 +180,10 @@ test('换序后保存并重载持久化 B,A,C 顺序、ID、密钥绑定与自�
   ui.view.replaceChildren();
   await model(ui);
   const reloaded = readCards(ui.view);
-  assert.deepEqual(reloaded.map(c => [c.id, c.rank, c.title, c.label, c.base, c.model, c.protocol, c.webSearch]), [
-    ['cand-b', '#1 主用', 'deepseek-chat', '', 'https://b.test/v1', 'deepseek-chat', 'chat', false],
-    ['primary', '#2 备选', 'gpt-4.1', '', 'https://a.test/v1', 'gpt-4.1', 'responses', true],
-    ['cand-c', '#3 备选', '公司备用网关', '公司备用网关', 'https://c.test/v1', 'qwen-plus', 'responses', false],
+  assert.deepEqual(reloaded.map(c => [c.id, c.rank, c.title, c.label, c.base, c.model, c.protocol, c.reasoningEffort]), [
+    ['cand-b', '#1 主用', 'deepseek-chat', '', 'https://b.test/v1', 'deepseek-chat', 'chat', 'low'],
+    ['primary', '#2 备选', 'gpt-4.1', '', 'https://a.test/v1', 'gpt-4.1', 'responses', 'high'],
+    ['cand-c', '#3 备选', '公司备用网关', '公司备用网关', 'https://c.test/v1', 'qwen-plus', 'responses', 'none'],
   ]);
   for (const card of reloaded) {
     assert.match(card.keyPlaceholder, /已配置/);
@@ -195,19 +196,19 @@ test('仅清除旧生成默认名（主模型与备选模型 1–9）及模型�
   const backend = createFakeModelBackend([
     {
       id: 'cand-1', label: '备选模型 42', base: 'https://a.test/v1', model: 'gpt-4.1',
-      protocol: 'responses', webSearch: true, enabled: true, secret: 'sec-1',
+      protocol: 'responses', enabled: true, secret: 'sec-1',
     },
     {
       id: 'cand-2', label: '备选模型 01', base: 'https://b.test/v1', model: 'deepseek-chat',
-      protocol: 'chat', webSearch: false, enabled: true, secret: 'sec-2',
+      protocol: 'chat', enabled: true, secret: 'sec-2',
     },
     {
       id: 'cand-3', label: '备选模型 9', base: 'https://c.test/v1', model: 'qwen-plus',
-      protocol: 'chat', webSearch: false, enabled: true, secret: 'sec-3',
+      protocol: 'chat', enabled: true, secret: 'sec-3',
     },
     {
       id: 'cand-4', label: 'glm-4.5', base: 'https://d.test/v1', model: 'glm-4.5',
-      protocol: 'chat', webSearch: false, enabled: true, secret: 'sec-4',
+      protocol: 'chat', enabled: true, secret: 'sec-4',
     },
   ]);
   globalThis.fetch = backend.fetchImpl;
@@ -249,11 +250,11 @@ test('新建与旧单模型回填不预填主/备默认备注，且停用首位�
   const backend = createFakeModelBackend([
     {
       id: 'cand-a', label: '主用 Responses', base: 'https://a.test/v1', model: 'gpt-4.1',
-      protocol: 'responses', webSearch: true, enabled: false, secret: 'sec-a',
+      protocol: 'responses', enabled: false, secret: 'sec-a',
     },
     {
       id: 'cand-b', label: '备选模型 2', base: 'https://b.test/v1', model: 'deepseek-chat',
-      protocol: 'chat', webSearch: false, enabled: true, secret: 'sec-b',
+      protocol: 'chat', enabled: true, secret: 'sec-b',
     },
   ]);
   globalThis.fetch = backend.fetchImpl;

@@ -182,6 +182,10 @@ function renderCardBody(item, index, nameText, onFieldEdit, onBaseChange) {
     protoSelect.append(opt);
   }
   protoSelect.value = item.protocol;
+  protoSelect.onchange = () => {
+    item.protocol = protoSelect.value;
+    onFieldEdit(item, 'protocol');
+  };
   addField('接口协议', protoSelect, 'protocol');
   enhanceSelect(protoSelect, { guardStationaryPointer: true });
   const baseInput = addField('Base URL', makeInput('url', item.base, 'https://api.example.com/v1'), 'base', 'pool-span-4');
@@ -212,13 +216,11 @@ function renderCardBody(item, index, nameText, onFieldEdit, onBaseChange) {
     item.apiKey = keyInput.value;
     onFieldEdit(item, 'apiKey');
   };
-  return { grid, protoSelect };
+  return grid;
 }
 
-function renderCardCapabilities(item, index, protoSelect, handlers) {
-  const capability = el('div', null, 'pool-capability');
-
-  const reasoningBox = el('div', null, 'pool-capability-item pool-reasoning-box');
+function renderReasoning(item, index, onFieldEdit) {
+  const reasoningBox = el('div', null, 'pool-reasoning-box');
   const reasoningLabel = el('label', '推理强度');
   const reasoningSelect = el('select');
   reasoningSelect.dataset.field = 'reasoningEffort';
@@ -238,42 +240,12 @@ function renderCardCapabilities(item, index, protoSelect, handlers) {
   reasoningSelect.onchange = () => {
     item.reasoningEffort = reasoningSelect.value;
     syncReasoningHint();
-    handlers.clearFieldError(item, 'reasoningEffort');
+    onFieldEdit(item, 'reasoningEffort');
   };
   syncReasoningHint();
   reasoningBox.append(reasoningLabel, reasoningHint);
 
-  const searchBox = el('div', null, 'pool-capability-item pool-search-box');
-  const searchSwitch = makeSwitch('支持内置联网搜索', item.webSearch, checked => {
-    item.webSearch = checked;
-    handlers.clearFieldError(item, 'webSearch');
-  }, `候选 ${index + 1} 内置联网搜索`);
-  const searchHint = el('small');
-  const syncProtocol = () => {
-    const canSearch = handlers.role !== 'review' && item.protocol === 'responses';
-    if (!canSearch) {
-      item.webSearch = false;
-      searchSwitch.box.checked = false;
-    }
-    searchSwitch.box.disabled = !canSearch;
-    if (handlers.role === 'review') {
-      searchHint.textContent = '审核只核对已有材料，不联网搜索或调用工具。';
-      return;
-    }
-    searchHint.textContent = canSearch
-      ? '开启后将通过 Responses API 调用上游 web_search；本地工具在两种协议下均可用。'
-      : '仅 Responses API 支持内置联网搜索；取时、读网页、计算和提醒工具仍可用。';
-  };
-  protoSelect.onchange = () => {
-    item.protocol = protoSelect.value;
-    syncProtocol();
-    handlers.clearFieldError(item, 'protocol');
-  };
-  syncProtocol();
-  searchBox.append(searchSwitch.wrap, searchHint);
-
-  capability.append(reasoningBox, searchBox);
-  return { capability, syncReasoningHint };
+  return { reasoningBox, syncReasoningHint };
 }
 
 export function renderCandidateCard(item, index, total, primaryId, handlers) {
@@ -281,12 +253,8 @@ export function renderCandidateCard(item, index, total, primaryId, handlers) {
   card.dataset.id = item.id;
   card.dataset.enabled = String(item.enabled);
   const { head, nameText } = renderCardHeader(item, index, total, primaryId, handlers);
-  let updateHint = () => {};
-  const { grid, protoSelect } = renderCardBody(
-    item, index, nameText, handlers.clearFieldError, () => updateHint(),
-  );
-  const { capability, syncReasoningHint } = renderCardCapabilities(item, index, protoSelect, handlers);
-  updateHint = syncReasoningHint;
+  const { reasoningBox, syncReasoningHint } = renderReasoning(item, index, handlers.clearFieldError);
+  const grid = renderCardBody(item, index, nameText, handlers.clearFieldError, syncReasoningHint);
 
   const statusLine = el('p', item.statusText, 'pool-card-status');
   statusLine.id = `pool-status-${item.id}`;
@@ -296,7 +264,7 @@ export function renderCandidateCard(item, index, total, primaryId, handlers) {
   const reportBox = el('div', null, 'pool-test-report');
   renderTestReport(reportBox, item.testReport);
 
-  card.append(head, grid, capability, statusLine, reportBox);
+  card.append(head, grid, reasoningBox, statusLine, reportBox);
   if (item.invalidField) {
     const raw = card.querySelector(`[data-field="${item.invalidField}"]`);
     const target = raw?.tagName === 'SELECT' ? (raw.parentElement?.querySelector('.select-trigger') ?? raw) : raw;

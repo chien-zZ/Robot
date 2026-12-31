@@ -4,7 +4,7 @@ import test from 'node:test';
 import { safetyNotice } from '../model-adapter.mjs';
 import { responder } from '../reply.mjs';
 import { reviewReply } from '../reply-review.mjs';
-import { durableReview, fixture, packet, reply } from './knowledge-handoff-fixture.mjs';
+import { durableReview, fixture, lookupFixture, packet, reply } from './knowledge-handoff-fixture.mjs';
 
 const question = '育苗托盘在哪里清洗？';
 const draft = '托盘请在西侧水槽清洗。';
@@ -107,13 +107,13 @@ test('the ordinary non-Web reviewer can still rewrite and re-audit a policy veto
 
 for (const stage of ['audit', 'reaudit']) {
   for (const protocol of ['chat', 'responses']) {
-    test(`${protocol} malformed Web search ${stage} withholds the answer`, async t => {
+    test(`${protocol} malformed Web tool ${stage} withholds the answer`, async t => {
       const upstream = 'https://search-audit.model.test';
-      const source = 'https://public.example.test/notice';
       const fact = '开放时间为上午九点。';
       const input = '请查公告中的开放时间。';
-      const invalid = stage === 'audit' ? 1 : 3;
-      const verdict = evidence => verdictText(evidence, evidence === 'SUPPORTED' ? ['S1'] : []);
+      const lookup = lookupFixture(t, { fact });
+      const invalid = stage === 'audit' ? 2 : 4;
+      const verdict = evidence => verdictText(evidence, evidence === 'SUPPORTED' ? ['R1'] : []);
       let calls = 0;
       t.mock.method(globalThis, 'fetch', async url => {
         const index = calls++;
@@ -124,17 +124,17 @@ for (const stage of ['audit', 'reaudit']) {
         assert.equal(url, upstream + '/responses');
         if (index === invalid) return protocol === 'chat' ? Response.json({}, { status: 404 })
           : verdictPacket('responses', verdict('SUPPORTED'), 'tool proposal');
-        if (index === 0) return packet('responses', stage === 'audit' ? `${fact}[S1]` : '开放时间为下午三点。', [], {
-          annotations: [{ type: 'url_citation', url: source, title: '公告', snippet: fact }],
-        });
-        if (index === 1) return packet('responses', verdict('CONTRADICTED'), [], noStream);
-        assert.equal(index, 2);
-        return packet('responses', `${fact}[S1]`, [], noStream);
+        if (!index) return packet('responses', '', [lookup.call]);
+        if (index === 1) return packet('responses', stage === 'audit' ? fact : '开放时间为下午三点。');
+        if (index === 2) return packet('responses', verdict('CONTRADICTED'), [], noStream);
+        assert.equal(index, 3);
+        return packet('responses', fact, [], noStream);
       });
-      const answer = responder({ reply }, { pool: [{ id: 'primary', base: upstream, model: 'fixture', protocol: 'responses', webSearch: true }] });
-      const job = durableReview(t, answer, { viewer: null });
+      const answer = responder({ reply }, { pool: [{ id: 'primary', base: upstream, model: 'fixture', protocol: 'responses' }] });
+      const job = durableReview(t, answer, { viewer: null, mcp: lookup.mcp });
       await assert.rejects(job.ask(input), /审核服务暂时不可用/u);
-      assert.deepEqual(job.events, [['step', '已检索到 1 条资料']]);
+      assert.deepEqual(job.events, []);
+      assert.equal(lookup.execute.mock.callCount(), 1);
       assert.deepEqual(job.saved, []);
       assert.equal(calls, invalid + (protocol === 'chat' ? 2 : 1));
     });

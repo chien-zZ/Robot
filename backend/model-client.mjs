@@ -14,14 +14,13 @@ export function createPoolClient({ pool, secrets, session, signal, cooldown, now
   const postCandidate = candidatePoster({ secrets, session, ...dispatch });
   return {
     role: dispatch.role,
-    pool,
     session,
     postCandidate,
-    select(runCandidate, { stream = false, candidates = pool, signal: requestSignal = signal, maxAttempts }) {
+    select(runCandidate, { stream = false, signal: requestSignal = signal, maxAttempts }) {
       requestSignal.throwIfAborted();
-      if (session.pinned && !candidates.some(c => c.id === session.candidate?.id)) return Promise.resolve(null);
-      if (!candidates.length) return Promise.resolve(null);
-      return executeWithPool({ pool: candidates, session, parentSignal: requestSignal, cooldown, now, stream, runCandidate, maxAttempts });
+      if (session.pinned && !pool.some(c => c.id === session.candidate?.id)) return Promise.resolve(null);
+      if (!pool.length) return Promise.resolve(null);
+      return executeWithPool({ pool, session, parentSignal: requestSignal, cooldown, now, stream, runCandidate, maxAttempts });
     },
     postPinned(candidate, path, body, purpose, { stream = false, signal: requestSignal = signal, protocolFallback, validateEvidence } = {}) {
       requestSignal.throwIfAborted();
@@ -80,6 +79,7 @@ export async function runPlainCompletion(client, system, messages, purpose, { tu
           result.parsed.finishReason !== (result.parsed.protocol === 'chat' ? 'stop' : 'completed'))) {
         throw Error(purpose === 'travel_plan' ? '差旅计划回复格式无效' : '网页意图回复格式无效');
       }
+      if (result.parsed.invalidToolCalls || result.parsed.toolCalls.length || result.parsed.taskProposal) throw Error('模型回复含未提供的工具调用');
       if (!result.parsed.text) throw Error('模型回复为空');
       return result.parsed.text.slice(0, answerLimit);
     }, { stream }),

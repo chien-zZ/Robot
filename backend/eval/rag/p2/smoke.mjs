@@ -4,7 +4,7 @@ import { sourceList } from './evidence.mjs';
 
 export function smokeConfig(protocol = 'chat') {
   return {
-    candidate: { base: 'https://synthetic.invalid', model: 'offline', webSearch: false, protocol },
+    candidate: { base: 'https://synthetic.invalid', model: 'offline', protocol },
     pin: { protocol, simulated: true },
     simulate({ row, item }, body, material, call) {
       const send = (text, calls = []) => packet(protocol, text, calls, { stream: call.stream });

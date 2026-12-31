@@ -21,7 +21,7 @@ for (const protocol of ['responses', 'chat']) {
       return packet(protocol, '', [{ name, id: 'round-' + round++, args: '{}' }], { stream: false });
     });
     const answer = responder({ reply: { mode: 'model' } }, { base: 'https://model.test', model: 'synthetic', protocol });
-    assert.equal(await answer('查询样例', [], undefined, { webSearch: true, localToolRegistrations: [registration] }),
+    assert.equal(await answer('查询样例', [], undefined, { webReply: true, localToolRegistrations: [registration] }),
       '本轮工具调用未完成，请重试。');
     assert.equal(post.mock.callCount(), 2);
     assert.equal(run.mock.callCount(), 1);
@@ -32,7 +32,7 @@ for (const protocol of ['responses', 'chat']) {
     const run = t.mock.fn(assert.fail);
     const answer = responder({ reply: { mode: 'model' } }, { base: 'https://model.test', model: 'synthetic', protocol });
     for (const request of ['帮我安排下次维护提醒。', '请安排一次复查提醒。']) {
-      assert.match(await answer(request, [], undefined, { webSearch: true, reminderSession: { run } }), /什么时候提醒/u);
+      assert.match(await answer(request, [], undefined, { webReply: true, reminderSession: { run } }), /什么时候提醒/u);
       assert.equal(turnTools(request, { reminderSession: { run } }).offer('create_reminder'), undefined);
     }
     assert.equal(post.mock.callCount(), 0);

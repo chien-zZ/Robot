@@ -142,7 +142,7 @@ function session(t, protocol, verdict, hostile, caption = summary, reference = f
     return packet(protocol, verdict, [], { stream: false });
   });
   const run = (actionDecision = false) => model.answer(question, [], undefined, {
-    webSearch: true, tasks, calendar, actionDecision, turn: { delta: assert.fail }, signal: turn.signal,
+    webReply: true, tasks, calendar, actionDecision, turn: { delta: assert.fail }, signal: turn.signal,
     localToolRegistrations: registrations, onTaskPlan() {}, mcpTurn: { offers: [action], validateProposal() {} },
   });
   return { run, reads, runs, cards };
