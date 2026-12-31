@@ -298,7 +298,11 @@ test('真实管理端与对话端登录页均集成无文字全息卡，切换�
     document.querySelector('#auth-password').value = 'valid-pass-123!';
     document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
     await tick();
-    assert.equal(document.querySelector('#login').hidden, true, `${entry.name}: login hidden after sign-in`);
+    if (entry.name === 'chat') {
+      assert.equal(document.querySelector('#login').hidden, true, `${entry.name}: login hidden after sign-in`);
+    } else {
+      assert.match(document.querySelector('#login-title').textContent, /当前账号已登录/, `${entry.name}: shows signed-in notice without chatUrl`);
+    }
     assert.equal(document.querySelectorAll('.holo-stage').length, 0, `${entry.name}: card unmounted after leaving login`);
 
     // Logout remounts cleanly with exactly one card

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
-  DEFAULTS, LIMIT_BOUNDS, deferred, json, makeServer, mountAdmin, tick,
+  DEFAULT_OAUTH_HOURS, DEFAULTS, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, json, makeServer, mountAdmin, tick,
 } from './mcp-helpers.mjs';
 
 const SAMPLE_POOL = [
@@ -36,7 +37,11 @@ function createFullAdminFetch(overrides = {}) {
       return json({
         servers: [makeServer({ id: 'srv-1', name: '内部检索' })],
         defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+        oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
       });
+    }
+    if (url === '/api/admin/session-policy') {
+      return json({ hours: 168, options: OAUTH_HOUR_OPTIONS });
     }
     if (url === '/api/mcp/srv-1/tools') return json({ tools: [] });
     if (url === '/api/mcp/srv-1/metrics') return json({ records: [] });
@@ -419,8 +424,11 @@ test('各路由刷新控件均有明确作用目标并随上下文停靠，错�
       }),
       '/api/mcp': async () => {
         if (mcpMode === 'error') return json({ message: 'MCP 注册表故障' }, 503);
-        if (mcpMode === 'empty') return json({ servers: [], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
-        return json({ servers: [makeServer({ id: 'srv-1', name: '内部检索' })], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+        const list = mcpMode === 'empty' ? [] : [makeServer({ id: 'srv-1', name: '内部检索' })];
+        return json({
+          servers: list, defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+          oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+        });
       },
       '/api/smtp': async () => (smtpFail ? json({ message: '发信配置读取失败' }, 503) : json({ enabled: false })),
       '/api/traces?': async () => (traceFail ? json({ message: '追踪查询失败' }, 503) : json({ rows: [], next: null })),

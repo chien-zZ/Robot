@@ -393,7 +393,7 @@ test('disabled recovery, snapshot parsing, stale 409 retry, and travel controlle
   }
 });
 
-async function runLoginTransition({ initialCfg, loginCfg, role = 'user' }) {
+async function runLoginTransition({ initialCfg, loginCfg, role = 'user', openAdminMenu = false }) {
   const dom = createChatDom('http://127.0.0.1:9090/');
   const { window } = dom;
   const { document } = window;
@@ -420,11 +420,20 @@ async function runLoginTransition({ initialCfg, loginCfg, role = 'user' }) {
     document.querySelector('#credentials').dispatchEvent(new window.Event('submit', { cancelable: true }));
     await tick();
     await tick();
+    const initialNavigated = [...navigated];
+    if (openAdminMenu) {
+      document.querySelector('.chat-account-trigger')?.click();
+      await tick();
+      const adminItem = [...document.querySelectorAll('.account-dropdown-item')].find(el => el.textContent.includes('管理后台'));
+      adminItem?.click();
+      await tick();
+    }
     return {
       cfgReads,
       loaderCalls,
       hasApprovals: Boolean(document.querySelector('.travel-approvals-trigger')),
-      navigated,
+      navigated: initialNavigated,
+      menuNavigated: navigated.slice(initialNavigated.length),
       travelCalls: seenUrls.filter(url => TRAVEL_URL_RE.test(url)),
     };
   } finally {
@@ -456,8 +465,12 @@ test('login refreshes travelDemo on state transitions, fails closed with safe na
     initialCfg: () => json({ ...nav, travelDemo: true }),
     loginCfg: () => json({ message: 'unavailable' }, 503),
     role: 'admin',
+    openAdminMenu: true,
   });
-  assert.deepEqual(failedAdmin.navigated, [nav.adminUrl]);
+  assert.deepEqual(
+    [failedAdmin.cfgReads, failedAdmin.loaderCalls, failedAdmin.hasApprovals, failedAdmin.travelCalls, failedAdmin.navigated, failedAdmin.menuNavigated],
+    [2, 0, false, [], [], [nav.adminUrl]],
+  );
 
   let freshCfgReads = 0;
   const dom = createChatDom('http://127.0.0.1:9090/');

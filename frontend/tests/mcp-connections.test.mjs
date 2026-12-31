@@ -582,3 +582,36 @@ test('Invalid grant lists, service failure and network loss have distinct safe f
     assert.deepEqual(reads, Array(6).fill('GET'));
   });
 });
+
+test('Personal grant reload distinguishes 503 MCP_OAUTH_RETRY from rejected credentials and generic 503 and recovers on retry', async () => {
+  const reads = [];
+  const responses = [
+    json({ message: 'raw-oauth-detail', code: 'MCP_OAUTH_RETRY', retryable: true }, 503),
+    json({ accountId: 'u1', servers: [{ ...server, connected: true, expiresAt: '2099-01-01T00:00:00Z' }] }),
+    json({ accountId: 'u1', servers: [{ ...server, connected: false, expiresAt: '2000-01-01T00:00:00Z' }] }),
+    json({ message: 'raw-generic-503' }, 503),
+  ];
+  const fetch = async (url, init) => {
+    if (url !== base) return baseAuthResponse(url) || json({}, 404);
+    reads.push(init?.method || 'GET');
+    return responses.shift();
+  };
+  await runChatWorkspace(fetch, callback, async ({ document }) => {
+    const alert = () => document.querySelector('.account-inline-alert')?.textContent || '';
+    assert.match(alert(), /自动续期未完成/);
+    assert.doesNotMatch(alert(), /无法加载授权列表|已失效|raw-oauth-detail/);
+    assert.equal(document.querySelector('.personal-connection'), null);
+
+    await click(document, '重新加载');
+    assert.equal(document.querySelector('.account-inline-alert'), null);
+    assert.match(document.querySelector('.personal-connection').textContent, /已授权/);
+
+    await click(document, '刷新列表');
+    assert.match(document.querySelector('.personal-connection').textContent, /已过期.*个人授权已失效/);
+
+    await click(document, '刷新列表');
+    assert.match(alert(), /无法加载授权列表/);
+    assert.doesNotMatch(alert(), /自动续期|raw-generic-503/);
+    assert.deepEqual(reads, Array(4).fill('GET'));
+  });
+});

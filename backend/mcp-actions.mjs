@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { canonical, externalName, hash, validMcpArguments } from './mcp-catalog.mjs';
 import { approvedOffers, liveOffer } from './mcp-dispatch.mjs';
+import { renewGrants } from './mcp-connections.mjs';
+import { externalNamePattern } from './mcp-tool-name.mjs';
 import { staleAction } from './web-task-actions.mjs';
 import { assertDurableWebAccess } from './web-intent-context.mjs';
 import { toolSuccess } from './tool-result.mjs';
@@ -110,6 +112,13 @@ export function actionAdapter(members, actor, lookup, saved) {
       return toolSuccess(externalName(write.id), data);
     },
   };
+}
+
+// Refresh outside the approval transaction. currentAction still checks every pinned grant and tool revision under lock.
+export async function renewActionGrants(pool, key, actor, proposal) {
+  if (!externalNamePattern.test(proposal.tool) || actor.id !== proposal.accountId || actor.version !== proposal.credentialVersion) return;
+  const toolIds = [proposal.tool.slice('mcp_'.length), ...(proposal.mcpSources ?? []).map(([id]) => id)];
+  await renewGrants(pool, key, actor, { toolIds });
 }
 
 export async function currentAction(db, actor, proposal) {

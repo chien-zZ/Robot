@@ -3197,6 +3197,82 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 影响：推送功能分支并申请合入 main，保持部署设置不变。
 - 遗留：首次并行验收后端超时、前端跨标签页用例失败，串行重跑均通过。合并状态以远端为准。
 
+## 统一登录后的聊天入口
+- 时间：2026-12-31 09:39
+- 分支：feature/chat-first（独立工作树）
+- 基线：本地 main 5a1b8369cd7d2d2db4c7501e8eef85772436cc5a
+- 目标：所有角色完成登录后进入聊天页，按权限提供后台入口。
+- 关键决策：〔已否决〕按角色自动跳转会让新角色重复配置落点。复用会话与菜单，保留已登录 /admin 直达和受限演示入口。
+- 结果：正式管理员菜单可进后台，普通用户直达被拒，保留强制改密。未配置聊天地址时显示提示。
+- 改动文件：frontend/src/{app.js,auth-form.js,auth.js,chat.js,site-header.jsx,temporary-access.js}
+- 改动文件：frontend/tests/{auth,card-preview,chat-first-signin,chat-travel-isolation,model,public-header}.test.mjs
+- 改动文件：README.md、docs/local-console.md、_bmad-output/{forge-chat-first/,plan-chat-first.md}、handoff.md
+- 证据：tmp/delegate/20261231-093321-522990-host-frontend.log，构建及 261 项测试通过。命令及接口结果见计划。
+- 证据：frontend/tmp/chat-first-verify/ 共 12 张，桌面与窄屏已目检，未见新增换行、硬边框或内滚动框。
+- 影响：未修改后端及数据库。使用内存账号数据验证真实 HTTP 登录与管理接口，撤权后返回 403。
+- 回退：在本工作树执行 git apply -R --check tmp/delegate/chat-first-final.patch，核对后去掉 --check 执行。
+- 遗留：未跑真实数据库集成，未部署、提交或推送。
+
+## 同步主分支并提交聊天入口变更
+- 时间：2026-12-31 11:39
+- 分支：feature/chat-first
+- 基线：功能提交 a1d2a43，同步 origin/main 43384f1
+- 目标：按用户要求提交、推送功能分支并向 main 提交 PR。
+- 关键决策：合并远端 main，按时间保留双方交接记录。
+- 结果：合并后前端构建成功，285 项测试全部通过。
+- 改动文件：handoff.md 手动解决追加冲突，其余由 Git 自动合并。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/chat-first-pr-test.log。
+- 影响：仅推送功能分支。回退建议在合入后使用平台回退 PR。
+- 遗留：合入状态以 Gitee 为准。
+
+## 2026-12-31 09:09 登录鉴权统一需求
+- 时间：2026-12-31 09:09
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b（origin/main）
+- 目标：网页会话持久化、在线管理、按应用设置 OAuth 期限。
+- 关键决策：独立工作树，复用现有账号校验与审计，网页登录全局统一，应用分别配置。
+- 结果：完成需求记录和开发计划，等待计划与临时测试库升级授权。
+- 改动文件：_bmad-output/forge-auth-session-policy/{forge-auth-session-policy.md,forge-report.html}、_bmad-output/plan-auth-session-policy.md、handoff.md
+- 证据：git rev-parse HEAD 对应基线，backend/mcp-connections.mjs 第 132 行直接使用提供方期限。
+- 影响：仅规划文件，未改动原工作树业务文件或数据库。
+- 遗留：实现和测试尚未开始，主线不含原工作树的授权续期改动。
+
+## 登录鉴权与个人应用授权
+- 时间：2026-12-31 10:51
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：持久登录、在线状态、强制下线、每个应用的 OAuth 有效期与续期。
+- 关键决策：网页登录默认 168 小时，应用授权默认 720 小时，改动仅影响后续签发。临时通行证保持原样。
+- 结果：后端 27 项、知识库 271 项、前端 289 项通过。修复停用后恢复旧登录、跨进程流、密码修改并发与授权续期。
+- 改动文件：backend/ 会话、账号、MCP、迁移 0028 和 0029、知识库版本及测试，frontend/src/ 与 tests/，docs/local-console.md，计划和本记录。
+- 证据：tmp/delegate/ 下 103911 后端、095357 知识库、105001 前端主机日志，tmp/auth-session-policy-ui/ 截图，tmp/auth-session-policy.diff 完整改动。
+- 影响：首次升级需重新登录。仅在一次性数据库测试迁移。未修改部署环境、全局指纹脚本或审批配置，未提交或推送。
+- 遗留：真实 CRM 续期取决于服务方。浏览器验收使用模拟数据。跨进程活动订阅每 250 毫秒核对一次。回退代码前保留新增数据库记录。
+
+## 登录鉴权分支发布前验收
+- 时间：2026-12-31 11:46
+- 分支：feature/auth-session-policy
+- 基线：43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：同步最新主线，验收后提交并推送功能分支，申请合入 main。
+- 关键决策：远端主线与开发基线一致，无冲突。仅发布功能分支，保留原工作区。
+- 结果：主机串行复验后端 27 项、知识库 271 项、前端构建和 289 项测试均通过。
+- 改动文件：本轮追加 handoff.md，提交范围为前述鉴权实现、测试、迁移、文档与需求记录。
+- 证据：tmp/delegate/pr-20261231-113638-host-{backend,knowledge,frontend}.log 均退出 0。
+- 影响：仅测试库运行迁移，未操作部署库。首次升级需重新登录。
+- 遗留：合并与部署由后续流程处理。
+
+## 同步聊天优先登录与会话管理
+- 时间：2026-12-31 12:18
+- 分支：feature/auth-session-policy
+- 基线：8836b61 合并 origin/main 74e13cf
+- 目标：消除 PR !7 与主线的登录入口冲突。
+- 关键决策：保留主线聊天优先与按角色显示后台入口，同时接回普通账号和临时通行证的会话监测。
+- 结果：前端构建和 293 项测试通过，含身份切换、强制改密和撤权回归。保留双方交接记录。
+- 改动文件：frontend/src/app.js、frontend/src/chat.js、frontend/tests/auth-session-policy.test.mjs、docs/local-console.md、handoff.md，其余来自主线。
+- 证据：cd frontend && npm run build && npm test，退出 0，见 tmp/delegate/20261231-121555-717359-host-frontend.log 与 tmp/auth-session-policy-ui/merge-*.png。
+- 影响：仅更新 PR !7 的源分支，后端与 8836b61 相同，沿用此前主机结果。
+- 遗留：未执行合入主线或部署。
+
 ## MCP 调用权限简化
 - 时间：2026-12-31 12:31 +08:00
 - 分支：feature/mcp-access（独立工作树）
@@ -3211,3 +3287,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/mcp-access-final-*.png、tmp/mcp-access.patch（源代码、测试及文档可反向应用）
 - 影响：无迁移，无服务器改动。旧待确认操作可能因说明变化需重新发起。
 - 遗留：工作区 .venv 直接运行 pytest 时 Docker 管道拒绝访问，12 项环境错误。项目独立主机环境完成全套。
+
+## 同步主线并提交 MCP 调用权限合并请求
+- 时间：2026-12-31 12:58 +08:00
+- 分支：feature/mcp-access
+- 基线：功能提交 5616b61，合入 origin/main 8bfa40c0b927415a65fdafa176c2d9e191e33f51。
+- 目标：提交并推送 MCP 调用权限变更，向 main 发起合并请求。
+- 关键决策：保留主线 OAuth 有效期、双方交接记录及授权保护。个人工作记录、截图和日志仅保留在本机。
+- 结果：前端构建和 296 项测试通过。后端前两次 pytest 各 26 项通过、Node 组超时，独立运行 Node 全量 2524 项通过、3 项跳过。
+- 改动文件：frontend/src/mcp-form.js、frontend/tests/mcp-approval.test.mjs、handoff.md 合并冲突，其他主线变更自动合并。
+- 证据：tmp/pr-serial-build.log、tmp/pr-serial-frontend.log、tmp/pr-mcp-node.log、tmp/pr-mcp-final-pytest.log。
+- 影响：仅发布功能分支、请求合入 main，不执行合并或部署。
+- 遗留：前端委派完成文件修改后遇额度限制，由主机复核差异并执行构建和测试。

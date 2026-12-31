@@ -13,6 +13,14 @@ export function buildStatusTag(status) {
   return el('span', statusText(status), status === 'disabled' ? 'tag tag-disabled' : 'tag active');
 }
 
+export function buildPresenceSummary(item) {
+  const count = Number.isInteger(item?.sessionCount) && item.sessionCount > 0 ? item.sessionCount : 0;
+  const online = item?.online === true;
+  const badge = el('span', online ? '在线' : '离线', online ? 'presence-tag is-online' : 'presence-tag is-offline');
+  const sessions = el('span', count > 0 ? `${count} 个会话` : '无有效会话', count > 0 ? 'presence-sessions has-sessions' : 'presence-sessions');
+  return { badge, sessions, count, online };
+}
+
 export function hasActiveFilters(filters) {
   return Boolean(
     filters.q
@@ -356,7 +364,23 @@ function buildEmailCell(item, { isSelf, copiedId, disabled, handlers }) {
   return emailCell;
 }
 
-function buildActionsCell(item, { disabled, handlers, menuCtrl }) {
+function buildPresenceCell(item) {
+  const cell = el('td', null, 'accounts-presence-cell');
+  const { badge, sessions } = buildPresenceSummary(item);
+  const top = el('div', null, 'accounts-presence-top');
+  top.append(badge, sessions);
+  cell.append(top);
+  if (item.lastActiveAt) {
+    const activeFmt = formatBeijingTimestamp(item.lastActiveAt, { emptyText: '' });
+    const timeEl = el('time', `活跃 ${activeFmt.text}`, 'user-last-active');
+    timeEl.dateTime = item.lastActiveAt;
+    timeEl.title = `最近活跃：${activeFmt.tooltip}`;
+    cell.append(timeEl);
+  }
+  return cell;
+}
+
+function buildActionsCell(item, { isSelf, disabled, handlers, menuCtrl }) {
   const actionsCell = el('td', null, 'accounts-actions-cell');
   const desktopGroup = el('div', null, 'accounts-row-actions is-desktop');
   const roleBtn = button(
@@ -374,7 +398,7 @@ function buildActionsCell(item, { disabled, handlers, menuCtrl }) {
   historyBtn.disabled = Boolean(disabled);
   historyBtn.setAttribute('aria-label', `查看 ${item.email} 的历史记录`);
 
-  const moreBtn = button('', event => menuCtrl.open(event.currentTarget, item, handlers), 'quiet accounts-row-btn accounts-more-btn');
+  const moreBtn = button('', event => menuCtrl.open(event.currentTarget, item, handlers, { isSelf }), 'quiet accounts-row-btn accounts-more-btn');
   moreBtn.dataset.action = 'more';
   moreBtn.dataset.userId = item.id;
   moreBtn.disabled = Boolean(disabled);
@@ -387,7 +411,7 @@ function buildActionsCell(item, { disabled, handlers, menuCtrl }) {
   const narrowGroup = el('div', null, 'accounts-row-actions is-narrow');
   const narrowMenuBtn = button(
     '',
-    event => menuCtrl.open(event.currentTarget, item, handlers, { full: true }),
+    event => menuCtrl.open(event.currentTarget, item, handlers, { full: true, isSelf }),
     'secondary accounts-row-btn accounts-narrow-menu-btn',
   );
   narrowMenuBtn.dataset.action = 'narrow-actions';
@@ -430,8 +454,9 @@ function buildAccountRow(item, { currentAccountId, copiedId, disabled, handlers,
     buildEmailCell(item, { isSelf, copiedId, disabled, handlers }),
     roleCell,
     statusCell,
+    buildPresenceCell(item),
     loginCell,
-    buildActionsCell(item, { disabled, handlers, menuCtrl }),
+    buildActionsCell(item, { isSelf, disabled, handlers, menuCtrl }),
   );
   return tr;
 }
@@ -442,10 +467,13 @@ export function buildAccountsTable({ list, currentAccountId, sort, order, copied
   table.setAttribute('aria-labelledby', 'users-list-title');
   const thead = table.createTHead();
   const headRow = thead.insertRow();
+  const presenceTh = el('th', '在线与会话', 'accounts-presence-col');
+  presenceTh.scope = 'col';
   headRow.append(
     buildSortHeader('email', '电子邮箱', sort, order, disabled, handlers.onSort),
     buildSortHeader('role', '角色', sort, order, disabled, handlers.onSort),
     buildSortHeader('status', '状态', sort, order, disabled, handlers.onSort),
+    presenceTh,
     buildSortHeader('lastLoginAt', '最近登录', sort, order, disabled, handlers.onSort),
   );
   const actionsTh = el('th', '操作', 'accounts-actions-col');

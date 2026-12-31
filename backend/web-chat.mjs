@@ -55,10 +55,9 @@ async function serveAnswer(res, signal, turn, emit, viewer, prepare) {
     }
     const result = await generate();
     signal.throwIfAborted();
-    if (viewer?.temporary) {
-      if (res.destroyed) return;
-      viewer.assertLive();
-    }
+    if (res.destroyed) return;
+    await viewer?.check?.();
+    viewer?.assertLive();
     record('delivery', 'http_response', {}, result);
     if (!turn) return result;
     emit('done', result);
@@ -150,7 +149,7 @@ async function runJob(job, settings, { store, requests, channel, view, makeTurn,
         record('reply', 'ready', {}, result.answer);
         recordJob('completed', ids);
         if (job.transportDisconnected) record('chat.transport', 'disconnected', ids);
-        publish(job, { answer: result.answer, progress: publicProgress(request.attempt, job.progress.current, 'completed') });
+        await publish(job, { answer: result.answer, progress: publicProgress(request.attempt, job.progress.current, 'completed') });
         return;
       }
       if (job.assertKnowledge) throw problem(503, '未能保存经审核的知识库答复。');
@@ -180,9 +179,10 @@ async function runJob(job, settings, { store, requests, channel, view, makeTurn,
 
 function jobStreams(store, channel, requests, view, travelDemo) {
   const jobs = new Map();
-  const { attach, emit, endSubscribers } = jobSubscribers(logDisconnect);
+  const { attach, emit, endSubscribers, checkSubscribers } = jobSubscribers(logDisconnect);
 
-  function publish(job, { answer, progress, travelRequestId }) {
+  async function publish(job, { answer, progress, travelRequestId }) {
+    await checkSubscribers(job);
     job.progress.sync(progress);
     if (job.reviewedDelta && answer && !(job.modelTurn?.signal ?? job.signal).aborted) emit(job, 'delta', { text: answer });
     emit(job, 'done', { answer, ...(travelRequestId && { travelRequestId }), ...(job.taskPlan && { taskPlan: job.taskPlan }),
@@ -258,7 +258,7 @@ function jobStreams(store, channel, requests, view, travelDemo) {
           try {
             await job.mcpDelivery?.();
             if (!job.continuation && !isTravelRequest(job.request)) await job.authority?.assertAccess(undefined, 'completed');
-            publish(job, result);
+            await publish(job, result);
           } catch (error) {
             emit(job, 'error', { message: failureFor(error).message });
           }
@@ -527,20 +527,22 @@ function legacyChat(store, channel, lifecycle) {
     session.expires = now + 1800000;
     let unobserve;
     try {
-      unobserve = viewer?.observe(() => {
-        const failure = viewer.temporary ? viewer.failure() : undefined;
+      unobserve = viewer?.observe(reason => {
+        const failure = viewer.temporary || reason === 'account_revoked' ? viewer.failure() : undefined;
         controller.abort(failure);
         if (res.headersSent && !res.destroyed && !res.writableEnded) {
-          if (failure) res.write(JSON.stringify({ type: 'error', message: failure.message, code: failure.details.code }) + '\n');
+          if (failure) res.write(JSON.stringify({ type: 'error', message: failure.message, code: failure.details?.code }) + '\n');
           res.end();
         }
       });
+      if (unobserve) signal.addEventListener('abort', unobserve, { once: true });
       const result = await traced('web', 'web', traceScope(window), () => serve().finally(release),
         { webAccountId: viewer?.temporary ? id : undefined });
       if (res.headersSent && !res.destroyed && !res.writableEnded) res.end();
       return result;
     } finally {
       res.off('close', close);
+      if (unobserve) signal.removeEventListener('abort', unobserve);
       unobserve?.();
     }
 

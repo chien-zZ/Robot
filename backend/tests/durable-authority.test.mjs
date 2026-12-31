@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { knowledgeToolName, turnTools } from '../assistant-tools.mjs';
+import { accountSession } from '../console-auth.mjs';
 import { scriptedCompletion } from '../eval/general-model.mjs';
 import { responder } from '../reply.mjs';
 import { ReminderService } from '../reminders.mjs';
@@ -91,7 +92,7 @@ for (const change of ['logout', 'expiry', 'credential change']) {
     let observer, cookie;
     try {
       await service.entered;
-      if (change === 'expiry') now += 8 * 60 * 60 * 1000 - 1000;
+      if (change === 'expiry') now += 168 * 60 * 60 * 1000 - 1000;
       cookie = await loginCookie(service.origin);
       observer = await openStream(await service.http(`${path}/resume`, { ndjson: true, cookie }));
       assert.equal((await observer()).type, 'start');
@@ -136,6 +137,32 @@ for (const change of ['logout', 'expiry', 'credential change']) {
     const { request } = await (await service.http(path, { cookie })).json();
     assert.deepEqual([request.status, request.answer], ['completed', terminal.answer]);
     assert.equal(service.modelCalls.length, grounded ? 3 : 2);
+  });
+}
+
+for (const change of ["status='disabled'", 'credential_version=credential_version+1']) {
+  test(`durable stream reports the failed job when polling observes ${change} before completion`, { timeout: 15000 }, async t => {
+    const service = await pausedTurn(t, {});
+    const requestId = randomUUID();
+    const account = await service.auth.require({ headers: { cookie: service.cookies[0] } }, false, false);
+    const body = { lifecycle: 'durable', requestId, question: '请打个招呼。' };
+    const next = await openStream(await service.http('/api/chat', { ndjson: true, body }));
+    assert.equal((await next()).type, 'start');
+    await service.entered;
+    const revoked = Promise.withResolvers();
+    const stop = account[accountSession].observe(revoked.resolve);
+    try {
+      await service.pool.query(`UPDATE console_accounts SET ${change} WHERE id=$1`, [service.accountId]);
+      await revoked.promise;
+      assert.equal((await service.http('/api/me')).status, 401);
+    } finally {
+      stop();
+      service.resume();
+    }
+    assert.deepEqual(await next(), { type: 'error', message: '请登录账号', status: 'failed' });
+    assert.equal(await next(), undefined);
+    const { rows } = await service.pool.query('SELECT status,display_reply FROM web_requests WHERE id=$1', [requestId]);
+    assert.deepEqual(rows, [{ status: 'failed', display_reply: null }]);
   });
 }
 

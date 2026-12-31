@@ -71,7 +71,8 @@ test('the admin listener lists only public account fields, with the current role
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const { users } = await response.json();
-  assert.deepEqual(users.map(({ lastLoginAt, ...fields }) => fields), [admin, user].map(row => ({ ...row, status: 'active' })));
+  assert.deepEqual(users.map(({ lastLoginAt, lastActiveAt, ...fields }) => fields),
+    [admin, user].map(row => ({ ...row, status: 'active', online: true, sessionCount: 1 })));
   for (const { lastLoginAt } of users) assert.equal(new Date(lastLoginAt).toISOString(), lastLoginAt);
   assert.equal((await console.post(path, { role: 'admin' }, cookie)).status, 422);
   assert.equal((await chat.request(path, { cookie })).status, 404);
@@ -249,7 +250,7 @@ test('registration binds identity to a single-use code and management checks the
   const login = await chat.request('/api/login', { method: 'POST', body: member, site: chat.origin.replace('http:', 'https:') });
   assert.equal(login.status, 200);
   const session = login.headers.get('set-cookie');
-  assert.match(session, /^robot_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=28800; Secure$/u);
+  assert.match(session, /^robot_session=[a-f0-9]{64}; HttpOnly; SameSite=Strict; Path=\/; Max-Age=604800; Secure$/u);
   const sessionAccount = { ...account, mustChangePassword: false };
   assert.deepEqual(await login.json(), sessionAccount);
   const cookie = session.split(';')[0];
@@ -275,7 +276,7 @@ test('registration binds identity to a single-use code and management checks the
   assert.equal(out.status, 200);
   assert.match(out.headers.get('set-cookie'), /Max-Age=0/u);
   assert.equal((await chat.request('/api/me', { cookie })).status, 401);
-  time += 8 * 3600 * 1000;
+  time += 168 * 3600 * 1000;
   assert.equal((await chat.request('/api/me', { cookie: adminCookie })).status, 401);
 });
 

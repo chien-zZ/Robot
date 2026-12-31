@@ -1,7 +1,32 @@
 import { EMPTY_PROFILE } from './account-controller.js';
+import { createSessionMonitor } from './auth.js';
 import { INITIAL_CITATION_STATE } from './chat-citation.js';
 import { readHttpError } from './chat-durable.js';
 import { appendArticle } from './chat-transcript.js';
+import { createTemporarySessionMonitor, isTemporaryAccount } from './temporary-access.js';
+
+export function createChatSessionMonitors({
+  getAccount, fetchSession, onRefresh, onIdentityChange, onTick, onExpired,
+}) {
+  const tempMonitor = createTemporarySessionMonitor({
+    getAccount, fetchSession, onRefresh, onIdentityChange, onTick, onExpired,
+  });
+  const regularMonitor = createSessionMonitor({
+    getAccount, fetchSession, onIdentityChange, onExpired,
+  });
+  return {
+    start(account) {
+      tempMonitor.stop();
+      regularMonitor.stop();
+      if (isTemporaryAccount(account)) tempMonitor.start();
+      else regularMonitor.start();
+    },
+    stop() {
+      tempMonitor.stop();
+      regularMonitor.stop();
+    },
+  };
+}
 
 export const createInitialUiState = () => ({
   input: '', busy: false, canStop: false, stopping: false, showEmpty: false, hasTurns: false,

@@ -6,7 +6,7 @@ from disposable_postgres import isolated_database, migrate, uri
 
 def test_mcp_catalog_and_call_invariants(pg_options):
     with psycopg.connect(uri(pg_options), autocommit=True) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0027_account_audit",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("0029_account_session_revocation",)
         server, enabled, revision, execution, cadence = db.execute("""
             INSERT INTO mcp_servers(name, endpoint) VALUES ('weather', 'https://weather.example.org/mcp')
             RETURNING id, enabled, revision, execution_revision, health_interval_seconds
@@ -57,8 +57,15 @@ def test_profile_upgrade_preserves_existing_grants_without_inventing_an_identity
             migrate(options)
             migrate(options)
             assert db.execute("""
-                SELECT account_id,server_id,grant_id,secret,expires_at,account_profile FROM mcp_grants
-            """).fetchall() == [(*before, None)]
+                SELECT account_id,server_id,grant_id,secret,expires_at,account_profile,access_expires_at,refresh_secret FROM mcp_grants
+            """).fetchall() == [(*before, None, None, None)]
+            assert db.execute("SELECT hours FROM console_session_policy").fetchall() == [(168,)]
+            assert db.execute("SELECT oauth_hours FROM mcp_servers").fetchall() == [(720,)]
+            assert db.execute("SELECT count(*) FROM console_sessions").fetchone() == (0,)
+            with pytest.raises(psycopg.errors.CheckViolation):
+                db.execute("UPDATE console_session_policy SET hours=1")
+            with pytest.raises(psycopg.errors.CheckViolation):
+                db.execute("UPDATE mcp_servers SET oauth_hours=721")
 
 
 def test_upgrade_inherits_three_and_keeps_existing_overrides(pg_cluster):

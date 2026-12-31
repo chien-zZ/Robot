@@ -1,6 +1,6 @@
 import { problem } from './http-errors.mjs';
 
-const changes = ['account_created', 'role_changed', 'account_disabled', 'account_enabled', 'password_reset'];
+const changes = ['account_created', 'role_changed', 'account_disabled', 'account_enabled', 'password_reset', 'sessions_revoked'];
 const logins = ['login_success', 'login_failed'];
 const groups = { changes, login: logins, all: [...changes, ...logins] };
 const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' });

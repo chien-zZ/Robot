@@ -110,7 +110,7 @@ test('travel survives reload, resumes, revises, and reaches one independent appr
   const resumed = await startResumeProcess(t, service);
   const employee = resumed.http;
   const approver = await resumed.signIn(approverLogin);
-  await json(resumed.session(service.cookies[0]), route.status, 401);
+  assert.deepEqual(await json(resumed.session(service.cookies[0]), route.status), waiting);
   const { threads } = await json(employee, '/api/chat/threads?lifecycle=durable');
   assert.ok(threads.some(({ id }) => id === route.threadId));
   const history = await json(employee, `/api/chat/history?lifecycle=durable&threadId=${route.threadId}`);

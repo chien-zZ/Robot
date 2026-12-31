@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildSelectionsPayload, createToolSelectionState, isAnonymousServer } from '../src/mcp-tools.js';
-import { DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, deferred, fp, json, makeServer, mountAdmin, tick } from './mcp-helpers.mjs';
+import {
+  DEFAULT_OAUTH_HOURS, DEFAULTS, GLOBAL_AGENT_POLICY, LIMIT_BOUNDS, OAUTH_HOUR_OPTIONS,
+  deferred, fp, json, makeServer, mountAdmin, tick,
+} from './mcp-helpers.mjs';
 
 const read = {
   name: 'lookup', fingerprint: fp('1'), canRead: true, canWrite: true, readOnly: 'attestation_required',
@@ -30,15 +33,21 @@ function mountMcp(t, { server, tools, refreshTools = tools, testTools = tools, t
   const { document } = mountAdmin(t, { fetchImpl: async (url, init) => {
     if (url === '/api/me') return json({ id: 'a1', email: 'admin@example.test', role: 'admin' });
     if (url === '/api/auth/config') return json({});
-    if (url === '/api/mcp') return json({ servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS });
+    if (url === '/api/mcp') {
+      return json({
+        servers: [server], defaults: DEFAULTS, limitBounds: LIMIT_BOUNDS,
+        oauthHourOptions: OAUTH_HOUR_OPTIONS, defaultOAuthHours: DEFAULT_OAUTH_HOURS,
+      });
+    }
     if (url === '/api/model') return json({ agentPolicy: GLOBAL_AGENT_POLICY });
     if (url.endsWith('/tools')) return toolsReply ? toolsReply() : json({ revision: server.revision, tools: current });
     if (url.endsWith('/metrics')) return json({ records: [] });
     if (init?.method !== 'POST') return json({});
-    calls.push(JSON.parse(init.body));
+    const body = JSON.parse(init.body);
+    calls.push(body);
     if (url.endsWith('/tools/save')) return json({ revision: ++server.revision, tools: current });
     if (url.endsWith('/refresh')) return json({ revision: ++server.revision, tools: (current = refreshTools) });
-    if (url.endsWith('/test')) return json({ tools: testTools, draftId: 'd1' });
+    if (url.endsWith('/test')) return json({ tools: testTools, draftId: 'd1', oauthHours: body.oauthHours });
     return json({ server });
   } });
   const get = selector => document.querySelector(selector);
