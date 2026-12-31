@@ -5,7 +5,7 @@ import { diagnose, record } from './agent-trace.mjs';
 import { withSources } from './web-answer.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { privateEvidenceRule, reviewSearchReply } from './search-review.mjs';
-import { extractVerdict, isSearchCall } from './model-adapter.mjs';
+import { extractVerdict } from './model-adapter.mjs';
 import { reasoningTypes } from './model-content.mjs';
 import { withProgress } from './web-progress.mjs';
 import { calendarConflict, calendarInstructions } from './web-calendar.mjs';
@@ -150,7 +150,7 @@ export function reviewCompletionText(parsed, turn) {
 
 export function reviewEnvelopeFailure(parsed) {
   if (parsed.raw.error) return 'upstream_error_payload';
-  if (parsed.invalidToolCalls || parsed.toolCalls.length || parsed.taskProposal || parsed.output?.some(isSearchCall)) {
+  if (parsed.invalidToolCalls || parsed.toolCalls.length || parsed.taskProposal) {
     return 'unexpected_tool';
   }
   if (parsed.protocol === 'chat') {
@@ -205,8 +205,6 @@ async function runAudit(review, options, signal, access) {
       signal,
       currentDate: options.calendar?.currentDate ?? currentDate.format(new Date()),
       outputFormat: 'markdown',
-      supplement: query => options.complete(query, undefined, 'search_supplement',
-        { supplement: true, turn: options.turn, calendar: options.calendar }),
     });
     signal.throwIfAborted();
     await access?.assertAccess();

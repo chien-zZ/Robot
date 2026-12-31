@@ -13,7 +13,7 @@ import { legacyThread, webAccount, webThreads } from './web-threads.mjs';
 import { preparePreference } from './preferences.mjs';
 import { ReminderService } from './reminders.mjs';
 import { reminderFollowUp } from './reminder-follow-up.mjs';
-import { ordinaryWebCalendar, supplementSearch, webAnswer } from './web-answer.mjs';
+import { ordinaryWebCalendar, webAnswer } from './web-answer.mjs';
 import { answerFromKnowledge, webKnowledgeSessions, knowledgeQuestion, KnowledgeRejected, KnowledgeUnavailable } from './knowledge-answer.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { applyApproved, auditReply, reviewReply } from './reply-review.mjs';
@@ -495,13 +495,9 @@ export function responder(config, settings = process.env, timeoutMs) {
       runTravelModelAttempt: options.runTravelModelAttempt,
       assertMcpEvidence,
       turn: options.turn, assertAccess, onModelExecution: options.onModelExecution,
-      onModelRequestDigest: options.onModelRequestDigest,
+      onModelRequestDigest: options.onModelRequestDigest, onModelOperations: options.onModelOperations,
     });
     const client = clientFor(options.purpose ?? 'answer');
-    if (options.supplement) {
-      if (session.pinned && (session.candidate.protocol !== 'responses' || !session.candidate.webSearch)) return [];
-      return supplementSearch(client, text, signal, options.calendar);
-    }
     const input = [...history, { role: 'user', content: text }];
     const rules = instructions ?? [calendarInstructions(options.calendar), replyRules(config.reply, options.outputFormat)]
       .filter(Boolean).join('\n\n');

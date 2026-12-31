@@ -5,7 +5,7 @@ import { hash } from './mcp-catalog.mjs';
 import { diagnose, record } from './agent-trace.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { withSources } from './web-answer.mjs';
-import { searchMaterial, stripSearchCitations } from './web-answer-material.mjs';
+import { publicLink, stripSearchCitations } from './web-answer-material.mjs';
 import { answerLimit, extractJson } from './model-adapter.mjs';
 import { withProgress } from './web-progress.mjs';
 import { calendarInstructions, staleCalendarEvidence } from './web-calendar.mjs';
@@ -398,8 +398,7 @@ function reviewSources(evidence, grounding) {
 }
 
 function validSearchSource({ url, excerpt }) {
-  const results = [{ url, snippet: excerpt }];
-  return searchMaterial([{ type: 'web_search_call', status: 'completed', results }]).excerpts.length === 1;
+  return publicLink(url) && typeof excerpt === 'string' && Boolean(excerpt.trim());
 }
 
 async function independentSearch(options, evidence) {
@@ -571,8 +570,8 @@ async function reviewSearchProof(options, { evidence, seen, limit, identity }) {
     if (toolCloseout) return { fallback: failureReason(verdict) };
     if (verdict.needsSearch || !evidence.length) {
       if (!verdict.needsSearch || !supplement) return { fallback: failureReason(verdict) };
-      purpose = 'search_supplement';
-      if (!grounding) diagnose('search.supplement', 'started', { purpose });
+      purpose = undefined;
+      if (!grounding) diagnose('search.supplement', 'started');
       const additional = await supplement(verdict.query);
       if (options.independentReview && !grounding && !additional.every(validSearchSource)) return { fallback: 'facts' };
       const fresh = addEvidence(additional.slice(0, limit), seen, identity);

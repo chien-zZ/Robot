@@ -5,9 +5,6 @@ export { createThinkFilter, extractContentText, stripThinking } from './model-co
 
 export const answerLimit = 1500;
 export const safetyNotice = '此回答因安全限制已撤回。';
-export const isSearchCall = item => ['web_search_call', 'openrouter:web_search'].includes(item?.type);
-export const completedSearchCall = item => isSearchCall(item) &&
-  (item.status === 'completed' || (item.status === undefined && Boolean(item.action || item.results?.length)));
 
 const malformedStreamTools = Symbol('malformedStreamTools');
 const streamDecision = Symbol('streamDecision');
@@ -95,6 +92,12 @@ export function toChatTools(tools = []) {
       parameters: tool.parameters ?? { type: 'object', properties: {} },
     },
   }));
+}
+
+export function functionToolsOnly({ tools = [], include = [], tool_choice: choice, web_search_options: search }) {
+  return search === undefined && Array.isArray(tools) && tools.every(tool => tool?.type === 'function') &&
+    Array.isArray(include) && include.every(field => field === 'reasoning.encrypted_content') &&
+    ([undefined, 'none', 'auto', 'required'].includes(choice) || choice?.type === 'function');
 }
 
 export function offeredFunctionNames(protocol, body) {

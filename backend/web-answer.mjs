@@ -12,7 +12,7 @@ import { stopAfterBatch, summarizeTools, toolAnswerRule, toolWorkWindow, validTo
 import { externalNamePattern } from './mcp-catalog.mjs';
 import { bindReadOutcome, mcpInstructions } from './mcp-outcome.mjs';
 import { executeWebTool, observeMcpResult, toolArguments } from './web-tool-execution.mjs';
-import { calendarInstructions, webCalendar } from './web-calendar.mjs';
+import { webCalendar } from './web-calendar.mjs';
 import { continueKnowledge, validKnowledgeDecision } from './web-knowledge-feedback.mjs';
 import { directCompletion } from './web-completion-direct.mjs';
 import { completionInventoryRule } from './web-completion-proof.mjs';
@@ -25,18 +25,16 @@ import {
   answerLimit,
   buildChatRequest,
   buildResponsesRequest,
-  isSearchCall,
   offeredFunctionNames,
 } from './model-adapter.mjs';
 
 import {
-  buildNextBody, clockFailure, continuationBody, failedTurn, hasSearchEvidence, noConfirmation,
-  readChatAnswer, readResponsesAnswer, removeFailurePrefix, searchMaterial,
+  buildNextBody, clockFailure, continuationBody, failedTurn, noConfirmation,
+  readToolAnswer, removeFailurePrefix, unsolicitedAttribution,
 } from './web-answer-material.mjs';
 
 export { answerLimit };
 export { withSources } from './web-answer-material.mjs';
-const offline = '本轮无法访问网络。涉及最新或需查证的信息，请说明无法核实，不要声称已经搜索。';
 const timeRules = [
   '回答当前日期、年份、星期、时刻或依赖这些信息的问题前，必须在本轮调用 get_current_time。',
   '用户质疑或纠正当前日期时间时，也须重新取时。聊天历史和用户陈述只作上下文，不能作为当前时间依据。',
@@ -47,8 +45,7 @@ const clockQuestion = /(?:现在|此刻|当前|今天)(?:当地时间|北京时�
 const yearCorrection = /(?:今年|现在)[\s，、：]*(?:不是|已经是|已经到|都到|是|到)?\s*\d{4}\s*年/u;
 const hypothetical = /(?:假如|假设|如果|设想|虚构|历史上)/u;
 const chatOnly = /only supports? (?:the )?chat|responses.{0,50}(?:not supported|unsupported)|(?:unsupported|does not support).{0,50}responses/iu;
-const toolRejected = /web_search|function_call|get_current_time|\bfunctions?\b|\btools?\b|invalid JSON body|\binclude\b/iu;
-const searchResults = 'web_search_call.results';
+const toolRejected = /function_call|\bfunctions?\b|\btools?\b|invalid JSON body/iu;
 
 function rejectToolBatch(calls, { offered, providerCallIds, uncertainWrite, calculations, round }) {
   if (uncertainWrite) return 'staged_result_uncertain';
@@ -64,11 +61,9 @@ function rejectToolBatch(calls, { offered, providerCallIds, uncertainWrite, calc
 function finalizeNoCalls(state, parsed, options, needsClock, local) {
   if (validToolSummary(parsed) && !parsed.invalidDecision) bindReadOutcome(state, options, local);
   const missingClock = needsClock && !state.timeRead;
-  const output = [...state.earlierOutput.flat(), ...(parsed.output ?? [])];
   const independentRead = state.successfulReads.size > 0;
-  const evidence = independentRead || hasSearchEvidence(output, Boolean(options.onSearch));
-  if (state.revoked || state.uncertainWrite || state.writeFailure ||
-      (missingClock && !(independentRead && state.externalAttempted)) || (state.readFailure && !evidence) ||
+  if (unsolicitedAttribution(parsed) || state.revoked || state.uncertainWrite || state.writeFailure ||
+      (missingClock && !(independentRead && state.externalAttempted)) || (state.readFailure && !independentRead) ||
       (local.requiresPage && !local.links.size) || local.intent === 'list_reminders') return state.failure();
   if (local.intent && local.intent !== 'list_reminders') {
     const draft = parsed.text.replace(/\s+/gu, ' ').trim();
@@ -82,9 +77,7 @@ function finalizeNoCalls(state, parsed, options, needsClock, local) {
   const text = removeFailurePrefix(parsed.text, state.readErrors);
   if (state.readErrors.size && !text) return state.failure();
   const notice = missingClock ? clockFailure(state) : undefined;
-  const display = { ...parsed, text };
-  const answer = state.protocol === 'chat' ? readChatAnswer(display, options, notice, [...local.links])
-    : readResponsesAnswer(display, options, state.earlierOutput.flat(), notice, [...local.links], state.successfulReads);
+  const answer = readToolAnswer(text, options, notice, [...local.links]);
   options.signal?.throwIfAborted();
   return answer;
 }
@@ -122,7 +115,7 @@ function handleModelOutput(state, parsed, options, needsClock, local, details, r
   if (!calls.length) {
     const answer = finalizeNoCalls(state, parsed, options, needsClock, local);
     if (options.onMissedKnowledge && state.round === 0 && state.initialKnowledge &&
-        validToolSummary(parsed) && !searchMaterial(parsed.output ?? []).searched) options.onMissedKnowledge();
+        validToolSummary(parsed)) options.onMissedKnowledge();
     return answer;
   }
   return queueCalls(state, parsed, runTool);
@@ -132,7 +125,6 @@ function queueCalls(state, parsed, runTool) {
   state.calls = parsed.toolCalls;
   if (state.protocol === 'responses') {
     state.earlierOutput.push(parsed.output);
-    state.searched ||= parsed.output.some(isSearchCall);
   } else state.lastRawMessage = parsed.rawMessage;
   for (const call of state.calls) if (!call.legacy) state.providerCallIds.add(call.call_id);
   return state.calls.map((call, index) => {
@@ -164,7 +156,7 @@ function closeToolLoop(client, state, options, needsClock, local, reason) {
   record('tool.guard', 'closeout', { reason, batches: state.round, evidence: loop.evidence() });
   options.onToolCloseout?.();
   if (!loop.policy.finalizeWithEvidence || state.revoked || state.uncertainWrite || state.writeFailure || local.intent ||
-    !(loop.evidence() || searchMaterial(state.earlierOutput.flat()).excerpts.length) ||
+    !loop.evidence() ||
     (needsClock && !state.timeRead && !state.externalAttempted) || (local.requiresPage && !local.links.size)) return state.failure();
   return summarizeTools(client, state, options, parsed => finalizeNoCalls(state, parsed, options, needsClock, local));
 }
@@ -301,7 +293,7 @@ async function runWebAgent(client, input, firstResponse, options, needsClock, lo
     if (options.turn) {
       options.turn.preparing = Boolean((state.round === 0 && options.onTaskPlan) || state.proposalReads?.size ||
         (options.tasks && state.externalAttempted) ||
-        state.completion?.active || local.knowledgeOffered || state.readFailure || state.searched || state.writeFailure || local.intent ||
+        state.completion?.active || local.knowledgeOffered || state.readFailure || state.writeFailure || local.intent ||
         (needsClock && !state.timeRead) ||
         (local.requiresPage && !local.links.size));
     }
@@ -355,11 +347,6 @@ function webRequest(model, protocol, input, rules, local, tools) {
     : buildChatRequest(model, system, input, { tools });
 }
 
-function isIncludeRejected(body, response, details) {
-  if (!body.include?.includes(searchResults) || ![400, 422].includes(response.status)) return false;
-  return details.error?.param === 'include' || String(details.error?.message ?? '').includes(searchResults);
-}
-
 function streamFirstDecision(candidate, turn, local, withTools) {
   // Sol can change a streamed function item's ID at completion. Request one envelope for protected planning.
   const protectedPlan = withTools && local.protectedOffers.length && local.definitions.includes(taskPlanTool);
@@ -405,45 +392,6 @@ async function firstWebResponse(client, input, rules, options, needsClock, local
     ({ response, parsed } = await client.postPinned(candidate, path, request, 'answer', { stream, signal, protocolFallback: fallback }));
   }
   return { candidate, protocol, body, response, parsed };
-}
-
-export async function supplementSearch(client, query, signal, calendar) {
-  const candidates = (client.pool ?? []).filter(c => c.enabled !== false && c.protocol === 'responses' && c.webSearch);
-  if (!candidates.length) return [];
-  if (client.session?.pinned && !candidates.some(c => c.id === client.session.candidate?.id)) return [];
-  const { runResponseAgent } = await import('./response-agent.mjs');
-  const result = await runResponseAgent({
-    messages: [{ role: 'user', content: query }],
-    signal,
-    async generate() {
-      const initial = await client.select(async (candidate, attemptCtx) => {
-        const body = {
-          model: candidate.model,
-          store: false,
-          input: query,
-          tools: [{ type: 'web_search' }],
-          include: ['web_search_call.action.sources', searchResults],
-          instructions: [calendarInstructions(calendar), '搜索这个公开事实并给出有出处的结论。'].filter(Boolean).join('\n'),
-        };
-        const { response, parsed } = await client.postCandidate(candidate, '/responses', body, 'search_supplement', attemptCtx, { stream: false });
-        return { candidate, body, response, parsed };
-      }, { candidates });
-      if (!initial) return '[]';
-      let { response, parsed, body, candidate } = initial;
-      if (!response.ok) {
-        const details = await response.json().catch(() => ({}));
-        if (isIncludeRejected(body, response, details)) {
-          record('model.route', 'search_results_include_rejected');
-          const compatible = { ...body, include: body.include.filter(item => item !== searchResults) };
-          ({ response, parsed } = await client.postPinned(candidate, '/responses', compatible, 'search_supplement', { stream: false }));
-        }
-      }
-      if (!response.ok) throw Error('补充搜索失败 HTTP ' + response.status);
-      if (parsed.finishReason !== 'completed' || !Array.isArray(parsed.output)) throw Error('补充搜索未完成');
-      return JSON.stringify(searchMaterial(parsed.output).excerpts);
-    },
-  });
-  return JSON.parse(result);
 }
 
 function requiresClockRead(question) {
