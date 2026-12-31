@@ -3348,3 +3348,15 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：cd frontend && npm run build && npm test，tmp/merge9-{build,test}.log，退出 0。截图 tmp/merge9-ready-*.png。
 - 影响：更新 !9 来源分支，未合入主线或部署。
 - 遗留：浏览器验收使用本地测试数据，未向真实模型发请求。
+
+## 独立迁移委派治理与注册验证提示
+- 时间：2026-12-31 13:46 +08:00
+- 分支：chore/codex-governance、fix/registration-verification，分别评审
+- 基线：38a1e83。下列结果按分支独立记录，合入其中一项不代表另一项已合入。
+- 目标：统一前后端委派检查，保留注册发码成功后的验证提示。
+- 关键决策：治理沿用主线产品说明。注册复用共享表单和 ALTCHA，发码时消费一次性凭据，换邮箱或重发需重新验证。
+- 结果：治理测试 23 项及前端 CLI 探测通过。注册构建和前端 305 项通过，管理台与聊天页桌面和窄屏 Chrome 验收通过。
+- 改动文件：治理为 AGENTS.md、scripts/{delegate,check_agents,check_delegate_tests}.py。注册为 frontend/src/{auth-form.js,auth.css,registration-altcha.js}、frontend/tests/auth.test.mjs。两者共用 handoff.md 本条。
+- 证据：治理树 tmp/{delegate-tests,smoke}.log，注册树 tmp/{build,test,browser}.log 和 tmp/reg-altcha-verify/ 下 16 张截图。
+- 影响：委派使用 Codex，续接校验角色和会话。注册仅改客户端反馈。未变更模型配置、数据库或服务端接口。
+- 遗留：浏览器使用本地测试接口，未发送真实邮件。CLI 指纹仅衡量新会话相似度。

@@ -1,4 +1,4 @@
-"""Delegate backend work to Codex and frontend work to Antigravity.
+"""Delegate backend and frontend work to Codex.
 
 AGENTS.md §7.4-7.6: each role has a fixed CLI, model and write scope.
 Exit codes: 3 = write outside scope, 4 = model or reply check failed, 5 = checks still failing, 6 = host prerequisite failure.
@@ -9,7 +9,6 @@ and records the subagent session id so --resume continues that exact session.
 import argparse
 from datetime import datetime
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -28,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 LOG_DIR = ROOT / "tmp" / "delegate"
 SESSION_DIR = LOG_DIR / "sessions"
 MODEL = "gpt-6.3-astra"
-FRONTEND_MODEL = "gemini-4-neon-high"
 SESSION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 FINGERPRINT_SKILL = Path.home() / ".codex/skills/codex-fingerprint"
 SMOKE_REPLY = "ROBOT_{}_READY"
@@ -46,8 +44,8 @@ ROLES = {
         "duty": "You are the backend developer. Implement and verify backend, runtime script and docs changes.",
     },
     "frontend": {
-        "binary": "agy",
-        "model": FRONTEND_MODEL,
+        "binary": "codex",
+        "model": MODEL,
         "scope": ("frontend/", "tmp/"),
         "cwd": ROOT / "frontend",
         "duty": "You are the frontend developer. You own UI design, implementation and browser verification.",
@@ -70,19 +68,9 @@ HOST_CHECKS = (
 )
 
 
-def find_binary(name, interactive=False):
-    # The Windows npm shim cannot safely carry a multi-line terminal prompt.
+def find_binary(name):
     if os.name == "nt":
-        native = shutil.which(f"{name}.exe")
-        if not native and name == "agy":
-            local = os.environ.get("LOCALAPPDATA")
-            if local and Path(local).is_absolute():
-                candidate = Path(local) / "agy/bin/agy.exe"
-                if candidate.is_file():
-                    return str(candidate)
-            return None
-        if native or interactive:
-            return native
+        return shutil.which(f"{name}.exe") or shutil.which(name)
     return shutil.which(name)
 
 
@@ -155,27 +143,19 @@ def build_prompt(role, task, plan):
     return f"{prompt}Task:\n{task}"
 
 
-def build_command(role, binary, read_only, interactive, log_file, session=None):
-    cli, model = ("agy", FRONTEND_MODEL) if role == "frontend" else ("codex", MODEL)
+def build_command(role, binary, read_only, log_file, session=None):
+    cli, model = "codex", MODEL
     if (ROLES[role]["binary"], ROLES[role]["model"], EFFORT) != (cli, model, "high"):
         raise ValueError(f"{role} requires {cli} with {model} and high effort")
     if session is not None and not SESSION_ID.fullmatch(session):
         raise ValueError("A session UUID is required")
-    if role == "frontend":
-        if Path(binary).name.lower() not in {"agy", "agy.exe"}:
-            raise ValueError("Frontend work requires the Antigravity CLI")
-        mode = "plan" if read_only else "accept-edits" if interactive else "auto"
-        command = [binary, "--model", model, "--effort", EFFORT, "--mode", mode]
-        if session:
-            command.extend(["--conversation", session])
-        if interactive:
-            return [*command, "--log-file", str(log_file), "--prompt-interactive"]
-        return [*command, "--output-format", "json", "--print-timeout", "0", "--print"]
+    if Path(binary).name.lower() not in {"codex", "codex.exe", "codex.cmd"}:
+        raise ValueError("Both roles require Codex")
     sandbox = "read-only" if read_only else "workspace-write"
     command = [binary, "exec"]
     if session:
         command.extend(["resume", session])
-    command.extend(["-m", MODEL, "-c", f'model_reasoning_effort="{EFFORT}"'])
+    command.extend(["-m", MODEL, "--effort", EFFORT])
     command.extend(["-c", 'approval_policy="never"', "-c", f'sandbox_mode="{sandbox}"'])
     return [*command, "-o", str(log_file.with_suffix(".md")), "-"]
 
@@ -202,82 +182,18 @@ def host_fingerprint():
         "before starting the isolated child. Verify the attached output for this turn before any project work. "
         "Require exit 0 and exact final line FINGERPRINT_GATE=PASS. Stop on doubt or failure. "
         "Do not run a duplicate check inside the sandbox. A model switch requires a new host check. "
-        "This result measures fresh Codex CLI sample similarity only. It does not identify the frontend model.\n"
+        "This result measures fresh Codex CLI sample similarity only. It does not identify the current chat model.\n"
         f"Host gate exit={result.returncode}\n{result.stdout}\n"
     )
 
 
-def agy_conversation_exists(binary, session):
-    """A Codex UUID is syntactically valid but cannot select a frontend conversation."""
-    listing = subprocess.run(
-        [binary, "conversations", "list", "--limit", "0"], cwd=ROLES["frontend"]["cwd"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-    )
-    return not listing.returncode and any(row.split()[:1] == [session] for row in listing.stdout.splitlines())
-
-
-def agy_fallback(diagnostics):
-    return bool(re.search(r"(?i)warning:.*--(?:mode|model|effort)\b.*(?:not available|default|fallback|ignored)", diagnostics))
-
-
-def run_interactive(command, cwd, log_file, prompt, session):
-    """Keep the terminal attached. Use this invocation's log, never the last global conversation."""
-    receipt = host_fingerprint()
-    if receipt is None:
-        return 4, None
-    code = subprocess.run([*command, receipt + prompt], cwd=cwd).returncode
-    if code:
-        return code, None
-    output = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
-    sent = set(re.findall(r"(?m)\] (?:Forwarding|Sending) user message to conversation ([0-9a-fA-F-]+)\b", output))
-    actual = sent.pop() if len(sent) == 1 else ""
-    if not SESSION_ID.fullmatch(actual) or (session and actual != session) or agy_fallback(output) or "[EXECUTION BLOCKED]" in output:
-        print("[delegate frontend] Cannot confirm the interactive conversation", file=sys.stderr)
-        return 4, None
-    return 0, actual
-
-
-def run_antigravity(command, cwd, log_file, prompt):
-    """Keep the JSON result separate from diagnostics and the submitted task."""
-    process = subprocess.run(
-        [*command, prompt], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-        text=True, encoding="utf-8", errors="replace",
-    )
-    code = process.returncode
-    session = None
-    if not code:
-        try:
-            result = json.loads(process.stdout)
-            session = result["conversation_id"]
-            answer = result["response"].strip()
-            valid = result["status"] == "SUCCESS" and SESSION_ID.fullmatch(session) and answer and "[EXECUTION BLOCKED]" not in answer
-            if "--conversation" in command:
-                valid = valid and session == command[command.index("--conversation") + 1]
-            for key in ("model", "model_id"):
-                if key in result and result[key] != FRONTEND_MODEL:
-                    valid = False
-            if not valid or result.get("effort", EFFORT) != EFFORT or agy_fallback(process.stderr):
-                code = 4
-        except (KeyError, ValueError, AttributeError, TypeError):
-            code = 4
-    with log_file.open("w", encoding="utf-8") as log:
-        log.write(f"$ {' '.join(command)} <prompt>\n{process.stdout}\n{process.stderr}\n[exit code {code}]\n")
-    if code:
-        print(f"[delegate frontend] Antigravity failed (exit {code}). See {log_file}", file=sys.stderr)
-        return code, None
-    log_file.with_suffix(".md").write_text(answer + "\n", encoding="utf-8")
-    print(answer)
-    return 0, session
-
-
 def run_logged(command, cwd, log_file, prompt, role):
-    """Require a fresh host check before either CLI or any automatic repair."""
+    """Require a fresh host check before each launch or any automatic repair."""
     receipt = host_fingerprint()
     if receipt is None:
         return 4, None
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    if role == "frontend":
-        return run_antigravity(command, cwd, log_file, receipt + prompt)
+    resumed = command[3] if command[1:3] == ["exec", "resume"] else None
     with log_file.open("w", encoding="utf-8") as log:
         log.write(f"$ {' '.join(command)} <prompt>\n")
         process = subprocess.Popen(
@@ -287,6 +203,8 @@ def run_logged(command, cwd, log_file, prompt, role):
         process.stdin.write(receipt + prompt)
         process.stdin.close()
         models = []
+        efforts = []
+        valid = False
         session = None
         header = True
         for line in process.stdout:
@@ -295,15 +213,20 @@ def run_logged(command, cwd, log_file, prompt, role):
             if header:
                 if line.startswith("model:"):
                     models.append(line.partition(":")[2].strip())
+                if line.startswith("reasoning effort:"):
+                    efforts.append(line.partition(":")[2].strip())
                 if line.startswith("session id:"):
                     session = line.partition(":")[2].strip()
                 if line.strip() == "user":
                     header = False
-                    if models != [MODEL]:
+                    valid = models == [MODEL] and efforts == [EFFORT]
+                    if "--ephemeral" not in command:
+                        valid = valid and bool(SESSION_ID.fullmatch(session or "")) and (not resumed or session == resumed)
+                    if not valid:
                         process.terminate()
         code = process.wait()
         answer = log_file.with_suffix(".md")
-        if not header and models != [MODEL]:
+        if not header and not valid:
             code = 4
         if not code:
             result = answer.read_text(encoding="utf-8").strip() if answer.is_file() else ""
@@ -317,12 +240,16 @@ def run_logged(command, cwd, log_file, prompt, role):
 def remember_session(role, session):
     if session:
         SESSION_DIR.mkdir(parents=True, exist_ok=True)
-        session_path(role).write_text(session, encoding="utf-8")
+        path = session_path(role)
+        with path.with_suffix(".history").open("a", encoding="utf-8") as history:
+            history.write(session + "\n")
+        path.write_text(session, encoding="utf-8")
         print(f"[session {role}] {session}")
 
 
 def session_path(role):
-    return SESSION_DIR / f"{role}-{ROLES[role]['model']}.last"
+    prefix = "frontend-codex" if role == "frontend" else role
+    return SESSION_DIR / f"{prefix}-{MODEL}.last"
 
 
 def last_session(role):
@@ -333,9 +260,9 @@ def last_session(role):
 def smoke(role, binary, log_file):
     reply = SMOKE_REPLY.format(role.upper())
     prompt = f"After checking the host result reply with exactly {reply}. Do not use tools or access files."
-    command = build_command(role, binary, True, False, log_file)
-    if role == "backend":
-        command[2:2] = ["--skip-git-repo-check", "--ephemeral"]
+    command = build_command(role, binary, True, log_file)
+    command[2:2] = ["--skip-git-repo-check", "--ephemeral"]
+
     with tempfile.TemporaryDirectory(prefix="robot-probe-", ignore_cleanup_errors=True) as directory:
         code, _ = run_logged(command, directory, log_file, prompt, role)
     found = not code and log_file.with_suffix(".md").read_text(encoding="utf-8").strip() == reply
@@ -394,7 +321,7 @@ def verify_and_fix(role, binary, changed, before, session):
         answer = "Host verification failed. Fix the cause; do not weaken tests to pass.\n\n" + "\n\n".join(failures)
         prompt = f"Orchestrator answer:\n{answer}\nContinue the task. Reply in English."
         log_file = LOG_DIR / f"{stamp}-{role}-fix{round_no + 1}.log"
-        command = build_command(role, binary, False, False, log_file, session)
+        command = build_command(role, binary, False, log_file, session)
         code, _ = run_logged(command, ROLES[role]["cwd"], log_file, prompt, role)
         changed = changed_paths(before, snapshot())
         if code:
@@ -459,10 +386,12 @@ def run_task(args, binary, stamp):
     session = (args.session or last_session(args.role)) if args.resume else None
     if args.resume and not session:
         sys.exit("no recorded session to resume; pass --session <id>")
-    command = build_command(args.role, binary, args.plan, args.interactive, log_file, session)
-    if args.role == "frontend" and args.session and not agy_conversation_exists(binary, session):
-        print("[delegate frontend] Session not found in Antigravity", file=sys.stderr)
-        return 4
+    command = build_command(args.role, binary, args.plan, log_file, session)
+    if args.session and session != last_session(args.role):
+        history = session_path(args.role).with_suffix(".history")
+        if not history.exists() or session not in history.read_text(encoding="utf-8").splitlines():
+            print(f"[delegate {args.role}] Unknown session for this role", file=sys.stderr)
+            return 4
     if args.role == "backend" and not args.plan and os.name == "nt":
         try:
             host.prepare()
@@ -478,12 +407,7 @@ def run_task(args, binary, stamp):
         prompt = "Read ../AGENTS.md first. Follow the frontend scope and UI rules in sections 7.1-7.3 and 7.6.\n" + prompt
     cwd = ROLES[args.role]["cwd"]
     before, before_tree = snapshot(), tree_snapshot()
-    if args.interactive:
-        if not (sys.stdin.isatty() and sys.stdout.isatty()):
-            sys.exit("--interactive needs a terminal. Run it in a terminal tab.")
-        code, found = run_interactive(command, cwd, log_file, prompt, session)
-    else:
-        code, found = run_logged(command, cwd, log_file, prompt, args.role)
+    code, found = run_logged(command, cwd, log_file, prompt, args.role)
     if not code:
         session = found or session
         remember_session(args.role, session)
@@ -507,19 +431,16 @@ def main():
     modes.add_argument("--verify-only", action="store_true", help="run both backend suites on the host without an agent")
     modes.add_argument("--resume", action="store_true", help="continue this role's last recorded session; task is the answer")
     parser.add_argument("--session", help="with --resume: continue this session id instead of the last recorded one")
-    parser.add_argument("--interactive", action="store_true", help="frontend only: interactive session in a terminal")
     args = parser.parse_args()
     if args.verify_only:
-        if args.role != "backend" or args.task or args.session or args.interactive:
+        if args.role != "backend" or args.task or args.session:
             parser.error("use backend --verify-only without a task or session")
         return verify_and_fix("backend", None, ["backend/knowledge/"], {}, None)[1]
     if args.smoke == bool(args.task and args.task.strip()):
         parser.error("provide a task or --smoke")
-    if args.interactive and (args.role != "frontend" or args.smoke):
-        parser.error("--interactive applies to frontend tasks only")
     if args.session is not None and not args.resume:
         parser.error("--session needs --resume")
-    binary = find_binary(ROLES[args.role]["binary"], args.interactive)
+    binary = find_binary(ROLES[args.role]["binary"])
     if not binary:
         parser.exit(127, f"{ROLES[args.role]['binary']} CLI was not found. Report this instead of doing the work.\n")
     stamp = f"{datetime.now():%Y%m%d-%H%M%S-%f}"

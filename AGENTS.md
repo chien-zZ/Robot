@@ -6,7 +6,7 @@
 
 ## §0 Meta rules (do not delete)
 
-- 0.0 Use GPT-6.3 Astra for Codex and §7.6 for frontend. Host MUST run codex-fingerprint once per delegation/resume. Require exit 0 and exact final line `FINGERPRINT_GATE=PASS`. Child checks this launch's result only. No retries, reuse or self-attestation. Stop on failure. Recheck after model changes. CLI similarity cannot prove chat or Gemini identity. [enforce: S+T]
+- 0.0 Use GPT-6.3 Astra for all Codex roles (§7.4–7.6). Host MUST run codex-fingerprint once per delegation/resume. Require exit 0 and exact final line `FINGERPRINT_GATE=PASS`. Child checks this launch's result only. No retries, reuse or self-attestation. Stop on failure. Recheck after model changes. CLI similarity cannot prove chat identity. [enforce: S+T]
 
 - 0.1 **Read-only by default**: analysis, review, diagnosis and explanation requests MUST NOT modify any file.
 - 0.2 **No enforcement, no rule**: a requirement that fits none of S/T/A/R MUST NOT be added here.
@@ -66,7 +66,7 @@
 - 7.3 Before UI edits, MUST list rules and acceptance items. Render affected pages in a real browser at desktop and narrow widths with representative, empty and error states. Save screenshots in `tmp/` and inspect by eye. Report paths and check for unintended Chinese label/button wraps, harsh borders or fixed-height inner scroll boxes. Check size/radius balance and surface hierarchy. Both visual review and §4.5 MUST pass. [enforce: R]
 - 7.4 **Orchestrator** (`gpt-6.3-astra`) leads, splits work, sets contracts backend first, delegates and accepts. Write only `AGENTS.md`, `handoff.md`, `_bmad-output/` (from subagent reports), `scripts/delegate.py`, `scripts/check_*.py`. Never commit or push. Delegate what and why. Relay UI requests without design input. Review host results, screenshots and diffs. Report only observed symptoms. Answer via `--resume`. Escalate only L2/L3, §B2 or requirement trade-offs. Report CLI failure. No fallback or takeover. [enforce: S+R]
 - 7.5 **Backend Codex** (`gpt-6.3-astra`, effort high), `python scripts/delegate.py backend "<task>"`: scope `backend/` `docs/` `README.md` `start.sh` `local-dev.mjs` `.gitignore`, runtime `scripts/`, `tmp/`. [enforce: S]
-- 7.6 **Frontend Antigravity** (`gemini-4-neon-high`, effort high), `python scripts/delegate.py frontend "<task>"`: owns UI design and code and §7.1–7.3; scope `frontend/` `tmp/`; `--interactive` for approvals. [enforce: S]
+- 7.6 **Frontend Codex** (`gpt-6.3-astra`, effort high), `python scripts/delegate.py frontend "<task>"`: owns UI design and code and §7.1–7.3; scope `frontend/` `tmp/`. [enforce: S]
 - 7.7 `delegate.py` MUST fail out-of-scope writes (exit 3), rerun role §4.5 checks on host, resume the recorded session with failures ≤ 2 times (exit 5) and save each diff as `tmp/delegate/<stamp>-<role>.patch` for `git apply -R`. [enforce: S]
 
 ## Appendix A Parameters (unfilled values do not apply)

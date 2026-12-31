@@ -1,7 +1,6 @@
 """Offline tests for role-specific delegation and Windows host verification."""
 
 import io
-import json
 import os
 import tempfile
 import unittest
@@ -22,57 +21,45 @@ class DevelopmentModels(unittest.TestCase):
     def test_governance_detects_each_role_drifting(self):
         lines = check_agents.AGENTS.read_text(encoding="utf-8").splitlines()
         for rid in ("0.0", "7.4", "7.5", "7.6"):
-            token = {"0.0": "FINGERPRINT_GATE=PASS", "7.6": NEON}.get(rid, MODEL)
+            token = "FINGERPRINT_GATE=PASS" if rid == "0.0" else MODEL
             changed = [line.replace(token, "other") if line.startswith(f"- {rid} ") else line for line in lines]
             with self.subTest(rid=rid), patch.object(check_agents, "errors", []) as errors:
                 check_agents.check_development_models(changed)
                 self.assertTrue(errors)
 
     def test_codex_commands(self):
-        self.assertEqual(delegate.ROLES["backend"]["binary"], "codex")
-        for plan, session in ((False, None), (True, None), (False, SESSION)):
-            with self.subTest(plan=plan, session=session):
-                cmd = delegate.build_command("backend", "codex", plan, False, Path("run.log"), session)
-                sandbox = "read-only" if plan else "workspace-write"
-                prefix = ["codex", "exec"] + (["resume", SESSION] if session else [])
-                self.assertEqual(cmd, prefix + [
-                    "-m", MODEL, "-c", 'model_reasoning_effort="high"', "-c", 'approval_policy="never"',
-                    "-c", f'sandbox_mode="{sandbox}"', "-o", "run.md", "-",
-                ])
-
-    def test_antigravity_commands(self):
-        self.assertEqual(delegate.ROLES["frontend"]["binary"], "agy")
-        for plan, interactive, mode in ((True, False, "plan"), (False, False, "auto"), (False, True, "accept-edits"), (True, True, "plan")):
-            for session in (None, SESSION):
-                with self.subTest(mode=mode, interactive=interactive, session=session):
-                    cmd = delegate.build_command("frontend", "agy", plan, interactive, Path("run.log"), session)
-                    prefix = ["agy", "--model", NEON, "--effort", "high", "--mode", mode]
-                    if session:
-                        prefix += ["--conversation", session]
-                    tail = ["--log-file", "run.log", "--prompt-interactive"] if interactive else ["--output-format", "json", "--print-timeout", "0", "--print"]
-                    self.assertEqual(cmd, prefix + tail)
+        for role in ("backend", "frontend"):
+            for plan, session in ((False, None), (True, None), (False, SESSION), (True, SESSION)):
+                with self.subTest(role=role, plan=plan, session=session):
+                    cmd = delegate.build_command(role, "codex", plan, Path("run.log"), session)
+                    sandbox = "read-only" if plan else "workspace-write"
+                    prefix = ["codex", "exec"] + (["resume", SESSION] if session else [])
+                    self.assertEqual(cmd, prefix + [
+                        "-m", MODEL, "--effort", "high", "-c", 'approval_policy="never"',
+                        "-c", f'sandbox_mode="{sandbox}"', "-o", "run.md", "-",
+                    ])
 
     def test_reject_session_option_injection(self):
         for role, config in delegate.ROLES.items():
             with self.assertRaises(ValueError):
-                delegate.build_command(role, config["binary"], False, False, Path("x.log"), "--model=other")
+                delegate.build_command(role, config["binary"], False, Path("x.log"), "--model=other")
 
     def test_drift_stops_before_launch(self):
         for role in ("backend", "frontend"):
             for setting in ({"binary": "other"}, {"model": "other"}):
                 binary = delegate.ROLES[role]["binary"]
                 with patch.dict(delegate.ROLES[role], setting), self.assertRaises(ValueError):
-                    delegate.build_command(role, binary, False, False, Path("run.log"))
+                    delegate.build_command(role, binary, False, Path("run.log"))
         with self.assertRaises(ValueError):
-            delegate.build_command("frontend", "codex", False, False, Path("run.log"))
+            delegate.build_command("frontend", "other", False, Path("run.log"))
         with patch.object(delegate, "EFFORT", "medium"), self.assertRaises(ValueError):
-            delegate.build_command("frontend", "agy", False, False, Path("run.log"))
+            delegate.build_command("frontend", "codex", False, Path("run.log"))
 
     def test_resume_ignores_old_session_files(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(delegate, "SESSION_DIR", Path(folder)):
-            Path(folder, f"frontend-{MODEL}.last").write_text(SESSION, encoding="utf-8")
+            for model in (MODEL, NEON):
+                Path(folder, f"frontend-{model}.last").write_text("stale", encoding="utf-8")
             for role in ("backend", "frontend"):
-                Path(folder, f"{role}.last").write_text("stale", encoding="utf-8")
                 self.assertIsNone(delegate.last_session(role))
                 delegate.remember_session(role, SESSION)
                 self.assertEqual(delegate.last_session(role), SESSION)
@@ -88,10 +75,7 @@ class DevelopmentModels(unittest.TestCase):
                 with patch.object(delegate, "run_logged", return_value=(0, None)) as run:
                     self.assertEqual(delegate.smoke(role, binary, log), 4)
                     cmd = run.call_args.args[0]
-                    if role == "backend":
-                        self.assertEqual(cmd[:6], ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-m", MODEL])
-                    else:
-                        self.assertEqual(cmd, delegate.build_command("frontend", "agy", True, False, log))
+                    self.assertEqual(cmd[:6], ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "-m", MODEL])
                     reply = delegate.SMOKE_REPLY.format(role.upper())
                     log.with_suffix(".md").write_text(ANSWER.replace("Done", reply), encoding="utf-8")
                     self.assertEqual(delegate.smoke(role, binary, log), 0)
@@ -108,13 +92,45 @@ class DevelopmentModels(unittest.TestCase):
                 log.with_suffix(".md").write_text(reply, encoding="utf-8")
                 proc = Mock()
                 header = f"model: {model}\n" if model else ""
-                proc.stdout = io.StringIO(f"{header}session id: {SESSION}\n--------\nuser\nmodel: {MODEL}\n")
+                proc.stdout = io.StringIO(f"{header}reasoning effort: high\nsession id: {SESSION}\n--------\nuser\nmodel: {MODEL}\n")
                 proc.wait.return_value = 0
                 with patch.object(delegate.subprocess, "Popen", return_value=proc), patch("sys.stdout", io.StringIO()):
                     actual = delegate.run_logged(["codex"], folder, log, "task", "backend")
                 self.assertEqual(actual, (expected, None if expected else SESSION))
                 self.assertEqual(proc.terminate.called, model != MODEL)
                 self.assertTrue(proc.stdin.write.call_args.args[0].startswith("fresh receipt\n"))
+
+    @patch.object(delegate, "host_fingerprint", return_value="fresh receipt")
+    def test_frontend_rejects_wrong_resume_id(self, _gate):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "run.log"
+            cmd = delegate.build_command("frontend", "codex", False, log, SESSION)
+            proc = Mock(stdout=io.StringIO(f"model: {MODEL}\nreasoning effort: high\nsession id: other\nuser\n"))
+            proc.wait.return_value = 0
+            with patch.object(delegate.subprocess, "Popen", return_value=proc):
+                self.assertEqual(delegate.run_logged(cmd, folder, log, "task", "frontend"), (4, None))
+                proc.terminate.assert_called_once()
+
+    def test_cross_role_resume_is_rejected_before_launch(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(delegate, "SESSION_DIR", Path(folder)):
+            delegate.remember_session("backend", SESSION)
+            args = Mock(role="frontend", resume=True, session=SESSION, plan=True)
+            with patch.object(delegate, "run_logged") as launch:
+                self.assertEqual(delegate.run_task(args, "codex", "foreign"), 4)
+                launch.assert_not_called()
+
+    @patch.object(delegate, "host_fingerprint", return_value="fresh receipt")
+    def test_invalid_fresh_header(self, _gate):
+        for effort, session in (("medium", SESSION), ("high", "invalid"), ("high", "")):
+            with tempfile.TemporaryDirectory() as folder:
+                log = Path(folder) / "run.log"
+                cmd = delegate.build_command("frontend", "codex", True, log)
+                header = f"model: {MODEL}\nreasoning effort: {effort}\nsession id: {session}\nuser\n"
+                proc = Mock(stdout=io.StringIO(header))
+                proc.wait.return_value = 0
+                with patch.object(delegate.subprocess, "Popen", return_value=proc):
+                    self.assertEqual(delegate.run_logged(cmd, folder, log, "task", "frontend"), (4, None))
+                    proc.terminate.assert_called_once()
 
     def test_failed_repair_stops_without_fallback(self):
         for role in ("backend", "frontend"):
@@ -124,46 +140,7 @@ class DevelopmentModels(unittest.TestCase):
                     self.assertEqual(delegate.verify_and_fix(role, binary, [], {}, SESSION), ([], 4))
                     run.assert_called_once()
                     cmd = run.call_args.args[0]
-                    if role == "backend":
-                        self.assertEqual(cmd[:6], ["codex", "exec", "resume", SESSION, "-m", MODEL])
-                    else:
-                        self.assertEqual(cmd[:9], ["agy", "--model", NEON, "--effort", "high", "--mode", "auto", "--conversation", SESSION])
-
-    @patch.object(delegate, "host_fingerprint", return_value="fresh receipt\n")
-    def test_antigravity_accepts_only_a_successful_matching_conversation(self, gate):
-        result = {"status": "SUCCESS", "response": ANSWER, "conversation_id": SESSION}
-        cases = [
-            (result, 0, 0), (result, 7, 7), ("garbage", 0, 4), ([], 0, 4),
-            ({**result, "status": "ERROR"}, 0, 4), ({**result, "response": " "}, 0, 4),
-            ({**result, "response": "[EXECUTION BLOCKED]"}, 0, 4), ({**result, "model": MODEL}, 0, 4),
-            ({**result, "model_id": NEON, "effort": "high"}, 0, 0), ({**result, "effort": "medium"}, 0, 4),
-            ({**result, "conversation_id": "invalid"}, 0, 4), ({**result, "conversation_id": SESSION.upper()}, 0, 4),
-        ]
-        for payload, code, expected in cases:
-            with self.subTest(payload=payload, code=code), tempfile.TemporaryDirectory() as folder:
-                log = Path(folder) / "run.log"
-                cmd = delegate.build_command("frontend", "agy", False, False, log, SESSION)
-                output = Mock(returncode=code, stdout=json.dumps(payload), stderr="")
-                with patch.object(delegate.subprocess, "run", return_value=output) as run:
-                    actual = delegate.run_logged(cmd, folder, log, "task\nline 2", "frontend")
-                self.assertEqual(actual, (expected, None if expected else SESSION))
-                self.assertEqual(run.call_args.args[0], [*cmd, "fresh receipt\ntask\nline 2"])
-                self.assertNotIn("task\nline 2", log.read_text(encoding="utf-8"))
-                self.assertEqual(log.with_suffix(".md").exists(), not expected)
-        self.assertEqual(gate.call_count, len(cases))
-
-    @unittest.skipUnless(os.name == "nt", "Windows install path")
-    def test_uses_local_agy_executable_when_missing_from_path(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
-            native = Path(folder) / "agy/bin/agy.exe"
-            native.parent.mkdir(parents=True)
-            with patch.object(delegate.shutil, "which", side_effect=lambda name: None if name.endswith(".exe") else "agy.cmd"):
-                self.assertIsNone(delegate.find_binary("agy"))
-            native.touch()
-            with patch.object(delegate.shutil, "which", return_value=None):
-                for interactive in (True, False):
-                    self.assertEqual(delegate.find_binary("agy", interactive), str(native))
-                    self.assertIsNone(delegate.find_binary("codex", interactive))
+                    self.assertEqual(cmd[:6], ["codex", "exec", "resume", SESSION, "-m", MODEL])
 
     def test_frontend_repairs_are_scoped_to_original_conversation(self):
         paths = ["frontend/src/model.js"]
@@ -172,62 +149,12 @@ class DevelopmentModels(unittest.TestCase):
             with patch.object(delegate, "snapshot", return_value={paths[0]: "after"}), patch.object(delegate, "host_verify") as verify:
                 verify.side_effect = [["failed"], ["still failed"], []]
                 with patch.object(delegate, "run_logged", return_value=(0, SESSION)) as run:
-                    self.assertEqual(delegate.verify_and_fix("frontend", "agy", paths, before, SESSION), (paths, 0))
+                    self.assertEqual(delegate.verify_and_fix("frontend", "codex", paths, before, SESSION), (paths, 0))
                     self.assertEqual(run.call_count, 2)
                     for call in run.call_args_list:
-                        expected = delegate.build_command("frontend", "agy", False, False, call.args[2], SESSION)
+                        expected = delegate.build_command("frontend", "codex", False, call.args[2], SESSION)
                         self.assertEqual(call.args[0], expected)
                         self.assertEqual(call.args[1], delegate.ROOT / "frontend")
-
-    def test_foreign_explicit_resume_never_starts_frontend(self):
-        args = Mock(role="frontend", resume=True, session=SESSION, interactive=False, plan=False)
-        for row, status in [("other 1.2MB idle " + SESSION, 0), (SESSION + " 1.2MB idle", 1)]:
-            with patch.object(delegate.subprocess, "run", return_value=Mock(stdout=row, returncode=status)) as listing:
-                self.assertEqual(delegate.run_task(args, "agy", "foreign"), 4)
-                listing.assert_called_once()
-                self.assertEqual(listing.call_args.args[0], ["agy", "conversations", "list", "--limit", "0"])
-
-    @patch.object(delegate, "host_fingerprint", return_value="checked\n")
-    def test_cli_fallback_is_not_success(self, gate):
-        result = json.dumps({"status": "SUCCESS", "response": ANSWER, "conversation_id": SESSION})
-        warning = "warning: --mode auto is not available for this account; continuing in the default mode."
-        with tempfile.TemporaryDirectory() as folder, patch.object(delegate.subprocess, "run") as run:
-            run.return_value = Mock(returncode=0, stdout=result, stderr=warning)
-            self.assertEqual(delegate.run_logged(["agy"], folder, Path(folder) / "x.log", "task", "frontend"), (4, None))
-            run.assert_called_once()
-
-    @patch.object(delegate, "host_fingerprint", return_value="checked\n")
-    def test_interactive_rejects_unconfirmed_conversation(self, gate):
-        sent = f"cli] Sending user message to conversation {SESSION}"
-        with tempfile.TemporaryDirectory() as folder, patch.object(delegate.subprocess, "run", return_value=Mock(returncode=0)):
-            log = Path(folder) / "terminal.log"
-            for output in ("", sent.upper(), sent.replace(SESSION, SESSION.upper()), sent + "\n" + sent.replace(SESSION, SESSION.upper()),
-                           sent + "\n[EXECUTION BLOCKED]", sent + "\nwarning: --mode plan not available"):
-                with self.subTest(output=output):
-                    log.write_text(output, encoding="utf-8")
-                    self.assertEqual(delegate.run_interactive(["agy"], folder, log, "task", SESSION), (4, None))
-
-    @patch.object(delegate, "host_fingerprint", side_effect=[None, "checked\n"])
-    @patch("sys.stdin.isatty", return_value=True)
-    @patch("sys.stdout.isatty", return_value=True)
-    def test_interactive_requires_fresh_host_check_and_records_session(self, _out, _in, gate):
-        args = Mock(role="frontend", resume=False, session=None, task="Continue.", interactive=True, plan=False)
-        with tempfile.TemporaryDirectory() as folder, patch.object(delegate, "LOG_DIR", Path(folder)):
-            log = Path(folder) / "approved-frontend.log"
-            with patch.object(delegate, "snapshot", return_value={}), patch.object(delegate, "tree_snapshot"), patch.object(delegate, "save_patch"):
-                with patch.object(delegate, "SESSION_DIR", Path(folder)), patch.object(delegate.subprocess, "run") as run:
-                    self.assertEqual(delegate.run_task(args, "agy", "blocked"), 4)
-                    run.assert_not_called()
-                    run.return_value.returncode = 0
-                    log.write_text(f"session] Forwarding user message to conversation {SESSION} (items=1)")
-                    self.assertEqual(delegate.run_task(args, "agy", "approved"), 0)
-                    self.assertEqual(delegate.last_session("frontend"), SESSION)
-                    self.assertEqual(gate.call_count, 2)
-                    run.assert_called_once()
-                    cmd = run.call_args.args[0]
-                    self.assertEqual(cmd[:-1], delegate.build_command("frontend", "agy", False, True, log))
-                    self.assertTrue(cmd[-1].startswith("checked\nRead ../AGENTS.md"))
-                    self.assertEqual(run.call_args.kwargs["cwd"], delegate.ROOT / "frontend")
 
 
 class FingerprintChecks(unittest.TestCase):
@@ -253,11 +180,11 @@ class FingerprintChecks(unittest.TestCase):
 
     def test_no_launch_on_gate_failure(self):
         with patch.object(delegate, "host_fingerprint", return_value=None), patch.object(delegate.subprocess, "Popen") as launch, \
-                patch.object(delegate.subprocess, "run") as agy:
+                patch.object(delegate.subprocess, "run") as run:
             for role in ("backend", "frontend"):
                 self.assertEqual(delegate.run_logged([], ".", Path("no.log"), "task", role), (4, None))
             launch.assert_not_called()
-            agy.assert_not_called()
+            run.assert_not_called()
 
     def test_gate_timeout_stops_without_retry(self):
         error = delegate.subprocess.TimeoutExpired("pwsh", 240)
