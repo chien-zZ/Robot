@@ -3308,3 +3308,43 @@ Read fully and follow: `D:/Robot/_bmad/render/bmad-build/robot-a758b15b806e/e2d9
 - 证据：tmp/delegate/20261231-130940-465051-host-{backend,knowledge}.log，tmp/mcp-merge-verify/recheck-host-frontend-final.log 和同目录桌面及窄屏截图。
 - 影响：仅同步功能分支。迁移验证使用隔离库，未修改部署数据库。
 - 遗留：PR 等待审核和合入。
+
+## MCP 调用权限简化
+- 时间：2026-12-31 12:31 +08:00
+- 分支：feature/mcp-access（独立工作树）
+- 基线：origin/main 43384f16d94a004fa4ec57156eeb359e53d8297b
+- 目标：合并个人写入选项，匿名明确只读工具预选共享，保留存量授权。
+- 关键决策：新写入沿用 R1 协议，旧值保留。个人 OAuth、写入辅助工具不预选共享。目录缺失保护原授权。
+- 结果：主机后端 27 项、前端构建与 285 项测试通过，复核桌面与窄屏截图。六条审查意见已处理。
+- 改动文件：backend/mcp-actions.mjs、backend/tests/mcp-{admin,interop}.test.mjs、docs/local-console.md
+- 改动文件：frontend/src/mcp{,-tools,-detail,-form}.js、frontend/src/mcp-form.css、frontend/tests/mcp-approval.test.mjs
+- 改动文件：_bmad-output/plan-mcp-access.md、_bmad-output/forge-mcp-access/、handoff.md
+- 证据：tmp/delegate/20261231-115457-778753-host-backend.log、tmp/delegate/20261231-122757-180532-host-frontend.log
+- 证据：tmp/mcp-access-final-*.png、tmp/mcp-access.patch（源代码、测试及文档可反向应用）
+- 影响：无迁移，无服务器改动。旧待确认操作可能因说明变化需重新发起。
+- 遗留：工作区 .venv 直接运行 pytest 时 Docker 管道拒绝访问，12 项环境错误。项目独立主机环境完成全套。
+
+## 同步主线并提交 MCP 调用权限合并请求
+- 时间：2026-12-31 12:58 +08:00
+- 分支：feature/mcp-access
+- 基线：功能提交 5616b61，合入 origin/main 8bfa40c0b927415a65fdafa176c2d9e191e33f51。
+- 目标：提交并推送 MCP 调用权限变更，向 main 发起合并请求。
+- 关键决策：保留主线 OAuth 有效期、双方交接记录及授权保护。个人工作记录、截图和日志仅保留在本机。
+- 结果：前端构建和 296 项测试通过。后端前两次 pytest 各 26 项通过、Node 组超时，独立运行 Node 全量 2524 项通过、3 项跳过。
+- 改动文件：frontend/src/mcp-form.js、frontend/tests/mcp-approval.test.mjs、handoff.md 合并冲突，其他主线变更自动合并。
+- 证据：tmp/pr-serial-build.log、tmp/pr-serial-frontend.log、tmp/pr-mcp-node.log、tmp/pr-mcp-final-pytest.log。
+- 影响：仅发布功能分支、请求合入 main，不执行合并或部署。
+- 遗留：前端委派完成文件修改后遇额度限制，由主机复核差异并执行构建和测试。
+
+## 同步 !8 并解决 !9 的表单冲突
+- 时间：2026-12-31 13:27 +08:00
+- 分支：feature/mcp-access
+- 基线：c7c34f2 合入 origin/main 87637864db0b9633bf70d0c1857f13cce33ba468。
+- 目标：解决 !8 合入后 !9 的冲突，更新原合并请求。
+- 关键决策：保留双方交接记录、职责生成与编辑、授权目录保护和调用权限提示。前端委派额度耗尽后经用户单次授权处理三处冲突。
+- 结果：后端 29 项、知识库 271 项、前端构建和 303 项测试通过，复核桌面与窄屏草稿、空态、错误和编辑保护。
+- 改动文件：frontend/src/mcp-form.js、handoff.md，其余为主线自动合并。
+- 证据：python scripts/delegate.py backend --verify-only，tmp/delegate/20261231-132049-710272-host-{backend,knowledge}.log，退出 0。
+- 证据：cd frontend && npm run build && npm test，tmp/merge9-{build,test}.log，退出 0。截图 tmp/merge9-ready-*.png。
+- 影响：更新 !9 来源分支，未合入主线或部署。
+- 遗留：浏览器验收使用本地测试数据，未向真实模型发请求。

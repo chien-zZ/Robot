@@ -101,7 +101,7 @@ export function actionAdapter(members, actor, lookup, saved) {
       const { target, impact } = snapshot
         ? { target: snapshot.target, impact: snapshot.impact + '（版本 ' + snapshot.version + '）' }
         : actionSummary(write, args);
-      return { actor: actor.id, workspace, target, impact: write.risk + ' · ' + write.remote_name + ' · ' + impact,
+      return { actor: actor.id, workspace, target, impact: write.remote_name + ' · ' + impact,
         evidence: previewEvidence(taskRevision, args, snapshot?.version) };
     },
     async checkReceipt(operationId, signal) {

@@ -107,6 +107,36 @@ test('MCP confirms only the latest attested draft without another upstream reque
   await f.call('/' + server.id + '/tools/save', { revision: refreshed.revision, selections: [selectionFor(read)] }, { status: 409 });
 });
 
+test('MCP refresh, resave and retest preserve personal approvals and both write risk values', async t => {
+  const catalog = [syntheticRead, syntheticWrite, descriptor('update', false)];
+  const f = await adminFixture(t, rpcFixture((_, options, { method }) =>
+    rpcReply(options, method === 'tools/list' ? { tools: catalog } : undefined)));
+  const config = { name: 'Synthetic', endpoint: syntheticEndpoint, auth: { mode: 'none' } };
+  const draft = await f.call('/test', config);
+  const selections = draft.tools.map(tool => ({
+    ...selectionFor(tool), personal: true,
+    ...(tool.canWrite ? { access: 'write', risk: tool.name === 'mutate' ? 'R1' : 'R2' } : { access: 'read' }),
+  }));
+  const { server } = await f.call('/save', { ...config, draftId: draft.draftId, selections });
+  const path = '/' + server.id;
+  const before = await f.call(path + '/tools');
+  assert.deepEqual(before.tools.map(({ name, state, access, personal, risk }) => [name, state, access, personal, risk]), [
+    ['lookup', 'approved', 'read', true, null],
+    ['mutate', 'approved', 'write', true, 'R1'],
+    ['update', 'approved', 'write', true, 'R2'],
+  ]);
+  const refreshed = await f.call(path + '/refresh', { revision: before.revision });
+  assert.deepEqual(refreshed.tools, before.tools);
+  const shared = selections.map(item => item.access === 'write' ? { ...item, personal: false } : item);
+  await f.call(path + '/tools/save', { revision: refreshed.revision, selections: shared }, { status: 422 });
+  const saved = await f.call(path + '/tools/save', { revision: refreshed.revision, selections });
+  assert.deepEqual(saved.tools, before.tools);
+  const edit = { ...config, id: server.id, revision: saved.revision };
+  const retest = await f.call('/test', edit);
+  await f.call('/save', { ...edit, draftId: retest.draftId, selections });
+  assert.deepEqual((await f.call(path + '/tools')).tools, before.tools);
+});
+
 test('MCP health leases, passive success, business quotas and hard revocation survive competing workers', async t => {
   let dispatched = 0, healthy = 0, callsAreHeld, callStarted;
   const transport = rpcFixture(async (_, options, { method }) => {
