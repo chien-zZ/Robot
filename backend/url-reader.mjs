@@ -53,10 +53,14 @@ async function publicDns(host, signal) {
   return answers.flat();
 }
 
+export function publicDomain(host) {
+  return host.replace(/\.$/u, '').includes('.') && !/\.(?:local|localhost|lan|internal|home\.arpa|test|invalid|onion)\.?$/iu.test(host);
+}
+
 export async function addressesFor(url, resolve = lookup, publicResolve = publicDns, signal) {
   const host = url.hostname.replace(/^\[|\]$/gu, '');
   const literal = isIP(host);
-  if (!literal && (!host.replace(/\.$/u, '').includes('.') || /\.(?:local|localhost|lan|internal|home\.arpa|test|invalid|onion)\.?$/iu.test(host))) {
+  if (!literal && !publicDomain(host)) {
     throw new ToolError('NON_PUBLIC_URL', '仅支持公网域名。');
   }
   let addresses = literal ? [{ address: host, family: literal }] : await resolve(host, { all: true });

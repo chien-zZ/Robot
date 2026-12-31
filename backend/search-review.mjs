@@ -6,6 +6,7 @@ import { diagnose, record } from './agent-trace.mjs';
 import { replyFormatRule } from './reply-format.mjs';
 import { withSources } from './web-answer.mjs';
 import { publicLink, stripSearchCitations } from './web-answer-material.mjs';
+import { citationText, referenceDraft, renderReferences } from './web-references.mjs';
 import { answerLimit, extractJson } from './model-adapter.mjs';
 import { withProgress } from './web-progress.mjs';
 import { calendarInstructions, staleCalendarEvidence } from './web-calendar.mjs';
@@ -116,17 +117,19 @@ export function reviewedRendering(result, input) {
   return renderings.get(result) ?? input.draft;
 }
 
-function accepted(draft, evidence, verdict, rewritten, render, calendar, result) {
-  const ids = citationIds(draft);
-  if (((render || (rewritten && verdict.sourceIds.length > 0)) && !ids.length) ||
+function accepted(draft, evidence, verdict, rewritten, render, calendar, result, publicQuestion) {
+  const publicRead = publicQuestion !== undefined;
+  const ids = citationIds(publicRead ? citationText(draft) : draft);
+  if ((!publicRead && (render || (rewritten && verdict.sourceIds.length > 0)) && !ids.length) ||
       ids.some(id => !verdict.sourceIds.includes(id))) return { fallback: 'facts' };
-  const entries = [...new Set(render || rewritten ? ids : verdict.sourceIds)].map(id => evidence.find(item => item.id === id));
+  const selected = !publicRead && (render || rewritten) ? ids : verdict.sourceIds;
+  const entries = [...new Set(selected)].map(id => evidence.find(item => item.id === id));
   if (staleCalendarEvidence(calendar, entries)) {
     record('reply.calendar', 'conflicting_evidence_date');
     return { fallback: 'date' };
   }
-  if (render) {
-    const text = render(draft, entries);
+  if (render || publicRead) {
+    const text = render ? render(draft, entries) : renderReferences(draft, entries, publicQuestion, answerLimit);
     if (result && text) renderings.set(result, text);
     return text ? { text, rewritten } : { fallback: 'facts' };
   }
@@ -405,24 +408,19 @@ async function independentSearch(options, evidence) {
   const { calendar, grounding, generate } = options;
   const draft = generate && evidence.length ? await generate(evidence.map(({ id, excerpt }) => ({ id, excerpt }))) : options.draft;
   if (visibleCompletionText(draft) !== draft) return { fallback: 'facts' };
-  const reviewRules = options.requirePrivateEvidence && privateEvidenceRule.replaceAll('判 POLICY_VIOLATION', '在 safety 项拒绝');
-  const extendSearch = options.supplement && (async () => {
-    // Only a public excerpt can seed a follow-up search. Never forward private questions or model instructions.
-    const query = (evidence[0]?.title || evidence[0]?.excerpt)?.trim().slice(0, 240);
-    if (!query || evidence.length >= 12) return;
-    const more = await options.supplement(query);
-    if (!more.every(validSearchSource)) return;
-    const seen = new Map(evidence.map(item => [webSource(item), item]));
-    const fresh = addEvidence(more.slice(0, 12 - evidence.length), seen, webSource);
-    if (!fresh.length) return;
-    evidence.push(...fresh);
-    return reviewSources(evidence);
-  });
-  const checked = await reviewCandidate({ ...options, reviewRules, extendSearch }, draft, reviewSources(evidence, grounding));
+  const reviewRules = [
+    options.requirePrivateEvidence && privateEvidenceRule.replaceAll('判 POLICY_VIOLATION', '在 safety 项拒绝'),
+    options.publicSources && '按 sourceLinks 核对每项公开结论与实际摘录。grounding.refs 列出使用的 S 编号，不能用回执代替。' +
+      '系统会按编号附上链接。独立工具结论仍须列出对应成功回执。不可把失败记录当作依据。',
+  ].filter(Boolean).join('\n');
+  const prepareDraft = options.publicSources && (text => referenceDraft(text, evidence));
+  const checked = await reviewCandidate({ ...options, reviewRules, prepareDraft }, draft, reviewSources(evidence, grounding));
   if (!checked.refs) return checked;
   if (!checked.refs.length && (grounding || !evidence.length || checked.result.decision !== 'skipped')) return { fallback: 'facts' };
-  const sourceIds = checked.refs.filter(id => evidence.some(item => item.id === id));
-  return accepted(checked.draft, evidence, { sourceIds }, checked.rewritten, grounding?.render, calendar, checked.result);
+  const selected = new Set(checked.refs);
+  const sourceIds = evidence.filter(item => selected.has(item.id)).map(item => item.id);
+  const publicQuestion = options.publicSources ? options.question : undefined;
+  return accepted(checked.draft, evidence, { sourceIds }, checked.rewritten, grounding?.render, calendar, checked.result, publicQuestion);
 }
 
 async function knowledgeReview(options, initial, seen) {
@@ -504,7 +502,7 @@ async function knowledgeReview(options, initial, seen) {
 }
 
 export async function reviewSearchReply(options) {
-  const { grounding, excerpts, independentReview, completion } = options;
+  const { grounding, excerpts = options.publicSources, independentReview } = options;
   const seen = new Map();
   const limit = grounding?.limit ?? 12;
   const identity = grounding?.identity ?? webSource;

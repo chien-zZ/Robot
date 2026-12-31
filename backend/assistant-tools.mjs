@@ -217,7 +217,7 @@ export function turnTools(question, options) {
     assertAccess: options.assertAccess && (() => options.assertAccess()),
   });
   const mcp = intent || requiresPage ? undefined : options.mcpTurn;
-  const external = new Map((mcp?.offers ?? []).map(offer => [offer.definition.name, offer]));
+  const external = new Map((mcp?.offers ?? []).filter(offer => !offer.coolingDown).map(offer => [offer.definition.name, offer]));
   const remote = [...external.values()];
   const definitions = external.size
     ? Object.freeze([...builtins.definitions, ...remote.filter(offer => !offer.resolveAction).map(offer => offer.definition)])

@@ -12,7 +12,7 @@ import { traceExecution } from '../trace-execution.mjs';
 import { webCalendar } from '../web-calendar.mjs';
 import { completionReview } from '../web-completion.mjs';
 import { requireTaskExecutionIntent } from '../web-task-decision.mjs';
-import { durableReview, fixture, packet, passages, reply } from './knowledge-handoff-fixture.mjs';
+import { durableReview, fixture, packet, passages, publicRecords, reply } from './knowledge-handoff-fixture.mjs';
 
 const settings = { ...reply, deliveryReviewEnabled: false };
 const signal = new AbortController().signal;
@@ -20,6 +20,87 @@ const question = '请回答问题。';
 const draft = '**原样答复**';
 const session = () => reviewSession({ platform: 'web', sender: 'reader', id: 'request' }, 'window', modelBudget(), settings);
 const options = () => ({ independentReview: session(), signal, question, complete: assert.fail });
+
+const notice = 'https://public.example.org/opening';
+const closed = '展厅周一闭馆。';
+const records = [{ url: 'https://archive.example.org/', text: '去年开放。' }, { url: notice, text: closed }];
+
+for (const protocol of ['chat', 'responses']) {
+  for (const [label, body, expected, personal] of [
+    ['public', closed + '[公告](' + notice + ')', closed + '公告[1]\n\n搜索来源\n[1] ' + notice],
+    ['unrelated', closed, closed],
+    ['unbound', closed + '[3]'],
+    ['conflict', closed + '[S1](' + notice + ')'],
+    ['forged', closed + '[2] https://invented.example.org/'],
+    ['fragment', closed + ' ' + notice + '#secret'],
+    ['personal', closed + ' ' + notice, undefined, true],
+    ['private record', closed, closed, true],
+  ]) {
+    test(protocol + ' review off checks public citation scope before saving ' + label, async t => {
+      const { call, mcp } = publicRecords({ structuredContent: { records } }, 'record_reader');
+      const turn = mcp();
+      turn.offers[0].personal = Boolean(personal);
+      const model = fixture(t, protocol, undefined, (request, index) => {
+        assert.ok(index < 2);
+        return packet(protocol, index ? body : '', index ? [] : [call], { stream: Boolean(request.stream) });
+      });
+      const job = durableReview(t, model.answer, { settings, mcp: () => turn });
+      const run = job.ask('请核实开馆时间。');
+      if (expected) await run;
+      else await assert.rejects(run, { status: 422 });
+      assert.deepEqual(job.saved.map(row => row[1]), expected ? [expected] : []);
+      assert.deepEqual(job.events.filter(([type]) => type !== 'step'), expected ? [['send', expected]] : []);
+      assert.equal(model.count(), 2);
+      assert.equal(job.modelTurn.budget.taskUsage().reviewed, 0);
+    });
+  }
+}
+
+function publicOptions() {
+  const opt = options();
+  const tool = 'folio';
+  const callId = opt.independentReview.bindMcp(tool, {}, undefined, true);
+  const result = { tool, ok: true, data: { source: 'untrusted_external_data', value: { records } } };
+  return { ...opt, webReply: true, mcpEvidence: [{ callId, tool, result, publicRead: true }] };
+}
+
+test('only citation tokens change in a reply with code, a list and a user link', async () => {
+  const link = 'https://example.org/original?item=7';
+  const examples = ['[1] 甲', '[2] 乙', '`a[1] = "[S9]"`', '~~~js', 'let item = arr[2]', '~~~', '[你的链接](' + link + ')'].join('\n');
+  const opt = publicOptions();
+  const body = examples + '\n' + closed;
+  const checked = await reviewReply({ ...opt, question: '保留 ' + link, draft: body + '［２］' });
+  assert.equal(checked.text, body + '[1]\n\n搜索来源\n[1] ' + notice);
+  opt.independentReview.seal(checked.text);
+  opt.mcpEvidence[0].result.data.value = {};
+  assert.throws(() => opt.independentReview.verify(checked.text), { status: 409 });
+});
+
+test('review off cannot join a different tool or unbound call to the current receipt', async () => {
+  for (const mismatch of [{ callId: 'M2' }, { tool: 'other' }, { publicRead: false }]) {
+    const opt = publicOptions();
+    Object.assign(opt.mcpEvidence[0], mismatch);
+    const checked = await reviewReply({ ...opt, draft: closed + '[2]' });
+    assert.equal(checked.text, undefined);
+  }
+});
+
+for (const protocol of ['chat', 'responses']) {
+  test(protocol + ' review off preserves a successful explicit page redirect and its query', async t => {
+    const url = 'https://example.org/notice';
+    const finalUrl = 'https://example.org/actual?doc=7';
+    const readUrl = t.mock.fn(async () => ({ tool: 'read_url', ok: true, data: { url: finalUrl, text: closed }, error: null }));
+    const call = { name: 'read_url', id: 'page', args: JSON.stringify({ url }) };
+    const model = fixture(t, protocol, undefined, (body, index) =>
+      packet(protocol, index ? closed : '', index ? [] : [call], { stream: Boolean(body.stream) }));
+    const answer = (text, history, rules, options) => model.answer(text, history, rules, { ...options, readUrl });
+    const job = durableReview(t, answer, { settings });
+    await job.ask('请读这份公告 ' + url);
+    assert.equal(readUrl.mock.callCount(), 1);
+    assert.equal(job.saved[0][1], closed + '\n\n网页来源\n[1] ' + finalUrl);
+    assert.equal(model.count(), 2);
+  });
+}
 
 for (const protocol of ['chat', 'responses']) {
   test(protocol + ' skips delivery only, saves exact text and records no reviewer attempt', async t => {
@@ -81,7 +162,7 @@ test('isolated skips, copies, other sessions, edited drafts, modified inputs and
 });
 
 test('only trusted search links render and calculation mismatches remain blocked', async () => {
-  const url = 'https://example.test/page';
+  const url = 'https://example.org/page';
   const opt = { ...options(), excerpts: [{ url, excerpt: '周一闭馆' }] };
   const { text } = await reviewReply({ ...opt, draft: '周一闭馆。[S1]' });
   assert.equal(text, '周一闭馆。[1]\n\n搜索来源\n[1] ' + url);
@@ -111,8 +192,8 @@ test('a final result can replace an intermediate calculation without hiding forg
 
 test('uncited search excerpts cannot supply a footer or veto a draft on an unrelated date', async () => {
   const calendar = webCalendar('明天', Date.parse('2031-01-03T03:00:00Z'));
-  const stale = { url: 'https://example.test/old', excerpt: '2030-01-04 休息。' };
-  const fresh = { url: 'https://example.test/new', excerpt: '2031-01-04 开放。' };
+  const stale = { url: 'https://example.org/old', excerpt: '2030-01-04 休息。' };
+  const fresh = { url: 'https://example.org/new', excerpt: '2031-01-04 开放。' };
   const opt = { ...options(), calendar };
   const draft = '暂时无法核实开放时间。';
   for (const excerpts of [[stale], [fresh, stale]]) {

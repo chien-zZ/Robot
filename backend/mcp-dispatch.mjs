@@ -39,7 +39,7 @@ export async function approvedOffers(pool, actor, { key, forModel = false, forRe
   return key ? bindServices(offers, key) : offers;
 }
 
-export async function liveOffer(db, offer, actor, { lock = false, dispatched = false, reuse = false, preflight = false } = {}) {
+export async function liveOffer(db, offer, actor, { lock = false, dispatched = false, reuse = false, preflight = false, requireApproval = false } = {}) {
   if (!await requireAccess(db, actor, false, lock)) throw new McpError('revoked');
   const server = await getServer(db, offer.server_id, lock);
   if (server?.execution_revision !== offer.server_revision) throw new McpError('revoked');
@@ -54,10 +54,10 @@ export async function liveOffer(db, offer, actor, { lock = false, dispatched = f
     if (!grant || (!preflight && grant.renewal_due) || server.revision !== offer.config_revision) throw new McpError('revoked');
     Object.assign(server, grant, { auth_mode: 'bearer', auth_name: null, personal: true });
   }
-  if (!dispatched || offer.personal) {
+  if (!dispatched || offer.personal || requireApproval) {
     if (!server.enabled || server.dispatch_revision !== offer.dispatch_revision || tool.state !== 'approved'
       || tool.dispatch_revision !== offer.tool_dispatch_revision) throw new McpError('unavailable');
-    if (tool.auth_blocked_at) throw new McpError('auth_blocked');
+    if ((!dispatched || offer.personal) && tool.auth_blocked_at) throw new McpError('auth_blocked');
     if (tool.cooling_down && !reuse && !dispatched) throw new McpError('cooldown');
   }
   return server;

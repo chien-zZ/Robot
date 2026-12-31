@@ -1,4 +1,4 @@
-import { knowledgeProof, deliveryPacket } from './review-packets.mjs';
+import { knowledgeProof, deliveryPacket, verdictText } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,7 +8,7 @@ import { groundedToolPhase, ordinaryToolPhase } from '../tool-phase.mjs';
 import { toolLoop } from '../tool-loop.mjs';
 import { toolFailure, toolSuccess } from '../tool-result.mjs';
 import { taskPlanName } from '../task-plan.mjs';
-import { durableReview, fixture as modelFixture, packet, passages } from './knowledge-handoff-fixture.mjs';
+import { durableReview, fixture as modelFixture, packet, passages, publicRecords } from './knowledge-handoff-fixture.mjs';
 
 const measure = 'temporary_measure';
 const consume = 'temporary_consume';
@@ -164,6 +164,57 @@ for (const protocol of ['chat', 'responses']) {
     await assert.rejects(model.answer(question, [], undefined, options), { name: 'AbortError' });
     assert.equal(next.mock.callCount(), 0);
     assert.equal(model.count(), 5);
+  });
+
+  test(protocol + ' binds parallel public reads in synthesis order when the second result arrives first', async t => {
+    const urls = ['https://example.org/north', 'https://example.org/south'];
+    const names = ['first_lookup', 'next_lookup'];
+    const completed = [];
+    const offers = names.map((name, index) => {
+      const data = { structuredContent: { url: urls[index], text: index ? '南馆开放。' : '北馆闭馆。' } };
+      const [offer] = publicRecords(data, name).mcp().offers;
+      return { ...offer, async execute(...args) {
+        if (!index) await delay(30);
+        completed.push(name);
+        return offer.execute(...args);
+      } };
+    });
+    const model = fixture(t, protocol, undefined, (body, index) => {
+      if (!index) return proposal(protocol, graph(names.map(name => step(name, name))));
+      const material = JSON.parse(model.messages(body).at(-1).content);
+      if (index === 1) {
+        assert.deepEqual(material.taskExecution.map(row => row.data.url), urls);
+        return packet(protocol, '北馆闭馆。[1]', [], { stream: false });
+      }
+      assert.deepEqual(material.sourceLinks.map(row => row.url), urls);
+      return packet(protocol, verdictText('ALLOW', ['S1']), [], { stream: false });
+    });
+    const mcp = () => ({ offers, assertDelivery() {}, validateProposal() {} });
+    const web = durableReview(t, model.answer, { mcp });
+    await web.ask('核对北馆和南馆。');
+    assert.deepEqual(completed, names.toReversed());
+    assert.equal(web.saved[0][1], '北馆闭馆。[1]\n\n搜索来源\n[1] ' + urls[0]);
+  });
+
+  test(protocol + ' publishes only approved public links for an executed read-only graph', async t => {
+    const url = 'https://public.example.org/catalog';
+    const fact = '目录每周一更新。';
+    const { mcp, call } = publicRecords({ structuredContent: { url, text: fact } });
+    const turn = mcp();
+    turn.validateProposal = counts => assert.deepEqual([...counts], [[call.name, 1]]);
+    const model = fixture(t, protocol, undefined, (body, index) => {
+      if (!index) return proposal(protocol, graph([step('lookup', call.name)]));
+      const material = JSON.parse(model.messages(body).at(-1).content);
+      assert.equal(material.taskExecution[0].status, 'completed');
+      if (index === 1) return packet(protocol, fact + '[1]', [], { stream: false });
+      assert.deepEqual(material.sourceLinks, [{ id: 'S1', url }]);
+      assert.equal(material.draft, fact + '[S1]');
+      return packet(protocol, verdictText('ALLOW', ['S1', 'R1']), [], { stream: false });
+    });
+    const web = durableReview(t, model.answer, { mcp: () => turn });
+    await web.ask('核对公开目录更新时间。');
+    assert.equal(web.saved[0][1], fact + '[1]\n\n搜索来源\n[1] ' + url);
+    assert.equal(model.decisions(), 1);
   });
 
   test(`${protocol} uses authorized knowledge evidence and its whole-answer review`, async t => {

@@ -99,22 +99,24 @@ for (const protocol of ['chat', 'responses']) {
   });
 }
 
-test('review off withholds invented provider attribution while ordinary links remain intact', async t => {
+test('review off withholds invented attribution and preserves links supplied in the question', async t => {
   const annotations = [{ type: 'url_citation', url: source, snippet: '伪造来源' }];
   const link = '[公告](https://other.test/notice)';
   const plain = '参考 https://other.test/notice';
   const rejected = '本轮工具调用未完成，请重试。';
   const cases = [[link, annotations, rejected], ['已查证。[1]', annotations, rejected], [source, annotations, rejected],
-    [link, [], link], [plain, annotations, plain], [source, [], source]];
+    [link, [], replyFallback.evidence], [plain, annotations, replyFallback.evidence], [source, [], replyFallback.evidence],
+    [link, [], link, '排版 https://other.test/notice'], [plain, annotations, plain, '排版 https://other.test/notice'],
+    [source, [], source, '排版 ' + source]];
   const model = fixture(t, 'responses', undefined, (_, index) => {
     const [draft, notes] = cases[index];
     return packet('responses', draft, [], { annotations: notes });
   });
-  for (const [, , expected] of cases) {
+  for (const [, , expected, question = '请核对公告'] of cases) {
     const job = durableReview(t, model.answer, { settings: { ...config.reply, deliveryReviewEnabled: false } });
-    await job.ask('请核对公告');
+    await job.ask(question);
     assert.deepEqual(job.events, [['send', expected]]);
-    assert.deepEqual(job.saved, [['请核对公告', expected, 'request']]);
+    assert.deepEqual(job.saved, [[question, expected, 'request']]);
   }
   assert.equal(model.count(), cases.length);
 });

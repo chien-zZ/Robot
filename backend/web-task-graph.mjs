@@ -15,6 +15,7 @@ import { record } from './agent-trace.mjs';
 
 export async function executeTaskGraph(client, state, batches, options, local, { observe, render }) {
   let session, terminalReply;
+  const steps = batches.flat();
   const calculations = [];
   const { workSignal, signal, toolLoop: loop } = options;
   async function dispatch(step, offer, args, guard, reserveAction) {
@@ -51,7 +52,7 @@ export async function executeTaskGraph(client, state, batches, options, local, {
         return;
       }
       if (terminal) terminalReply = true;
-      const call = { name: step.capability, arguments: JSON.stringify(args) };
+      const call = { name: step.capability, arguments: JSON.stringify(args), taskIndex: steps.indexOf(step) };
       if (session && offer.groundedReceipt?.(validatedArgs, result)) {
         const receipt = `C${calculations.length + 1}`;
         calculations.push({ id: receipt, args: validatedArgs, result: result.data });

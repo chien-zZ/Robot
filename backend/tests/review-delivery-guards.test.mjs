@@ -261,7 +261,7 @@ test('04 a passing knowledge verdict still needs the exact result path on the re
 });
 
 test('05 seal accepts only the approved text with deterministic citation substitution, never arbitrary prose or truncation', async () => {
-  const url = 'https://example.test/hours';
+  const url = 'https://example.org/hours';
   const independentReview = session();
   const options = { ...base, independentReview, draft: body, excerpts: [{ url, excerpt: quote }], complete: () => verdictText('ALLOW', ['S1']) };
   const approved = await reviewReply(options);

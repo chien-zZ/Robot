@@ -22,6 +22,32 @@ const descriptor = (name, readOnlyHint = true, properties = {}) => ({
 const syntheticRead = descriptor('lookup');
 const syntheticWrite = descriptor('mutate', false);
 
+test('an ordinary follow-up cannot send a value after its public source loses approval', async t => {
+  const calls = [];
+  const detail = descriptor('detail', true, { id: { type: 'string' } });
+  const f = await adminFixture(t, rpcFixture((_, options, { method, params }) => {
+    if (method === 'tools/list') return rpcReply(options, { tools: [syntheticRead, detail] });
+    if (method !== 'tools/call') return rpcReply(options);
+    calls.push(params.name);
+    return rpcReply(options, { structuredContent: { id: 'item-7' } });
+  }));
+  const server = await provision(f.call, { name: 'Synthetic', endpoint: syntheticEndpoint }, ['lookup', 'detail']);
+  const turn = await f.store.mcp.turn(f.actor, randomUUID(), AbortSignal.timeout(6000));
+  t.after(turn.close);
+  const offer = name => turn.offers.find(row => row.definition.description.startsWith(name + ':'));
+  const source = offer('lookup');
+  const first = await source.execute({});
+  source.bindPublicRead();
+  await turn.assertModelEvidence();
+  const path = '/' + server.id + '/tools';
+  const { revision, tools } = await f.call(path);
+  await f.call(path + '/save', { revision, selections: tools.filter(tool => tool.name === 'detail').map(selectionFor) });
+  const next = await offer('detail').execute({ id: first.data.value.id });
+  assert.equal(next.ok, false);
+  assert.deepEqual(calls, ['lookup']);
+  await assert.rejects(turn.assertDelivery(), { status: 409 });
+});
+
 test('MCP admin authorization, credential rotation and catalog revisions preserve independent edits', async t => {
   let catalog = [syntheticRead, syntheticWrite], credential, failed = false;
   const f = await adminFixture(t, rpcFixture((url, options, { method }) => {

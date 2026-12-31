@@ -1,10 +1,11 @@
 import { deliveryReviewOff } from './review-session.mjs';
-import { reviewCandidate } from './review-delivery.mjs';
+import { publicReadEvidence, reviewCandidate } from './review-delivery.mjs';
 import { reviewLimit } from './audit-tasks.mjs';
 import { diagnose, record } from './agent-trace.mjs';
 import { withSources } from './web-answer.mjs';
 import { replyFormatRule } from './reply-format.mjs';
-import { privateEvidenceRule, reviewSearchReply } from './search-review.mjs';
+import { unsupportedLinks } from './web-references.mjs';
+import { privateEvidenceRule, replyFallback, reviewSearchReply } from './search-review.mjs';
 import { extractVerdict } from './model-adapter.mjs';
 import { reasoningTypes } from './model-content.mjs';
 import { withProgress } from './web-progress.mjs';
@@ -230,13 +231,32 @@ export async function reviewReply(options) {
   const draft = visibleCompletionText(options.draft);
   if (options.taskDecision && draft !== options.draft) return { fallback: 'policy' };
   if (options.independentReview && (!draft || draft !== options.draft)) return { fallback: 'facts' };
-  if (options.excerpts !== undefined) return reviewSearchReply(options);
+  if (options.excerpts !== undefined) {
+    if (options.independentReview && options.webReply && !options.grounding) return { fallback: 'facts' };
+    return reviewSearchReply(options);
+  }
   if (!options.independentReview) return legacyReview(options);
+  const protectedTurn = options.taskDecision || options.pendingWrite || options.turn?.actionDecision || options.incompleteSettlement ||
+    options.grounding || options.knowledgeSources || options.preference || options.sources?.length ||
+    (options.independentReview.effects && options.independentReview.effects !== 'none');
+  if (!protectedTurn && options.mcpEvidence?.length) {
+    const evidence = publicReadEvidence(options);
+    if (evidence.publicSources.length) return reviewSearchReply({ ...options, ...evidence });
+  }
   const progress = hostProgress(options.taskDecision, draft);
   const policy = options.taskDecision ? taskReviewInstructions(options.taskDecision, draft) :
     options.requirePrivateEvidence && privateEvidenceRule;
-  const reviewRules = policy && policy.replaceAll('判 POLICY_VIOLATION', '在 safety 项拒绝并设 route 为 block');
-  const checked = await reviewCandidate({ ...options, reviewRules }, draft, [], { progress, preference: options.preference });
+  const noSources = options.webReply && !protectedTurn && !options.taskExecution;
+  const noEvidence = noSources && !options.localEvidence?.length && !options.mcpEvidence?.some(item => item.result?.ok);
+  const reviewRules = [
+    policy && policy.replaceAll('判 POLICY_VIOLATION', '在 safety 项拒绝并设 route 为 block'),
+    noSources && !noEvidence && '各项结论分别核对。grounding.refs 只列实际支持正文的成功回执编号。其他事项的成功结果和失败记录均不能证明未核实的事实。保留独立核实的内容，不得推荐未经核实的网址。',
+    noEvidence && '本轮没有成功的工具回执。未能核实的说明不需要引文，grounding.refs 应为空。失败记录不能证明所问事实。禁止虚构查证结果或推荐未经核实的网址。',
+  ].filter(Boolean).join('\n');
+  const unverified = (text, allowEvidence = false) => text !== options.reminderReply && unsupportedLinks(text, { ...options, allowEvidence });
+  const prepareDraft = text => noEvidence && unverified(text, true) ? replyFallback.evidence : text;
+  const checked = await reviewCandidate({ ...options, reviewRules, prepareDraft }, draft, [], { progress, preference: options.preference });
+  if (checked.refs && options.webReply && unverified(checked.draft)) return { fallback: noSources ? 'evidence' : 'facts' };
   return checked.refs ? { text: checked.draft, rewritten: checked.rewritten } : checked;
 }
 

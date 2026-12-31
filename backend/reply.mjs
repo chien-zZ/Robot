@@ -144,6 +144,7 @@ function answerOptions(model, web, raw, event, session, signal, budget, modelSes
     ...(web?.localToolRegistrations && { localToolRegistrations: web.localToolRegistrations }),
     ...(model && !knowledge && { toolLoop: loop, deadline }),
     onSources: (sources, sourceLabel) => Object.assign(evidence, { sources, sourceLabel }),
+    onReminderReply: text => { evidence.reminderReply = text; },
     onTaskGoal: taskGoal => {
       evidence.taskGoal = taskGoal;
       if (web?.actionDecision) evidence.calendar = ordinaryWebCalendar(taskGoal);
@@ -236,7 +237,7 @@ async function assessDraft({ action, reply, reviewer, independentReview, reviewT
   const rules = replyRules(current.reply, 'markdown');
   const approved = await auditTaskReply(auditReply, reviewer, {
     turn: reviewTurn, question: evidence.taskGoal ?? question, history, draft: reply, rules,
-    pendingWrite: Boolean(pendingReminder || followUp?.proposal),
+    pendingWrite: Boolean(pendingReminder || followUp?.proposal), reminderReply: followUp?.reply,
     preference: action?.op, ...evidence, complete, canRecoverKnowledge: Boolean(recoverKnowledge),
   }, signal, access, evidence);
   if (modelSession?.assertHistory) await modelSession.assertHistory();
