@@ -180,8 +180,17 @@
   --altcha-spinner-color: var(--accent);
   --altcha-shadow: drop-shadow(0 6px 16px rgba(16, 24, 20, 0.12));
   --altcha-transition-duration: 200ms;
+  --altcha-checkbox-transition-duration: 200ms;
 }
 .auth-altcha[aria-invalid="true"] { --altcha-border-color: var(--danger); }
+.auth-altcha[data-code-sent="true"] {
+  --altcha-border-color: color-mix(in srgb, var(--success) 28%, transparent);
+  --altcha-color-base: var(--success-soft);
+  --altcha-color-base-content: var(--success);
+  --altcha-color-success: var(--success);
+  --altcha-checkbox-transition-duration: 0ms;
+  pointer-events: none;
+}
 @media (prefers-color-scheme: dark) {
   .auth-altcha {
     --altcha-color-error-content: #2d0c09;

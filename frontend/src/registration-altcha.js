@@ -47,31 +47,29 @@ export function ensureRegistrationAltcha() {
   });
 }
 
-export function mountRegistrationAltcha(host, { onChange } = {}) {
-  ensureRegistrationAltcha();
-  let payload = '';
-  const widget = document.createElement('altcha-widget');
-  widget.id = 'auth-altcha';
-  widget.className = 'auth-altcha';
-  widget.setAttribute('challenge', CHALLENGE_URL);
-  widget.setAttribute('language', 'zh-cn');
-
-  const clearWidget = () => {
-    payload = '';
-    if (typeof widget.reset === 'function') widget.reset();
+function bindAltchaEvents(widget, state, clearWidget, onChange) {
+  const blockLocked = event => {
+    if (!state.codeSent && !state.sending) return;
+    if (event.type === 'keydown' && event.key !== ' ' && event.key !== 'Enter') return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
   };
-
+  for (const type of ['click', 'change', 'keydown']) {
+    widget.addEventListener(type, blockLocked, true);
+  }
   widget.addEventListener('verified', event => {
+    if (state.codeSent || state.sending) return;
     lastChallengeError = '';
-    payload = typeof event?.detail?.payload === 'string' ? event.detail.payload : '';
-    onChange?.({ state: 'verified', payload, error: '' });
+    state.payload = typeof event?.detail?.payload === 'string' ? event.detail.payload : '';
+    onChange?.({ state: 'verified', payload: state.payload, error: '' });
   });
   widget.addEventListener('statechange', event => {
-    const state = event?.detail?.state;
-    if (state === 'verified') return;
-    payload = '';
-    if (state === 'error') {
+    const next = event?.detail?.state;
+    if (next === 'verified' || state.codeSent || state.sending) return;
+    state.payload = '';
+    if (next === 'error') {
       queueMicrotask(() => {
+        if (state.codeSent || state.sending) return;
         const error = lastChallengeError || '人机验证失败，请点击重试';
         lastChallengeError = '';
         clearWidget();
@@ -79,17 +77,56 @@ export function mountRegistrationAltcha(host, { onChange } = {}) {
       });
       return;
     }
-    onChange?.({ state, payload: '', error: '' });
+    onChange?.({ state: next, payload: '', error: '' });
   });
   widget.addEventListener('expired', () => {
+    if (state.codeSent || state.sending) return;
     clearWidget();
     onChange?.({ state: 'expired', payload: '', error: '人机验证已过期，请重新验证' });
   });
+}
 
+export function mountRegistrationAltcha(host, { onChange } = {}) {
+  ensureRegistrationAltcha();
+  const state = { payload: '', codeSent: false, sending: false };
+  const widget = document.createElement('altcha-widget');
+  widget.id = 'auth-altcha';
+  widget.className = 'auth-altcha';
+  widget.setAttribute('challenge', CHALLENGE_URL);
+  widget.setAttribute('language', 'zh-cn');
+
+  const clearWidget = () => {
+    state.payload = '';
+    state.codeSent = false;
+    state.sending = false;
+    widget.removeAttribute('data-code-sent');
+    if (typeof widget.reset === 'function') widget.reset();
+  };
+
+  const markCodeSent = () => {
+    state.payload = '';
+    state.sending = false;
+    state.codeSent = true;
+    widget.setAttribute('data-code-sent', 'true');
+    if (typeof widget.reset === 'function') widget.reset('verified');
+  };
+
+  const consumePayload = () => {
+    if (state.codeSent || state.sending || !state.payload) return '';
+    const proof = state.payload;
+    state.payload = '';
+    state.sending = true;
+    return proof;
+  };
+
+  bindAltchaEvents(widget, state, clearWidget, onChange);
   host.replaceChildren(widget);
   return {
     widget,
-    getPayload: () => payload,
+    getPayload: () => (state.codeSent || state.sending ? '' : state.payload),
+    consumePayload,
+    isCodeSent: () => state.codeSent,
+    markCodeSent,
     reset: clearWidget,
     focus() {
       const target = widget.querySelector('input[type="checkbox"], button, [tabindex]') ?? widget;
