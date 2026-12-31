@@ -51,18 +51,29 @@ async function expire(db, where, reason, value, signal) {
   await db.query(`DELETE FROM body USING event WHERE body.id=event.id AND trace_id IN (${selection})`, [value]);
 }
 
+function traceJson(data, secrets) {
+  return JSON.stringify(data, function (key, value) {
+    // Omit secret-bearing properties before serialization. Array indices are implicit.
+    if (key && !Array.isArray(this)) {
+      for (const secret of secrets) if (key.includes(secret)) return undefined;
+    }
+    return redact(key, value, secrets);
+  });
+}
+
 function traceEvent(trace, stage, status, detail, payload, now) {
   const id = trace.id + ':' + ++trace.sequence;
+  const secrets = new Set([...trace.secrets].sort((a, b) => b.length - a.length));
   const content = trace.capture && payload !== undefined
-    ? JSON.stringify(payload, (name, value) => redact(name, value, trace.secrets)) : undefined;
+    ? traceJson(payload, secrets) : undefined;
   const size = content === undefined ? 0 : Buffer.byteLength(content);
   if (size) {
     detail = { ...detail, bytes: size, originalBytes: Buffer.byteLength(JSON.stringify(payload)),
       fields: payload && typeof payload === 'object' ? Object.keys(payload).filter(field =>
         /^(?:model|messages|instructions|input|tools|include|choices|output|arguments|data|error)$/u.test(field)) : undefined };
   }
-  const tool = safeIdentifier(redact('', detail.tool, trace.secrets)) ?? null;
-  const meta = JSON.stringify(detail, (name, value) => redact(name, value, trace.secrets));
+  const tool = safeIdentifier(redact('', detail.tool, secrets)) ?? null;
+  const meta = traceJson(detail, secrets);
   return { id, content, size, params: [id, trace.id, now, stage, status, tool, meta] };
 }
 
@@ -115,6 +126,7 @@ export function openTraceStore(pool, { now = Date.now, ttl = 72 * hour, capacity
 }
 
 function redact(key, value, secrets) {
+  if (typeof value === 'number' && secrets.has(String(value))) return '[redacted]';
   if (/^(?:encrypted_content|reasoning_content|reasoning_text|reasoning_details|thinking_content|analysis)$/u.test(key)) return undefined;
   if (value && typeof value === 'object' && ['reasoning', 'thinking', 'thought'].includes(value.type)) return { type: value.type };
   if (['reasoning', 'thinking'].includes(key) && typeof value === 'string') return undefined;

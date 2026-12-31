@@ -11,24 +11,32 @@ const numeric = new Set(['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMax
 export { externalName, externalNamePattern } from './mcp-tool-name.mjs';
 export const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+function credentialVariants(secrets) {
+  const variants = new Set(secrets.filter(Boolean).flatMap(secret => [secret, encodeURIComponent(secret)]));
+  // A token can be a prefix of a session ID. Match the full credential first.
+  return [...variants].sort((a, b) => b.length - a.length);
+}
+
 export function redactText(value, ...secrets) {
+  return cleanText(value, credentialVariants(secrets));
+}
+
+function cleanText(value, secrets) {
   value = value.replace(/\p{Cf}|[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/gu, '');
-  for (const secret of secrets) {
-    if (!secret) continue;
-    value = value.replaceAll(secret, '[已隐藏]').replaceAll(encodeURIComponent(secret), '[已隐藏]');
-  }
+  for (const secret of secrets) value = value.replaceAll(secret, '[已隐藏]');
   return value.replace(/https?:\/\/[^\s"'<>\\]+/giu, link => link.replace(/\/\/[^/@]+@/u, '//').replace(/[?#].*$/u, ''))
     .replace(/\bBearer\s+[^\s"']+/giu, 'Bearer [已隐藏]');
 }
 
-function safeData(value, secret, depth = 0) {
+function safeData(value, secrets, depth = 0) {
   if (depth > 16) throw new McpError('malformed');
-  if (typeof value === 'string') return redactText(value, secret);
-  if (Array.isArray(value)) return value.map(item => safeData(item, secret, depth + 1));
+  if (typeof value === 'number' && secrets.includes(String(value))) return '[已隐藏]';
+  if (typeof value === 'string') return cleanText(value, secrets);
+  if (Array.isArray(value)) return value.map(item => safeData(item, secrets, depth + 1));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [
-    redactText(key, secret),
-    /authorization|password|credential|cookie|api.?key|secret|token/iu.test(key) ? '[已隐藏]' : safeData(item, secret, depth + 1),
+    cleanText(key, secrets),
+    /authorization|password|credential|cookie|api.?key|secret|token/iu.test(key) ? '[已隐藏]' : safeData(item, secrets, depth + 1),
   ]));
 }
 
@@ -193,7 +201,7 @@ export function mcpData(result, secret, limit) {
   if (data == null || data === '' || (typeof data === 'object' && !Object.keys(data).length)
     || (Array.isArray(data.results) && !data.results.length)
     || (data.results === null && Object.keys(data).every(key => lookupMetadata.test(key)))) throw new McpError('no_data');
-  const value = safeData(data, secret);
+  const value = safeData(data, credentialVariants(Array.isArray(secret) ? secret : [secret]));
   if (Buffer.byteLength(JSON.stringify(value)) > limit) throw new McpError('oversized');
   return { source: 'untrusted_external_data', value };
 }

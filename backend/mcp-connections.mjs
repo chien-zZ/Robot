@@ -15,8 +15,10 @@ const denied = () => problem(403, '当前账号无法连接该服务。');
 export const invalidOAuth = () => problem(422, '外部授权失败，请重新连接。', { code: 'MCP_OAUTH' });
 const retryOAuth = () => problem(503, '授权服务暂不可用，请稍后重试。', { code: 'MCP_OAUTH_RETRY', retryable: true });
 const hasPersonal = "EXISTS (SELECT 1 FROM mcp_tools t WHERE t.server_id=s.id AND t.state='approved' AND t.personal)";
-export const liveGrant = `(g.expires_at IS NULL OR g.expires_at>clock_timestamp())
-  AND (g.access_expires_at IS NULL OR g.access_expires_at>clock_timestamp())`;
+export const liveAccess = '(g.access_expires_at IS NULL OR g.access_expires_at>clock_timestamp())';
+const grantWindow = '(g.expires_at IS NULL OR g.expires_at>clock_timestamp())';
+export const liveGrant = `${grantWindow} AND ${liveAccess}`;
+export const renewableGrant = `${grantWindow} AND (${liveAccess} OR (g.expires_at IS NOT NULL AND g.refresh_secret IS NOT NULL))`;
 
 // Same visibility as the personal connection list. Never fetch credentials or unoffered tool definitions.
 export async function connectionGaps(pool, actor) {
@@ -69,6 +71,10 @@ function grantKey(key, owner, server, grant, purpose) {
   return createHmac('sha256', key).update([purpose, owner, server, grant].join('\0')).digest();
 }
 
+export function refreshCredential(key, { account_id, id, grant_id, refresh_secret }) {
+  if (refresh_secret) return unseal(grantKey(key, account_id, id, grant_id, 'mcp-refresh'), refresh_secret);
+}
+
 function publicConnection(key, owner, { grant_id, account_profile, secret, ...server }) {
   if (!server.connected || !server.oauth || !grant_id || !account_profile) return server;
   try {
@@ -81,7 +87,7 @@ function publicConnection(key, owner, { grant_id, account_profile, secret, ...se
   return server;
 }
 
-async function replaceGrant(db, key, actor, server, { secret, expiresAt, profile, seconds, refresh }) {
+async function replaceGrant(db, key, actor, server, { secret, expiresAt, profile, seconds, refresh, started }) {
   if (!validToken(secret)) throw mcpInvalid('secret');
   if (expiresAt != null && (typeof expiresAt !== 'string' || !(Date.parse(expiresAt) > Date.now()))) throw mcpInvalid('expiresAt');
   actor.viewer.assertLive();
@@ -89,13 +95,15 @@ async function replaceGrant(db, key, actor, server, { secret, expiresAt, profile
   const grantId = randomUUID();
   const refreshKey = grantKey(key, actor.id, server.id, grantId, 'mcp-refresh');
   const grant = await first(db, `INSERT INTO mcp_grants(account_id,server_id,secret,expires_at,access_expires_at,refresh_secret,grant_id)
-    VALUES ($1,$2,$3,CASE WHEN $5::int IS NULL THEN $4::timestamptz ELSE statement_timestamp()+$6*interval '1 hour' END,
-      statement_timestamp()+$5*interval '1 second',$7,$8)
+    SELECT $1,$2,$3,CASE WHEN $5::int IS NULL THEN $4::timestamptz ELSE statement_timestamp()+$6*interval '1 hour' END,
+      $9::timestamptz+$5*interval '1 second',$7,$8
+    WHERE $5::int IS NULL OR $7::text IS NOT NULL OR $9::timestamptz+$5*interval '1 second'>clock_timestamp()
     ON CONFLICT (account_id,server_id) DO UPDATE SET secret=excluded.secret,expires_at=excluded.expires_at,grant_id=excluded.grant_id,
       access_expires_at=excluded.access_expires_at,refresh_secret=excluded.refresh_secret
     RETURNING to_jsonb(mcp_grants) ? 'account_profile' AS supports_profile`,
   [actor.id, server.id, seal(key, secret), expiresAt == null ? null : new Date(expiresAt), seconds, server.oauth_hours,
-    refresh ? seal(refreshKey, refresh) : null, grantId]);
+    refresh ? seal(refreshKey, refresh) : null, grantId, started]);
+  if (!grant) return;
   if (grant.supports_profile) {
     const encrypted = profile ? seal(grantKey(key, actor.id, server.id, grantId, 'mcp-account'), JSON.stringify(profile)) : null;
     await db.query('UPDATE mcp_grants SET account_profile=$4 WHERE account_id=$1 AND server_id=$2 AND grant_id=$3',
@@ -152,16 +160,18 @@ async function exchange(key, server, actor, { code, verifier, state, refresh, be
 const due = `g.expires_at>clock_timestamp() AND g.access_expires_at<=clock_timestamp() AND g.refresh_secret IS NOT NULL
   AND s.enabled AND s.deleted_at IS NULL AND s.oauth IS NOT NULL AND ${hasPersonal}`;
 
-async function renew(db, key, actor, { server_id, grant_id }) {
+async function renew(db, key, actor, { server_id, grant_id }, signal, protect) {
   // Only other renewals wait on this lock. Reconnect, revoke and configuration changes can proceed during I/O.
   await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 615064))', [grant_id]);
   const params = [actor.id, server_id, grant_id];
-  const current = () => first(db, `SELECT s.*,g.refresh_secret FROM mcp_grants g JOIN mcp_servers s ON s.id=g.server_id
+  const current = () => first(db, `SELECT s.*,g.refresh_secret,g.secret AS previous,clock_timestamp() AS started
+    FROM mcp_grants g JOIN mcp_servers s ON s.id=g.server_id
     WHERE g.account_id=$1 AND g.server_id=$2 AND g.grant_id=$3 AND ${due}`, params);
   const server = await current();
-  if (!server || !await requireAccess(db, actor)) return;
+  if (!server || signal?.aborted || !await requireAccess(db, actor)) return;
   const beforeSend = async () => {
     if (!await requireAccess(db, actor) || !(await current())) throw stale();
+    signal?.throwIfAborted();
   };
   const fence = `WHERE account_id=$1 AND server_id=$2 AND grant_id=$3 AND refresh_secret=$4
     AND expires_at>clock_timestamp() AND access_expires_at<=clock_timestamp()`;
@@ -170,7 +180,9 @@ async function renew(db, key, actor, { server_id, grant_id }) {
   try {
     const refresh = unseal(refreshKey, server.refresh_secret);
     if (!validToken(refresh)) throw invalidOAuth();
+    protect?.(grant_id, unseal(key, server.previous), refresh);
     token = await exchange(key, server, actor, { refresh, beforeSend });
+    protect?.(grant_id, token.secret, token.refresh);
   } catch (error) {
     // An invalid credential requires reconnect. Leave a transient transport failure retryable.
     if (error.details?.code === 'MCP_OAUTH') {
@@ -182,16 +194,20 @@ async function renew(db, key, actor, { server_id, grant_id }) {
     }
     return;
   }
-  await db.query(`UPDATE mcp_grants SET secret=$5,refresh_secret=$6,access_expires_at=clock_timestamp()+$7*interval '1 second'
-    ${fence}`, [...params, server.refresh_secret, seal(key, token.secret), seal(refreshKey, token.refresh), token.seconds]);
+  // A submitted exchange may rotate the refresh token even if the caller has since cancelled.
+  const updated = await first(db, `UPDATE mcp_grants SET secret=$5,refresh_secret=$6,access_expires_at=$8::timestamptz+$7*interval '1 second'
+    ${fence} RETURNING access_expires_at<=clock_timestamp() AS expired`,
+  [...params, server.refresh_secret, seal(key, token.secret), seal(refreshKey, token.refresh), token.seconds, server.started]);
+  if (updated?.expired) return 'retry';
 }
 
-export async function renewGrants(pool, key, actor, { grantId, toolIds, allowPartial = false } = {}) {
+export async function renewGrants(pool, key, actor, { grantId, toolIds, pins, allowPartial = false, signal, protect } = {}) {
   const grants = await rows(pool, `SELECT g.server_id,g.grant_id FROM mcp_grants g JOIN mcp_servers s ON s.id=g.server_id
     WHERE g.account_id=$1 AND ($2::uuid IS NULL OR g.grant_id=$2) AND ${due}
+      AND ($4::jsonb IS NULL OR g.grant_id::text=($4::jsonb->>g.server_id::text))
       AND ($3::uuid[] IS NULL OR EXISTS (SELECT 1 FROM mcp_tools t
-        WHERE t.server_id=s.id AND t.personal AND t.state='approved' AND t.id=ANY($3)))`, [actor.id, grantId, toolIds]);
-  const results = await Promise.all(grants.map(grant => withTransaction(pool, db => renew(db, key, actor, grant))));
+        WHERE t.server_id=s.id AND t.personal AND t.state='approved' AND t.id=ANY($3)))`, [actor.id, grantId, toolIds, pins]);
+  const results = await Promise.all(grants.map(grant => withTransaction(pool, db => renew(db, key, actor, grant, signal, protect))));
   if (!allowPartial && results.includes('retry')) throw retryOAuth();
 }
 
@@ -246,13 +262,13 @@ export function mcpConnections(pool, key) {
       if (!state) throw stale();
       const result = await change(actor, state.server_id, state, async (db, server) => {
         const pending = await first(db, 'DELETE FROM mcp_oauth_states WHERE account_id=$1 AND credential_version=$2 AND state_hash=$3 ' +
-          'AND expires_at>clock_timestamp() RETURNING verifier', params);
+          'AND expires_at>clock_timestamp() RETURNING verifier,clock_timestamp() AS started', params);
         if (!pending || !server.oauth || new URL(server.oauth.redirectUri).host !== host) throw stale();
         // Commit the one-time deletion even if authorization was denied or the exchange fails.
         if (!code) return;
         const verifier = unseal(key, pending.verifier);
         const token = await exchange(key, server, actor, { code, verifier, state: rawState }).catch(() => null);
-        if (token) return replaceGrant(db, key, actor, server, token);
+        if (token) return replaceGrant(db, key, actor, server, { ...token, started: pending.started });
       });
       actor.viewer.assertLive();
       return { connected: Boolean(result), returnId: returnIdFor(key, rawState) };

@@ -272,16 +272,21 @@ export async function verifySettlement(db, owner, actor, effects, signal, consen
   return items;
 }
 
-// Before the next reservation, the last completed approval must have issued
-// the exact card now being approved. No reservation for this card may exist.
-export async function verifyPreviousEffects(db, owner, actor, effects, signal, consent) {
+// Only rotation revalidation may supply the current locked, unsettled reservation.
+export async function verifyPreviousEffects(db, owner, actor, effects, signal, consent, reserved) {
   signal.throwIfAborted();
   const current = await readWebAction(db, owner.account, consent.requestId);
   if (consent.taskId !== owner.id || consent.threadId !== owner.thread || consent.accountId !== owner.account ||
       !isDeepStrictEqual(current?.proposal, consent) || current.decision?.value !== 'approve' ||
-      current.decision.eventId !== owner.request || current.reservedAction || current.owner !== owner.request || !current.live) throw staleAction();
+      current.decision.eventId !== owner.request || current.owner !== owner.request || !current.live ||
+      (reserved ? current.reservedAction !== consent.id : current.reservedAction)) throw staleAction();
   await currentAction(db, actor, consent);
   const approvals = await lockedApprovals(db, owner);
+  if (reserved) {
+    const row = approvals.pop();
+    if (row?.step !== consent.stepId || row.eventId !== owner.request || row.receipt !== null ||
+        !isDeepStrictEqual(row.proposal, consent) || !isDeepStrictEqual(row.identity, reserved.identity)) throw staleAction();
+  }
   await verifyApprovalChain(db, owner, actor, effects, signal, approvals, consent.requestId);
   return approvals;
 }

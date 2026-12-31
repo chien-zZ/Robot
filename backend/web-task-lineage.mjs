@@ -136,10 +136,11 @@ export function selectorProof({ graph, ordered, attempts, consent, owner, actor,
   const index = effects.findIndex(effect => effect.step === write.id);
   if (index < 0 || !effects[index].offer.external || !cites(consent, read) || !cites(consent, lookup) ||
       !attempts.get(query.id).receipt.snapshot) throw staleAction();
-  return async db => {
+  return async (db, reserved) => {
     const stored = await readTaskAttempts(db, owner.id, { lock: true });
-    if (stored.length !== attempts.size || stored.some(row => !equal(row, attempts.get(row.stepId)))) throw staleAction();
-    const approvals = await verifyPreviousEffects(db, owner, actor, effects, signal, consent);
+    const expected = reserved ? new Map(attempts).set(consent.stepId, reserved) : attempts;
+    if (stored.length !== expected.size || stored.some(row => !equal(row, expected.get(row.stepId)))) throw staleAction();
+    const approvals = await verifyPreviousEffects(db, owner, actor, effects, signal, consent, reserved);
     const { proposal, receipt } = approvals[index];
     if (receipt.snapshot !== prior.snapshot || !cites(proposal, read) || !attests(receipt, proposal, before, after, schema) ||
         !sameSelection(write, proposal, before, after, schema)) throw staleAction();

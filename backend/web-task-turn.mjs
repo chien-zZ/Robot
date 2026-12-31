@@ -93,6 +93,30 @@ function approvalSchedule(graph, consent) {
   return { mcpApprovals, expected, ordered };
 }
 
+function actionReservation({ consent, owner, task, taskSignal, lease, credentialVersion, limits, proofs }) {
+  return (step, offer, args, identity, validateEvidence) => lease.mutate(async db => {
+    if (!consent || consent.stepId !== step.id || !isDeepStrictEqual([args, identity], [consent.arguments, consent.identity])) {
+      throw staleAction();
+    }
+    const pinned = { ...identity, actionId: consent.id };
+    const validate = async (connection, reserved) => {
+      await validateEvidence?.(connection);
+      await verifyWebAction(connection, consent, credentialVersion, offer, taskSignal);
+      if ((reserved || proofs.size) && !isDeepStrictEqual((await lease.guard(connection)).graph, task.graph)) throw staleAction();
+      for (const check of proofs.values()) await check(connection, reserved);
+    };
+    await validate(db);
+    if (!await reserveTaskAttempt(db, owner, step.id, pinned, limits)) throw staleAction();
+    const revalidate = async connection => {
+      const rows = await readTaskAttempts(connection, owner.id, { lock: true });
+      const reserved = rows.find(row => row.stepId === step.id);
+      if (reserved?.version !== owner.version || reserved.receipt !== null || !isDeepStrictEqual(reserved.identity, pinned)) throw staleAction();
+      await validate(connection, reserved);
+    };
+    return Object.freeze({ id: consent.id, ...consent.resolved, ...(offer.external && { revalidate }) });
+  });
+}
+
 async function taskCheckpoint(pool, { task, owner, requestScope, limits, resumedExpired, taskSignal, lease, consent, onProposal, viewer }) {
   const { mutate, guard } = lease;
   const { credentialVersion } = requestScope;
@@ -149,17 +173,7 @@ async function taskCheckpoint(pool, { task, owner, requestScope, limits, resumed
       onProposal(card, offer);
       proposedStep = step.id;
     }),
-    reserveAction: (step, offer, args, identity, validateEvidence) => mutate(async db => {
-      if (!consent || consent.stepId !== step.id || !isDeepStrictEqual([args, identity], [consent.arguments, consent.identity])) {
-        throw staleAction();
-      }
-      await validateEvidence?.(db);
-      await verifyWebAction(db, consent, credentialVersion, offer, taskSignal);
-      if (proofs.size && !isDeepStrictEqual((await guard(db)).graph, task.graph)) throw staleAction();
-      for (const check of proofs.values()) await check(db);
-      if (!await reserveTaskAttempt(db, owner, step.id, { ...identity, actionId: consent.id }, limits)) throw staleAction();
-      return Object.freeze({ id: consent.id, ...consent.resolved });
-    }),
+    reserveAction: actionReservation({ consent, owner, task, taskSignal, lease, credentialVersion, limits, proofs }),
     async settle(step, receipt) {
       if (receipt.snapshot && !fitsTaskReceipt(receipt)) {
         const { snapshot, ...original } = receipt;

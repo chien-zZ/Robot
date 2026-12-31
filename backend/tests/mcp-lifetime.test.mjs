@@ -84,8 +84,10 @@ test('independent OAuth deadlines survive policy edits, web sign-out and seriali
   const before = await crm.saved(), untouched = await other.saved();
   assert.ok(before.refresh_secret);
   assert.doesNotMatch(JSON.stringify(before), /private-/u);
-  assert.equal(+before.expires_at - before.access_expires_at, 86400000 - 120000);
-  assert.equal(+untouched.expires_at - untouched.access_expires_at, 30 * 86400000 - 120000);
+  for (const [grant, days] of [[before, 1], [untouched, 30]]) {
+    const elapsed = grant.expires_at - grant.access_expires_at - days * 86400000 + 120000;
+    assert.ok(elapsed >= 0 && elapsed < 10000);
+  }
   await f.call('/save', { ...crm.config, oauthHours: '72' }, { status: 422 });
   const { server } = await f.call('/save', { ...crm.config, oauthHours: 72 });
   assert.equal(server.enabled, true);

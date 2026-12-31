@@ -108,7 +108,7 @@ function target(settings) {
 const sendImmediately = async (_method, send) => send();
 
 function rpcFor(settings, session, addresses, options) {
-  const { signal, send = requestMcp, beforeSend = sendImmediately, metrics, reused, protectTrace, onBusinessSend } = options;
+  const { signal, send = requestMcp, beforeSend = sendImmediately, metrics, reused, protectTrace, protectSession, onBusinessSend } = options;
   return async (method, params, limit = catalogBytes, notification = false) => {
     const id = notification ? undefined : ++session.serial;
     const modern = method === 'server/discover' || session.headers['mcp-protocol-version'] === stateless;
@@ -140,7 +140,7 @@ function rpcFor(settings, session, addresses, options) {
       }, assertReady),
     };
     const response = await send(url, options);
-    const read = () => consume(response, headers, id, limit, { method, notification, protectTrace, signal, pooled: !!session.connection });
+    const read = () => consume(response, headers, id, limit, { method, notification, protectTrace, protectSession, signal, pooled: !!session.connection });
     return method === 'tools/call' ? timed(metrics, 'bodyMs', read) : read();
   };
 }
@@ -161,7 +161,7 @@ async function abortable(promise, signal, failure) {
   }
 }
 
-async function consume(response, headers, id, limit, { method, notification, protectTrace, signal, pooled }) {
+async function consume(response, headers, id, limit, { method, notification, protectTrace, protectSession, signal, pooled }) {
   try {
     if (method === 'initialize' && [400, 404, 405].includes(response.statusCode)) throw new McpError('probe');
     checkResponse(response, headers['mcp-session-id']);
@@ -188,6 +188,7 @@ async function consume(response, headers, id, limit, { method, notification, pro
         if (typeof session !== 'string' || !/^[\x21-\x7E]{1,256}$/u.test(session)) throw new McpError('malformed');
         headers['mcp-session-id'] = session;
         protectTrace?.([session, encodeURIComponent(session)]);
+        protectSession?.(session);
       }
     }
     return packet.result;
@@ -313,11 +314,18 @@ async function callInLane(lane, settings, name, args, options) {
       await initialize(rpc, metrics);
       signal.throwIfAborted();
       session.ready = true;
-    }
+    } else options.protectSession?.(session.headers['mcp-session-id']);
     const operationId = options.checkCatalog && await options.checkCatalog(await listTools(rpc), signal);
     return await toolCall(rpc, settings, name, args, operationId);
   } catch (error) {
     const failure = transportError(error, signal, parent);
+    if (!businessSent && options.renewAccess && (failure.renewAccess || failure.httpStatus === 401)) {
+      closeSession(lane);
+      const renewed = await options.renewAccess(signal, failure);
+      signal.throwIfAborted();
+      // Stay in this lane with the original deadline and repeat the entire preflight at most once.
+      return callInLane(lane, renewed, name, args, { ...options, renewAccess: undefined });
+    }
     const broken = !businessSent && ['network', 'timeout'].includes(failure.code);
     const session = lane.session;
     if (broken && session?.connection.pin) lane.failedPin = { signature: session.signature, pin: session.connection.pin[0] };

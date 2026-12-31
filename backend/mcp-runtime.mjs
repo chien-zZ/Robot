@@ -6,7 +6,7 @@ import { diagnose, record, registerTraceSecrets } from './agent-trace.mjs';
 import { withProgress } from './web-progress.mjs';
 import { externalDisplayHint } from './web-progress-display.mjs';
 import { actionAdapter, actionMembers, attestSnapshot, bindOperationReceipt, offerRevision, reconcileAction, renewActionGrants } from './mcp-actions.mjs';
-import { connectionGaps, mcpConnections, renewGrants } from './mcp-connections.mjs';
+import { connectionGaps, mcpConnections, refreshCredential, renewGrants } from './mcp-connections.mjs';
 import { describeAccess, readDenial } from './mcp-outcome.mjs';
 import { mcpAdmin } from './mcp-admin.mjs';
 import { canonical, externalName, hash, mcpData, normalizeCatalog, validMcpArguments } from './mcp-catalog.mjs';
@@ -39,20 +39,30 @@ function allEvidence(state) {
   return state.observations.size ? new Map([...state.used, ...state.observations]) : state.used;
 }
 
-async function liveDispatchOffer(db, state, destination, validateEvidence) {
-  if (!validateEvidence) return liveOffer(db, destination, state.actor, { lock: true });
-  const prior = [...allEvidence(state).values()].map(offer => ({ offer, dispatched: true }));
-  const checks = [{ offer: destination, dispatched: false }, ...prior];
-  checks.sort((a, b) => a.offer.server_id.localeCompare(b.offer.server_id));
-  let current;
-  for (const { offer, dispatched } of checks) {
-    const server = await liveOffer(db, offer, state.actor, { lock: true, dispatched: dispatched && !destination.risk });
-    if (!dispatched) current = server;
+function checkAccess(current, target) {
+  if (target && current.revision !== target.revision) throw new McpError('unavailable');
+  if (current.renewal_due || (target && current.secret !== target.secret)) {
+    throw Object.assign(new McpError('unavailable'), { renewAccess: current.personal });
   }
-  return current;
 }
 
-function authorizeSend(pool, offer, state, target, { signal, metrics, take, markDispatched, guard, verification }) {
+async function liveDispatchOffer(db, state, destination, validateEvidence, target) {
+  const prior = validateEvidence ? [...allEvidence(state).values()].map(offer => ({ offer, dispatched: true })) : [];
+  const checks = [{ offer: destination, dispatched: false }, ...prior];
+  checks.sort((a, b) => a.offer.server_id.localeCompare(b.offer.server_id));
+  for (const { offer, dispatched } of checks) {
+    const same = !dispatched || (offer.server_id === destination.server_id && offer.grant_id === destination.grant_id);
+    const server = await liveOffer(db, offer, state.actor, {
+      lock: true, dispatched: dispatched && !destination.risk, preflight: same || Boolean(destination.risk),
+    });
+    checkAccess(server, same ? target : undefined);
+  }
+  if (destination.personal && checks.at(-1).offer.server_id !== destination.server_id) {
+    checkAccess(await liveOffer(db, destination, state.actor, { lock: true, preflight: true }), target);
+  }
+}
+
+function authorizeSend(pool, offer, state, pending, { signal, metrics, take, markDispatched, guard, verification }) {
   return (method, send, assertReady) => {
     const started = performance.now();
     let measured = false;
@@ -62,8 +72,10 @@ function authorizeSend(pool, offer, state, target, { signal, metrics, take, mark
     };
     return withTransaction(pool, async db => {
       if (state.authorize) await state.authorize(db, signal);
-      const current = await liveDispatchOffer(db, state, offer, method === 'tools/call' && Boolean(guard || verification));
-      if (current.revision !== target.revision || current.secret !== target.secret) throw new McpError('unavailable');
+      if (method === 'tools/call' && pending.revalidate) {
+        await pending.revalidate(db).catch(() => { throw new McpError('revoked'); });
+      }
+      await liveDispatchOffer(db, state, offer, method === 'tools/call' && Boolean(offer.risk || guard || verification), pending.server);
       signal.throwIfAborted();
       assertReady?.();
       if (method === 'tools/call') {
@@ -89,8 +101,8 @@ function modelOutput(offer) {
   return { ...output, properties, required: (output.required ?? []).filter(key => key !== 'operationId') };
 }
 
-function validateResult(response, target, offer, operationId) {
-  const data = mcpData(response, target.credential, target.result_bytes);
+function validateResult(response, target, offer, operationId, secrets) {
+  const data = mcpData(response, secrets, target.result_bytes);
   const output = offer.definition.output;
   if (output && (!response.structuredContent || !validMcpArguments(output, response.structuredContent, target.result_bytes))) {
     throw new McpError('malformed');
@@ -105,10 +117,66 @@ function validateResult(response, target, offer, operationId) {
   return data;
 }
 
+function turnCredentials() {
+  const byGrant = new Map();
+  return (grant, ...values) => {
+    const secrets = byGrant.get(grant) ?? new Set();
+    for (const value of values) {
+      if (!value) continue;
+      secrets.add(value);
+      registerTraceSecrets([value, encodeURIComponent(value)]);
+    }
+    if (grant) byGrant.set(grant, secrets);
+    return [...secrets];
+  };
+}
+
+function attemptCredentials(pool, key, state, offer, pending) {
+  const scope = offer.grant_id ?? offer.server_id;
+  const protect = server => state.protect(scope, resolveServer(key, server).credential, refreshCredential(key, server));
+  const renewAccess = async (active, failure) => {
+    active.throwIfAborted();
+    if (state.authorize) await state.authorize(undefined, active);
+    if (failure?.httpStatus === 401) {
+      const current = await liveOffer(pool, offer, state.actor, { preflight: true });
+      if (!current.renewal_due && current.secret === pending.server.secret) throw failure;
+    }
+    const pins = { [offer.server_id]: offer.grant_id };
+    if (offer.risk) {
+      for (const source of allEvidence(state).values()) {
+        if (!source.personal) continue;
+        if (pins[source.server_id] && pins[source.server_id] !== source.grant_id) throw new McpError('revoked');
+        pins[source.server_id] = source.grant_id;
+      }
+    }
+    try {
+      await renewGrants(pool, key, state.actor, { pins, signal: active, protect: state.protect });
+    } catch (error) {
+      if (error.details?.code === 'MCP_OAUTH_RETRY') pending.outage = true;
+      throw error;
+    }
+    active.throwIfAborted();
+    pending.server = await liveOffer(pool, offer, state.actor);
+    protect(pending.server);
+    return resolveServer(key, pending.server);
+  };
+  protect(pending.server);
+  return { protect, renewAccess, protectSession: id => state.protect(scope, id) };
+}
+
+async function reserveApproved(pool, state, offer, pending, reserveAction) {
+  try { return await reserveAction(); }
+  catch (error) {
+    if (error.details?.code === 'WEB_ACTION_STALE') {
+      await withTransaction(pool, db => liveDispatchOffer(db, state, offer, true, pending.server));
+    }
+    throw new McpError('revoked');
+  }
+}
+
 async function executeAttempt(pool, key, transport, state, offer, args, context) {
   const { callKey, attempt, signal, take, metrics, guard, reserveAction, members } = context;
-  if (offer.personal) await renewGrants(pool, key, state.actor, { grantId: offer.grant_id });
-  let operationId;
+  let operationId, approved;
   const pending = await timed(metrics, 'permissionMs', () =>
     reserveMcp(pool, state.actor, state.turnId, offer, callKey, attempt, signal, state.loop.policy, state.authorize));
   metrics.charged = null;
@@ -117,23 +185,26 @@ async function executeAttempt(pool, key, transport, state, offer, args, context)
   const combined = AbortSignal.any([signal, cancel.signal]);
   let dispatched = false, result, failure, unwatch, plainAck;
   try {
-    const target = resolveServer(key, pending.server);
-    registerTraceSecrets([target.credential, target.credential && encodeURIComponent(target.credential)]);
-    unwatch = periodicRevocation(pool, offer, state.actor, cancel);
-    const beforeSend = authorizeSend(pool, offer, state, target, {
+    const { protect, renewAccess, protectSession } = attemptCredentials(pool, key, state, offer, pending);
+    unwatch = periodicRevocation(pool, offer, state.actor, cancel, () => dispatched);
+    const target = pending.server.renewal_due ? await renewAccess(combined) : resolveServer(key, pending.server);
+    const beforeSend = authorizeSend(pool, offer, state, pending, {
       signal: combined, metrics, take, guard, verification: context.verification, markDispatched: () => { dispatched = true; },
     });
     const response = await state.connection.call(target, offer.remote_name, args, {
-      ...transport, signal: combined, metrics, beforeSend, protectTrace: registerTraceSecrets,
+      ...transport, signal: combined, metrics, beforeSend, protectSession, protectTrace: registerTraceSecrets, renewAccess: offer.personal && renewAccess,
       checkCatalog: async (tools, active) => {
-        const catalog = normalizeCatalog(tools, target);
+        const catalog = normalizeCatalog(tools, resolveServer(key, pending.server));
         for (const tool of members ?? [offer]) {
           const match = catalog.find(item => item.name === tool.remote_name);
           if (!match?.definition.schema || match.fingerprint !== tool.fingerprint) throw new McpError('revoked');
         }
         if (!members) return;
         active.throwIfAborted();
-        const approved = await reserveAction().catch(() => { throw new McpError('revoked'); });
+        checkAccess(await liveOffer(pool, offer, state.actor, { preflight: true }), pending.server);
+        active.throwIfAborted();
+        if (approved) pending.revalidate = approved.revalidate;
+        else approved = await reserveApproved(pool, state, offer, pending, reserveAction);
         if (!approved?.id) throw new McpError('revoked');
         if (offer.definition.helpers) operationId = approved.id;
         return operationId;
@@ -141,17 +212,20 @@ async function executeAttempt(pool, key, transport, state, offer, args, context)
       beforeConnect: state.authorize && (signal => state.authorize(undefined, signal)),
       awaitPrevious: pending.queued ? signal => waitForMcpSettlement(pool, state.turnId, pending, signal) : undefined,
     });
-    await liveOffer(pool, offer, state.actor, { dispatched: true });
+    const secrets = protect(await liveOffer(pool, offer, state.actor, { dispatched: true }));
     if (state.authorize) await state.authorize(undefined, combined);
     combined.throwIfAborted();
-    const data = await timed(metrics, 'bodyMs', () => validateResult(response, target, offer, operationId));
+    const data = await timed(metrics, 'bodyMs', () => validateResult(response, target, offer, operationId, secrets));
     result = state.results.success(externalName(offer.id), data, response.structuredContent, context.verification);
     // actionMembers returns a singleton only for an approved personal write without receipt helpers.
     plainAck = dispatched && members?.length === 1 && !offer.helper && plainTextReply(response, data.value);
   } catch (error) {
-    let reason = cancel.signal.reason ?? error;
+    let reason = cancel.signal.reason ?? (pending.outage && !signal.aborted ? new McpError('unavailable') : error);
     if (!signal.aborted && reason?.code !== 'revoked') {
-      try { await liveOffer(pool, offer, state.actor, { dispatched: true }); }
+      try {
+        const current = await liveOffer(pool, offer, state.actor, { dispatched: true, preflight: !dispatched });
+        if (reason.httpStatus === 401 && (current.renewal_due || current.secret !== pending.server.secret)) reason = new McpError('auth');
+      }
       catch (gate) { if (gate.code === 'revoked') reason = gate; }
     }
     failure = reason instanceof McpError ? reason : new McpError(signal.aborted ? 'cancelled' : 'network');
@@ -189,7 +263,7 @@ function proposalValidator(pool, state, snapshots) {
   };
 }
 
-function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps) {
+function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps, protect) {
   const connection = createMcpTurn(signal);
   const authorize = assertAccess && (async (db, activeSignal) => {
     activeSignal.throwIfAborted();
@@ -198,7 +272,7 @@ function bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, 
     activeSignal.throwIfAborted();
   });
   const state = { actor, gaps, turnId: stableTurn(actor.id, requestId), used: new Map(), observations: new Map(),
-    results: verificationResults(), plainAcks: new WeakSet(), loop, connection, authorize };
+    results: verificationResults(), plainAcks: new WeakSet(), loop, connection, authorize, protect };
   return bindOffers(pool, key, transport, state, signal, offers, assertAccess);
 }
 
@@ -378,10 +452,11 @@ export function mcpRuntime(pool, key, transport) {
     health,
     async turn(actor, requestId, signal, loop = toolLoop(), assertAccess, { guidance } = {}) {
       if (!actor?.viewer?.live()) return;
-      await renewGrants(pool, key, actor, { allowPartial: true });
+      const protect = turnCredentials();
+      await renewGrants(pool, key, actor, { allowPartial: true, signal, protect });
       const offers = await approvedOffers(pool, actor, { key });
       const gaps = guidance ? await connectionGaps(pool, actor) : new Map();
-      if (offers.length || gaps.size) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps);
+      if (offers.length || gaps.size) return bindTurn(pool, key, transport, actor, requestId, offers, signal, loop, assertAccess, gaps, protect);
     },
   };
 }

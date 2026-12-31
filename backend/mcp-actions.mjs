@@ -117,24 +117,37 @@ export function actionAdapter(members, actor, lookup, saved) {
 // Refresh outside the approval transaction. currentAction still checks every pinned grant and tool revision under lock.
 export async function renewActionGrants(pool, key, actor, proposal) {
   if (!externalNamePattern.test(proposal.tool) || actor.id !== proposal.accountId || actor.version !== proposal.credentialVersion) return;
+  const offers = await approvedOffers(pool, actor, { forRenewal: true });
+  const pinned = actionOffers(offers, actor, proposal);
+  if (!pinned) return;
+  const pins = Object.fromEntries([...pinned.members, ...pinned.sources].filter(row => row.personal).map(row => [row.server_id, row.grant_id]));
   const toolIds = [proposal.tool.slice('mcp_'.length), ...(proposal.mcpSources ?? []).map(([id]) => id)];
-  await renewGrants(pool, key, actor, { toolIds });
+  await renewGrants(pool, key, actor, { pins, toolIds });
+}
+
+function actionOffers(offers, actor, proposal) {
+  const write = offers.find(item => externalName(item.id) === proposal.tool);
+  const members = actionMembers(write, offers);
+  if (!members) return;
+  const adapter = actionAdapter(members, actor, undefined, proposal.resolved);
+  if (actor.version !== proposal.credentialVersion || proposal.adapterRevision !== adapter.taskRevision) return;
+  const sources = [];
+  for (const [id, revision] of proposal.mcpSources ?? []) {
+    const source = offers.find(item => item.id === id);
+    if (!source || !isDeepStrictEqual(offerRevision(source), revision)) return;
+    sources.push(source);
+  }
+  return { members, adapter, sources };
 }
 
 export async function currentAction(db, actor, proposal) {
-  const offers = await approvedOffers(db, actor);
-  const write = offers.find(item => externalName(item.id) === proposal.tool);
-  const members = actionMembers(write, offers);
-  if (!members) throw staleAction();
-  for (const [id, revision] of proposal.mcpSources ?? []) {
-    const source = offers.find(item => item.id === id);
-    if (!source || !isDeepStrictEqual(offerRevision(source), revision)) throw staleAction();
+  const pinned = actionOffers(await approvedOffers(db, actor), actor, proposal);
+  if (!pinned) throw staleAction();
+  for (const source of pinned.sources) {
     try { await liveOffer(db, source, actor, { lock: true, reuse: true }); }
     catch { throw staleAction(); }
   }
-  const adapter = actionAdapter(members, actor, undefined, proposal.resolved);
-  if (actor.version !== proposal.credentialVersion || proposal.adapterRevision !== adapter.taskRevision) throw staleAction();
-  return adapter;
+  return pinned.adapter;
 }
 
 export async function reconcileAction(runtime, actor, proposal, policy) {
