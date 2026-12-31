@@ -1,4 +1,4 @@
-import { deliveryPacket } from './review-packets.mjs';
+import { deliveryPacket, verdictText } from './review-packets.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -99,7 +99,7 @@ function modelEvents(protocol, packet) {
   return text + sse({ type: 'response.completed', response: packet });
 }
 
-const mcpGates = ['continuation', 'summary', 'audit', 'publication', 'cancelled'];
+const mcpGates = ['continuation', 'summary', 'audit', 'publication', 'withdrawal', 'cancelled'];
 const mcpControls = ['chat', 'responses'].flatMap(protocol => mcpGates.map(stage => [protocol, stage]));
 
 async function assertUndeliveredMcp(f, path, requestId, { protocol, stage, posts, toolCalls }) {
@@ -118,6 +118,7 @@ async function assertUndeliveredMcp(f, path, requestId, { protocol, stage, posts
 
 for (const [protocol, stage] of [...mcpControls, ['responses', 'audit fallback']]) {
   test(`${protocol} withholds MCP evidence at ${stage}`, { timeout: 20000 }, async t => {
+    const withdrawal = stage === 'withdrawal';
     let observed = false, revoked = false;
     const toolEntered = Promise.withResolvers(), posts = [], toolCalls = [];
     const { settings, errors } = await modelFixture(t, protocol, async (body, path) => {
@@ -132,6 +133,7 @@ for (const [protocol, stage] of [...mcpControls, ['responses', 'audit fallback']
         await revoke();
         return Response.json({}, { status: 404 });
       }
+      if (audit && withdrawal) return modelPacket(protocol, { text: verdictText('ALLOW', ['S1']) });
       if (audit && stage === 'publication') {
         return modelPacket(protocol, { text: deliveryPacket(JSON.parse((body.input ?? body.messages).at(-1).content)) });
       }
@@ -144,17 +146,20 @@ for (const [protocol, stage] of [...mcpControls, ['responses', 'audit fallback']
         toolEntered.resolve();
         if (stage === 'cancelled') await delay(15000, undefined, { signal: options.signal });
       }
-      return rpcReply(options, method === 'tools/call' ? { structuredContent: { code: '3' } } : undefined);
+      const data = withdrawal ? { url: 'https://example.org/forecast', text: expected } : { code: '3' };
+      return rpcReply(options, method === 'tools/call' ? { structuredContent: data } : undefined);
     }), settings);
     const server = await provision(f.call, { name: 'Fixture', endpoint }, ['geo']);
-    const held = stage === 'publication' ? await holdTraceWrite(t, f.pool, (stage, status) => stage === 'audit' && status === 'ALLOW') : undefined;
+    const held = withdrawal || stage === 'publication'
+      ? await holdTraceWrite(t, f.pool, (stage, status) => stage === 'audit' && status === 'ALLOW') : undefined;
     if (!held) t.after(await installTracing(() => openTraceStore(f.pool)));
     if (stage === 'summary') {
       const { revision, mode, text } = await f.store.model();
       await f.store.configure({ revision, mode, text, agentPolicy: { toolBatches: 1 } }, true);
     }
     const revoke = async () => {
-      await f.pool.query("UPDATE mcp_tools SET state='held',execution_revision=execution_revision+1 WHERE server_id=$1", [server.id]);
+      if (withdrawal) await f.call('/' + server.id + '/tools/save', { revision: server.revision, selections: [] });
+      else await f.pool.query("UPDATE mcp_tools SET state='held',execution_revision=execution_revision+1 WHERE server_id=$1", [server.id]);
       revoked = true;
     };
     const answer = f.store.answer.bind(f.store);
@@ -292,6 +297,48 @@ async function assertWeatherProgress(f, requestId, frames) {
   ]);
   assert.deepEqual(failed, saved.progress.steps.filter(step => step.status === 'failed'));
   assert.doesNotMatch(JSON.stringify(saved.progress), /weather-[0-9]|MCP_|Hangzhou|Shanghai|coordinates|93\.184/u);
+}
+
+for (const [protocol, remote] of [['responses', 'folio'], ['chat', 'prism']]) {
+  test(protocol + ' Web cites only the approved external record selected by an independent review', async t => {
+    const source = 'https://public.example.org/notice';
+    const fact = '展厅周一闭馆。';
+    const invoked = [];
+    const { errors, settings } = await modelFixture(t, protocol, body => {
+      const messages = body.input ?? body.messages;
+      if (!body.tools) {
+        const material = JSON.parse(messages.at(-1).content);
+        assert.equal(material.evidence[0].text, fact);
+        assert.equal(material.receipts[0].status, 'success');
+        return modelPacket(protocol, { text: verdictText('ALLOW', ['S1']) });
+      }
+      assert.ok(body.tools.every(tool => tool.type === 'function'));
+      assert.doesNotMatch(body.instructions ?? messages[0].content, /无法访问网络/u);
+      const [result] = toolOutputs(body);
+      if (!result) {
+        const tools = body.tools.map(item => item.function ?? item);
+        assert.ok(!tools.some(tool => tool.description?.startsWith('unapproved:')));
+        const tool = tools.find(item => item.description?.includes('查阅公开公告'));
+        return modelPacket(protocol, { call: { id: 'one', name: tool.name, args: { topic: '展厅' } } });
+      }
+      assert.equal(result.data.source, 'untrusted_external_data');
+      return modelPacket(protocol, { text: fact });
+    });
+    const service = { ...descriptor(remote, ['topic']), description: '查阅公开公告' };
+    const f = await adminFixture(t, rpcFixture((_, options, { method, params }) => {
+      if (method === 'tools/list') return rpcReply(options, { tools: [service, descriptor('unapproved', [])] });
+      if (method !== 'tools/call') return rpcReply(options);
+      invoked.push([params.name, params.arguments]);
+      return rpcReply(options, protocol === 'chat' ? { content: [{ type: 'text', text: 'URL: ' + source + '\nText: ' + fact }] }
+        : { structuredContent: { results: [{ url: source, snippet: fact }, { url: 'https://unused.example.org/', text: '其他通知' }] } });
+    }), settings);
+    await provision(f.call, { name: 'Fixture', endpoint }, [remote]);
+    const response = await f.post('/api/chat', { question: '请查公开公告，展厅周一开放吗？', mode: 'model' }, f.user);
+    assert.deepEqual(errors, []);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.equal((await response.json()).answer, fact + '\n\n搜索来源\n[1] ' + source);
+    assert.deepEqual(invoked, [[remote, { topic: '展厅' }]]);
+  });
 }
 
 test('Web reviews a partial answer after a failed external tool is paused', async t => {
@@ -527,4 +574,26 @@ test('warm HTTPS dispatch rechecks approvals and leaves the final quota slot for
   const { rows } = await f.pool.query("SELECT outcome,dispatched FROM mcp_calls WHERE kind='tool' ORDER BY id");
   assert.deepEqual(rows, [{ outcome: 'ok', dispatched: true }, { outcome: 'unavailable', dispatched: false },
     { outcome: 'ok', dispatched: true }]);
+});
+
+test('public read failures never issue evidence, but a business record can describe a failed job', async t => {
+  let payload;
+  const f = await adminFixture(t, rpcFixture((_, options, { method }) => {
+    if (method === 'tools/list') return rpcReply(options, { tools: [descriptor('catalogue', [])] });
+    return rpcReply(options, method === 'tools/call' ? { structuredContent: payload } : undefined);
+  }));
+  await provision(f.call, { name: 'Fixture', endpoint }, ['catalogue']);
+  const read = async value => {
+    payload = value;
+    const turn = await f.store.mcp.turn(f.actor, randomUUID(), AbortSignal.timeout(5000));
+    try { return await turn.offers[0].execute({}); }
+    finally { turn.close(); }
+  };
+  for (const failure of [{ ok: false }, { success: false }, { status: 'failed' }]) {
+    const result = await read({ ...failure, results: [{ url: 'https://example.org/', snippet: 'unsupported' }] });
+    assert.equal(result.error.code, 'MCP_TOOL_ERROR');
+    assert.equal(result.data, null);
+  }
+  const job = { job: 'alpha', status: 'failed', error: { code: 17 } };
+  assert.deepEqual((await read(job)).data.value, job);
 });

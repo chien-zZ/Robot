@@ -6,6 +6,7 @@ import { UpstreamFailoverError } from './model-adapter.mjs';
 import { InvalidReview } from './review-diagnostics.mjs';
 import { toolScalarIn, toolScalars } from './tool-result.mjs';
 import { taskExecutionReviewRule, toolCoverageRule } from './tool-closeout.mjs';
+import { citationText } from './web-references.mjs';
 import { outcomeRule } from './mcp-outcome.mjs';
 
 export const reviewLimit = 65536;
@@ -74,10 +75,13 @@ function instructions(required, outcome) {
 
 export function reviewMaterial(input, required) {
   const { question, history, rules, draft, evidence, receipts, actions, obligations, calendar, currentDate, taskExecution, completionScope } = input;
+  const sourceLinks = evidence.filter(item => item.kind === 'search' && item.original?.callId)
+    .map(({ id, original }) => ({ id, url: original.url }));
   // Keep failed receipts in the private validation snapshot. Show authorization outcomes separately, without citable receipt IDs.
   const denied = row => row.status === 'failed' && row.result === 'MCP_AUTH' && row.callId &&
     input.externalOutcome?.reads.some(read => read.callId === row.callId && read.tool === row.tool && ['denied', 'expired'].includes(read.status));
   return JSON.stringify({
+    ...(sourceLinks.length && { sourceLinks }),
     question, rules, draft, checks: required, obligations, currentDate, taskExecution, completionScope,
     externalOutcome: input.externalOutcome,
     calendar: calendar && { currentDate: calendar.currentDate, timeZone: calendar.timeZone, relativeDates: calendar.relativeDates },
@@ -122,6 +126,12 @@ function materialFailure(input) {
   for (const source of evidence) {
     if (!text(source?.id) || ids.has(source.id) || !text(source.kind) || !text(source.identity) ||
         !versioned(source.version) || !text(source.text)) return 'invalid_reference';
+    if (source.kind === 'search' && source.original?.callId) {
+      const { callId, tool } = source.original;
+      const matches = receipts.filter(row => row.callId === callId);
+      if (matches.length !== 1 || matches[0].tool !== tool || matches[0].status !== 'success') return 'invalid_receipt';
+      if (!input.binding?.privateBinding?.mcp?.some(row => row.callId === callId && row.tool === tool && row.publicRead)) return 'invalid_reference';
+    }
     ids.add(source.id);
   }
   for (const receipt of receipts) {
@@ -136,7 +146,7 @@ function materialFailure(input) {
         !versioned(action.version) || !object(action.args)) return 'invalid_argument';
     ids.add(action.id);
   }
-  for (const [, id] of draft.matchAll(/\[([SCR]\d+)\]/gu)) {
+  for (const [, id] of citationText(draft).matchAll(/\[([SCR]\d+)\]/gu)) {
     if (id.startsWith('S') ? !evidence.some(item => item.id === id) : !receipts.some(item => item.id === id && item.status === 'success')) {
       return id.startsWith('S') ? 'invalid_reference' : 'invalid_receipt';
     }
@@ -166,18 +176,30 @@ function supportedReceipt({ tool, status, result }, draft) {
   });
 }
 
-function referenceFailure({ check, status, refs }, { evidence, actions, receipts, draft, externalOutcome }) {
+function unsupportedSource({ evidence, receipts, draft }, selected) {
+  return evidence.some(({ id, kind, original }) => kind === 'search' && original?.callId && selected(id) &&
+    !receipts.some(row => row.callId === original.callId && row.tool === original.tool && supportedReceipt(row, draft)));
+}
+
+function referenceFailure({ check, status, refs }, input) {
+  const { evidence, actions, receipts, draft, externalOutcome } = input;
   const ids = new Set([...evidence, ...actions, ...receipts].map(item => item.id));
   if (status === 'reject' && ['grounding', 'coverage'].includes(check) && externalOutcome?.submitted === false) ids.add('submission');
   if (refs.some(id => !ids.has(id))) return 'invalid_reference';
   if (status !== 'pass') return;
   if (check === 'intent' && actions.some(item => !refs.includes(item.id))) return 'invalid_argument';
   if (check !== 'grounding') return;
+  if (unsupportedSource(input, id => refs.includes(id))) return 'invalid_receipt';
   if (receipts.some(item => refs.includes(item.id) && !supportedReceipt(item, draft))) return 'invalid_receipt';
+  for (const row of receipts) {
+    if (!row.callId || !refs.includes(row.id)) continue;
+    const excerpts = evidence.filter(item => item.kind === 'search' && item.original?.callId === row.callId);
+    if (excerpts.length && !excerpts.some(item => refs.includes(item.id))) return 'invalid_reference';
+  }
   if (actions.some(item => refs.includes(item.id))) return 'invalid_reference';
   if (evidence.length && !refs.length) return 'invalid_reference';
   if (!refs.length && receipts.some(item => item.status === 'success')) return 'invalid_receipt';
-  for (const [, id] of draft.matchAll(/\[([SCR]\d+)\]/gu)) {
+  for (const [, id] of citationText(draft).matchAll(/\[([SCR]\d+)\]/gu)) {
     if (!refs.includes(id)) return id.startsWith('S') ? 'invalid_reference' : 'invalid_receipt';
   }
 }
@@ -239,6 +261,8 @@ export function reviewFailure(error, signal) {
 
 function deliveryFailure(input) {
   const { draft, receipts, evidence } = input;
+  const body = citationText(draft);
+  if (unsupportedSource(input, id => body.includes('[' + id + ']'))) return 'invalid_receipt';
   const successful = receipts.filter(row => row.status === 'success');
   const calculations = successful.filter(row => row.tool === calculateToolName);
   if (evidence.some(item => item.kind === 'knowledge')) {

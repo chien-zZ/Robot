@@ -40,13 +40,18 @@ export async function standaloneWebAnswer(store, settings, question, { session, 
   suppressTraceBodies();
   const independentReview = reviewSession({ platform: 'web', id: messageId, sender: id ?? messageId }, thread ?? messageId, budget, settings);
   const assertAccess = () => viewer?.assertLive();
+  const evidence = { localEvidence: [], localFailures: [], sources: [] };
   let answer;
   try {
-    // This standalone channel has no ordinary tool session. Keep Web review for knowledge answers.
     answer = await store.answer(settings, question, history, undefined, {
       includeKnowledge: true, outputFormat, independentReview, assertAccess,
-      turn: turn && { ...turn, delta: undefined, correct: undefined }, signal: modelSignal, calendar, modelSession, webReply: knowledge,
+      turn: turn && { ...turn, delta: undefined, correct: undefined }, signal: modelSignal, calendar, modelSession, webReply: true,
       generationBudget: budget,
+      onSources: sources => { evidence.sources = sources; },
+      onLocalResult: (result, subjects, args) => {
+        if (result.ok) evidence.localEvidence.push({ ...result, subjects, args });
+        else evidence.localFailures.push({ tool: result.tool, code: result.error.code, subjects, args });
+      },
     });
   } catch (error) {
     if (error instanceof KnowledgeRejected) return { answer: error.message };
@@ -57,13 +62,14 @@ export async function standaloneWebAnswer(store, settings, question, { session, 
       purpose, assertAccess, signal: modelSignal, modelSession, generationBudget: budget, webReply: true,
     });
     const approved = await auditReply(reviewReply, {
-      turn, independentReview, question, history, draft: answer, rules: replyRules(settings, outputFormat), calendar, complete, webReply: true,
+      ...evidence, turn, independentReview, question, history, draft: answer, rules: replyRules(settings, outputFormat), calendar, complete, webReply: true,
     }, modelSignal);
     const notice = independentReview.rejectedRepairNotice;
     if (notice) {
       viewer?.assertLive();
       throw problem(422, notice);
     }
+    if (approved?.fallback === 'evidence') return { answer: replyFallback.evidence };
     if (approved?.fallback === 'date') return { answer: replyFallback.date };
     if (approved?.fallback === 'policy') vetoWebReply(turn);
     if (!approved?.text) throw Error('审核服务暂时不可用');

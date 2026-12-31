@@ -1,3 +1,4 @@
+import { mcpData, validMcpArguments } from '../mcp-catalog.mjs';
 import { createCooldownStore } from '../model-pool.mjs';
 import assert from 'node:assert/strict';
 import { knowledgeToolName } from '../assistant-tools.mjs';
@@ -42,6 +43,15 @@ export function pairedKnowledgeEvidence(items, protocol, id) {
   assert.ok(data.evidence.length > 0);
   for (const item of data.evidence) assert.deepEqual(Object.keys(item).sort(), ['excerpt', 'id']);
   return data.evidence;
+}
+
+export function publicRecords(data, name = 'mcp_' + 'e'.repeat(32), assertDelivery = () => {}) {
+  const call = { id: 'record', name, args: '{}' };
+  const definition = { type: 'function', name, description: '查阅近期公开资料并返回原文和网址。', parameters: { type: 'object', properties: {} } };
+  const execute = async () => toolSuccess(name, mcpData(data, '', 32768));
+  const validate = args => validMcpArguments(definition.parameters, args);
+  const mcp = () => ({ offers: [{ definition, effect: 'read', external: true, personal: false, execute, validate }], assertDelivery });
+  return { call, mcp };
 }
 
 export function durableReview(t, answer, { signal, mcp, policy, viewer = { assertAccess() {} }, settings = reply, progress } = {}) {
