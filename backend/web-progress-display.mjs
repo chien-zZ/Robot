@@ -6,7 +6,6 @@ const local = new Map(Object.entries({
 }));
 const external = new Map(Object.entries({
   geocode_location: 'location', get_weather_forecast: 'weather', get_air_quality: 'air_quality',
-  web_search: 'web_search', web_search_exa: 'web_search',
 }));
 const labels = new Map(Object.entries({
   clock: '查询当前时间', math: '计算数值', date: '计算日期', reminder: '处理提醒', page: '读取网页',
